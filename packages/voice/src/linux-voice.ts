@@ -1,0 +1,286 @@
+import { accessSync, constants, statSync } from "node:fs";
+import { endianness, platform } from "node:os";
+import { isAbsolute, normalize } from "node:path";
+
+import type { ActivitySink, AudioCapture, AudioPlayback, LocalVoice, Releasable } from "@jarvis/core";
+
+import { VoiceError, type VoiceFault, type VoiceFaultHandler } from "./errors.js";
+import { emptyMetrics, type VoiceMetrics } from "./metrics.js";
+import { childEnvironment, type PwCatSpec, type SourceEnvironment } from "./pw-cat.js";
+import { SessionAudio } from "./session.js";
+import { WakeListener, readWakeModels } from "./wake.js";
+import type { WakeModelBytes } from "./wake-protocol.js";
+
+/** The preview's default and accepted range for the wake threshold. */
+export const WAKE_THRESHOLD = { default: 0.5, minimum: 0.1, maximum: 0.99 } as const;
+/** Longest accepted PipeWire target, in UTF-8 bytes. */
+const MAX_TARGET_BYTES = 256;
+/** How long `close` waits for children to exit after SIGTERM and SIGKILL. */
+const CLOSE_DEADLINE_MS = 3_000;
+const DEFAULT_PW_CAT = "/usr/bin/pw-cat";
+
+/**
+ * - `manual`: no wake detection and no standby microphone. Sessions start only by an explicit
+ *   command. Needs no model files.
+ * - `hey-jarvis`: local openWakeWord detection with the approved model files in
+ *   `modelDirectory` (absolute). `threshold` defaults to 0.5; a score equal to it wakes.
+ */
+export type WakeOption =
+  | { readonly mode: "manual" }
+  | { readonly mode: "hey-jarvis"; readonly modelDirectory: string; readonly threshold?: number };
+
+export interface LinuxVoiceOptions {
+  readonly wake: WakeOption;
+  /** Receives device and wake faults after a resource opened. Called at most once per resource. */
+  readonly onFault: VoiceFaultHandler;
+  /** PipeWire node serial or name for the microphone; the desktop default when omitted. */
+  readonly inputTarget?: string;
+  /** PipeWire node serial or name for the speaker; the desktop default when omitted. */
+  readonly outputTarget?: string;
+  /** Absolute path of pw-cat. Defaults to `/usr/bin/pw-cat`. */
+  readonly pwCat?: string;
+  /**
+   * Environment pw-cat needs to find the PipeWire server: only `XDG_RUNTIME_DIR`,
+   * `PIPEWIRE_RUNTIME_DIR` and `PIPEWIRE_REMOTE` are read. Defaults to `process.env`.
+   */
+  readonly environment?: SourceEnvironment;
+}
+
+/** `LocalVoice` for the session engine, plus measurements and shutdown for the host. */
+export interface LinuxVoice extends LocalVoice {
+  /** A copy of the current measurements. */
+  metrics(): VoiceMetrics;
+  /**
+   * Release every open resource and wait, at most 3 s, until every child process and worker
+   * has exited. Further opens throw `closed`.
+   */
+  close(): Promise<void>;
+}
+
+/**
+ * Create the Linux voice adapter. Validates every option and, with wake enabled, reads and
+ * verifies the model files now, so configuration errors surface before arming.
+ *
+ * @throws VoiceError `invalid_option`, `unsupported_platform`, `pw_cat_unavailable`,
+ *   `wake_model_unavailable` or `wake_model_rejected`.
+ */
+export function createLinuxVoice(options: LinuxVoiceOptions): LinuxVoice {
+  if (platform() !== "linux" || endianness() !== "LE") {
+    throw new VoiceError("unsupported_platform");
+  }
+  const pwCat = options.pwCat ?? DEFAULT_PW_CAT;
+  if (typeof pwCat !== "string" || !isAbsolute(pwCat) || normalize(pwCat) !== pwCat) {
+    throw new VoiceError("invalid_option", "pwCat");
+  }
+  try {
+    accessSync(pwCat, constants.X_OK);
+    if (!statSync(pwCat).isFile()) {
+      throw new VoiceError("pw_cat_unavailable");
+    }
+  } catch {
+    throw new VoiceError("pw_cat_unavailable");
+  }
+  if (typeof options.onFault !== "function") {
+    throw new VoiceError("invalid_option", "onFault");
+  }
+  const environment = childEnvironment(options.environment ?? process.env);
+  const spec = (target: string | undefined, name: string): PwCatSpec => ({
+    executable: pwCat,
+    target: validTarget(target, name),
+    environment,
+  });
+  const capture = spec(options.inputTarget, "inputTarget");
+  const playback = spec(options.outputTarget, "outputTarget");
+  const wake = validWake(options.wake);
+  return new LinuxVoiceAdapter(capture, playback, wake, options.onFault);
+}
+
+function validTarget(target: unknown, name: string): string | undefined {
+  if (target === undefined) {
+    return undefined;
+  }
+  if (
+    typeof target !== "string" ||
+    target.length === 0 ||
+    target.startsWith("-") ||
+    Buffer.byteLength(target, "utf8") > MAX_TARGET_BYTES ||
+    // Control characters, including newlines and bidirectional overrides.
+    /[\p{Cc}‪-‮⁦-⁩]/u.test(target)
+  ) {
+    throw new VoiceError("invalid_option", name);
+  }
+  return target;
+}
+
+interface WakeConfiguration {
+  readonly models: WakeModelBytes;
+  readonly threshold: number;
+}
+
+function validWake(wake: unknown): WakeConfiguration | undefined {
+  if (typeof wake !== "object" || wake === null) {
+    throw new VoiceError("invalid_option", "wake");
+  }
+  const option = wake as Record<string, unknown>;
+  if (option["mode"] === "manual") {
+    return undefined;
+  }
+  if (option["mode"] !== "hey-jarvis") {
+    throw new VoiceError("invalid_option", "wake.mode");
+  }
+  const directory = option["modelDirectory"];
+  if (typeof directory !== "string" || !isAbsolute(directory) || normalize(directory) !== directory) {
+    throw new VoiceError("invalid_option", "wake.modelDirectory");
+  }
+  const threshold = option["threshold"] ?? WAKE_THRESHOLD.default;
+  if (
+    typeof threshold !== "number" ||
+    !Number.isFinite(threshold) ||
+    threshold < WAKE_THRESHOLD.minimum ||
+    threshold > WAKE_THRESHOLD.maximum
+  ) {
+    throw new VoiceError("invalid_option", "wake.threshold");
+  }
+  return { models: readWakeModels(directory), threshold };
+}
+
+const INERT: Releasable = Object.freeze({ release: () => undefined });
+
+class LinuxVoiceAdapter implements LinuxVoice {
+  readonly #capture: PwCatSpec;
+  readonly #playback: PwCatSpec;
+  readonly #wake: WakeConfiguration | undefined;
+  readonly #onFault: VoiceFaultHandler;
+  readonly #metrics = emptyMetrics();
+  readonly #listeners = new Set<WakeListener>();
+  readonly #exits = new Set<Promise<void>>();
+  #session: SessionAudio | undefined;
+  #closed = false;
+
+  constructor(capture: PwCatSpec, playback: PwCatSpec, wake: WakeConfiguration | undefined, onFault: VoiceFaultHandler) {
+    this.#capture = capture;
+    this.#playback = playback;
+    this.#wake = wake;
+    this.#onFault = onFault;
+  }
+
+  armWake(onWake: () => void): Releasable {
+    this.#assertOpen();
+    const wake = this.#wake;
+    if (wake === undefined) {
+      // Manual start: standby keeps the microphone closed.
+      return INERT;
+    }
+    const listener = new WakeListener({
+      recorder: this.#capture,
+      models: wake.models,
+      threshold: wake.threshold,
+      metrics: this.#metrics,
+      onWake: () => {
+        try {
+          onWake();
+        } catch {
+          // The engine owns wake handling; its failure must not reach the inference thread.
+        }
+      },
+      fault: (code) => {
+        this.#report({ source: "wake", code });
+      },
+      onReleased: (released) => {
+        this.#listeners.delete(released);
+      },
+    });
+    this.#listeners.add(listener);
+    this.#track(listener.exited());
+    return listener;
+  }
+
+  openCapture(activity: ActivitySink): AudioCapture {
+    this.#assertOpen();
+    if (this.#session?.captureOpen === true) {
+      throw new VoiceError("capture_busy");
+    }
+    const session = new SessionAudio(
+      {
+        capture: this.#capture,
+        playback: this.#playback,
+        metrics: this.#metrics,
+        fault: (source, code) => {
+          this.#report({ source, code });
+        },
+        onClosed: (closed) => {
+          if (this.#session === closed) {
+            this.#session = undefined;
+          }
+        },
+      },
+      activity,
+    );
+    this.#session = session;
+    for (const exit of session.exited()) {
+      this.#track(exit);
+    }
+    return session.capture;
+  }
+
+  openPlayback(activity: ActivitySink): AudioPlayback {
+    this.#assertOpen();
+    const session = this.#session;
+    if (session === undefined) {
+      throw new VoiceError("playback_without_capture");
+    }
+    const playback = session.openPlayback(activity);
+    for (const exit of session.exited()) {
+      this.#track(exit);
+    }
+    return playback;
+  }
+
+  metrics(): VoiceMetrics {
+    return { ...this.#metrics };
+  }
+
+  async close(): Promise<void> {
+    this.#closed = true;
+    for (const listener of [...this.#listeners]) {
+      listener.release();
+    }
+    this.#session?.release();
+    const pending = [...this.#exits];
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, CLOSE_DEADLINE_MS);
+    });
+    try {
+      await Promise.race([Promise.all(pending), deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  #assertOpen(): void {
+    if (this.#closed) {
+      throw new VoiceError("closed");
+    }
+  }
+
+  #track(exit: Promise<void>): void {
+    if (this.#exits.has(exit)) {
+      return;
+    }
+    this.#exits.add(exit);
+    void exit.then(() => {
+      this.#exits.delete(exit);
+    });
+  }
+
+  #report(fault: VoiceFault): void {
+    this.#metrics.faults++;
+    // Faults arrive from child and worker events; the host may stop the engine from here.
+    try {
+      this.#onFault(fault);
+    } catch {
+      // A failing host callback cannot be reported further.
+    }
+  }
+}
