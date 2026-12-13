@@ -1,0 +1,9 @@
+# Tool execution
+
+Native tools and MCP tools use one local executor. A model or tool can propose an action. The executor resolves the configured tool identity, validates typed arguments, and freezes the exact invocation before any trusted confirmation is requested. The proposal shown to the user includes the tool, target, destination, effect, and data being shared when applicable.
+
+The [permission model](../security/permission-model.md) defines which grants are available and how the user issues or revokes them. The executor checks the action's exact arguments and resolved target, tool identity, originating profile and session or job, and the applicable grant's scope and validity. An altered argument, destination, tool definition, or resolved target invalidates the approval. The executor accepts grants only through the trusted local approval interface.
+
+Before dispatch, the executor atomically claims the action and checks that its origin is current and its grant is valid. Deny when identity, arguments, or permission cannot be validated. The dispatcher receives the frozen invocation and only the credentials and resources required for that action. Apply the same check to retries and new actions proposed in response to a tool result. Use one invocation ID to correlate and deduplicate requests. A timeout after dispatch can leave the outcome unknown. Surface that state and require reconciliation before a retry that could duplicate an effect.
+
+Revocation and cancellation prevent pending actions from being claimed. For in-flight work, request cancellation, report the observed outcome, and suppress further actions. An external effect already accepted by a destination may still complete. Audit records follow the allowlist and retention rules in [data lifecycle](../security/privacy-and-retention.md).
