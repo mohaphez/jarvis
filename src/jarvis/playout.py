@@ -4,14 +4,16 @@ from .metrics import VoiceMetrics
 
 SILENCE = bytes(FRAME_BYTES)
 _MAX_RESERVE_FRAMES = 200 // FRAME_MS
-_CAPACITY_BYTES = (_MAX_RESERVE_FRAMES + 1) * FRAME_BYTES
+# Leave room for the next render and one callback of recovery grace.
+_CAPACITY_BYTES = (_MAX_RESERVE_FRAMES + 2) * FRAME_BYTES
 
 
 class PlayoutBuffer:
     """Clock playback from device callbacks with a bounded reserve and priming time.
 
-    A gap counts as an underrun when audio resumes within the maximum reserve.
-    Longer gaps end the playback burst and restore the initial reserve.
+    Audio resumes within a burst without repeating startup priming. A short gap
+    counts as an underrun when audio returns. Longer gaps end the burst and
+    restore the initial reserve.
     """
 
     def __init__(self, options: VoiceOptions, metrics: VoiceMetrics | None) -> None:
@@ -52,13 +54,18 @@ class PlayoutBuffer:
             self._wait_for_audio()
             return SILENCE
 
-        if 0 < self._empty_ticks <= _MAX_RESERVE_FRAMES:
+        if self._empty_ticks:
+            empty_ticks = self._empty_ticks
+            self._empty_ticks = 0
             if self._metrics is not None:
                 self._metrics.underruns += 1
-            if self._adaptive:
-                self._target = min(self._target + 1, _MAX_RESERVE_FRAMES)
-            self._report_reserve()
-        self._empty_ticks = 0
+            if self._adaptive and self._target < _MAX_RESERVE_FRAMES:
+                self._target += 1
+                # Give a lone returning frame one tick to build a reserve after
+                # a single missed callback. Longer gaps have already waited.
+                if empty_ticks == 1 and len(self._pending) < 2 * FRAME_BYTES:
+                    self._report_reserve()
+                    return SILENCE
 
         if not self._playing:
             available_after_render = len(self._pending) - FRAME_BYTES
@@ -78,10 +85,9 @@ class PlayoutBuffer:
 
     def _wait_for_audio(self) -> None:
         if self._playing:
-            self._playing = False
-            self._empty_ticks = 1
-        elif 0 < self._empty_ticks <= _MAX_RESERVE_FRAMES:
             self._empty_ticks += 1
             if self._empty_ticks > _MAX_RESERVE_FRAMES:
+                self._playing = False
+                self._empty_ticks = 0
                 self._target = self._initial_target
                 self._report_reserve()
