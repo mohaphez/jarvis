@@ -45,7 +45,10 @@ def _write_metrics(fd: int, metrics: VoiceMetrics, stopped: Event) -> None:
                 f"buffered_ms={metrics.buffered_ms:d} target_ms={metrics.target_ms:d} "
                 f"receive_gap_ms={metrics.receive_gap_ms:d} send_drops={metrics.send_drops:d} "
                 f"interruptions={metrics.interruptions:d} echo_frames={metrics.echo_frames:d} "
-                f"wake_score={metrics.wake_score:.3f}\n"
+                f"wake_score={metrics.wake_score:.3f} "
+                f"reply_latency_ms={metrics.reply_latency_ms:d} "
+                f"reply_wait_ms={metrics.reply_wait_ms:d} "
+                f"playback_hold_ms={metrics.playback_hold_ms:d}\n"
             )
             os.write(fd, line.encode("ascii"))
     except OSError:

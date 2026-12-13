@@ -8,7 +8,7 @@ from enum import Enum, auto
 from functools import partial
 from pathlib import Path
 from queue import Queue
-from threading import Thread
+from threading import Event, Thread
 
 from . import audio, provider
 from ._terminal import write_notice
@@ -16,6 +16,7 @@ from ._worker import SerialWorker
 from .config import VoiceOptions
 from .contracts import (
     FRAME_BYTES,
+    FRAME_MS,
     FRAME_SAMPLES,
     AudioDevice,
     AudioMode,
@@ -33,10 +34,14 @@ _SPEECH_THRESHOLD = FRAME_SAMPLES * 600**2
 _INTERRUPTION_RMS = {"low": 1200, "medium": 800, "high": 400}
 _ONSET_FRAMES = 3
 _PLAYBACK_TAIL = 0.25
-_INTERRUPT_LOCAL_QUIET = 3
+_LOCAL_QUIET_FRAMES = 3
 _INTERRUPT_REMOTE_QUIET = 5
 _INTERRUPT_REMOTE_GAP = 0.25
+_INTERRUPT_OVERLAP = (_LOCAL_QUIET_FRAMES + 1) * FRAME_MS / 1000
 _REMOTE_QUIET_ENERGY = FRAME_SAMPLES * 180**2
+_REPLY_NOTICE_DELAY = 2.0
+_REPLY_NOTICE = "Jarvis is still waiting for a voice reply."
+_MAX_TIMING_MS = 3_600_000
 _CONTROL_GAP = 0.4
 _CONTROL_LIMIT = 96
 _SAMPLES = struct.Struct(f"<{FRAME_SAMPLES}h")
@@ -84,9 +89,16 @@ def _frame_energy(pcm: bytes) -> int:
     return sum(sample * sample for sample in samples)
 
 
-def _indicate(messages: Queue[str | None]) -> None:
+def _duration_ms(start: float, now: float) -> int:
+    return min(_MAX_TIMING_MS, max(0, round((now - start) * 1000)))
+
+
+def _indicate(messages: Queue[str | Event | None]) -> None:
     while (message := messages.get()) is not None:
-        write_notice(sys.stderr, message)
+        if isinstance(message, str):
+            write_notice(sys.stderr, message)
+        elif not message.is_set():
+            write_notice(sys.stderr, _REPLY_NOTICE)
 
 
 @dataclass(slots=True)
@@ -97,24 +109,29 @@ class _PlaybackAfterInterrupt:
     and an old response can cross an acoustic pause.
     """
 
+    started_at: float
     last_remote_frame: float
-    local_quiet: int = 0
     remote_quiet: int = 0
+    overlap_at: float | None = None
 
-    def observe_capture(self, voiced: bool) -> None:
-        self.local_quiet = (
-            0 if voiced else min(self.local_quiet + 1, _INTERRUPT_LOCAL_QUIET)
-        )
-
-    def accepts(self, energy: int, now: float) -> bool:
+    def accepts(self, energy: int, now: float, local_quiet: int) -> bool:
         remote_gap = now - self.last_remote_frame >= _INTERRUPT_REMOTE_GAP
         self.last_remote_frame = now
         if energy <= _REMOTE_QUIET_ENERGY:
             self.remote_quiet = min(self.remote_quiet + 1, _INTERRUPT_REMOTE_QUIET)
+            self.overlap_at = None
             return False
         remote_boundary = remote_gap or self.remote_quiet == _INTERRUPT_REMOTE_QUIET
         self.remote_quiet = 0
-        return remote_boundary and self.local_quiet == _INTERRUPT_LOCAL_QUIET
+        if local_quiet == _LOCAL_QUIET_FRAMES:
+            return remote_boundary or (
+                self.overlap_at is not None
+                and energy >= _SPEECH_THRESHOLD
+                and now <= self.overlap_at + _INTERRUPT_OVERLAP
+            )
+        if remote_boundary and local_quiet:
+            self.overlap_at = now
+        return False
 
 
 class _StandbyDetector:
@@ -174,6 +191,8 @@ class _Conversation:
         sleep: Callable[[str | None], None],
         options: VoiceOptions = VoiceOptions(),
         metrics: VoiceMetrics | None = None,
+        report_wait: Callable[[Event], None] | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self._metrics = metrics
         self._idle_timeout = options.inactivity_timeout_seconds
@@ -185,22 +204,41 @@ class _Conversation:
         self._session = session
         self._is_active = is_active
         self._sleep = sleep
-        self._clock = asyncio.get_running_loop().time
+        self._report_wait = report_wait
+        self._clock = clock if clock is not None else asyncio.get_running_loop().time
         self._turn = 0
         self._last_activity = self._clock()
         self._playing_until = 0.0
         self._playback_hold: _PlaybackAfterInterrupt | None = None
         self._onset: list[bytes] = []
+        self._local_quiet = 0
+        self._voiced_frames = 0
+        self._last_voiced_at: float | None = None
+        self._wait_notice: Event | None = None
         self._speech: str | None = ""
         self._speech_until = 0.0
 
     async def run(self) -> None:
-        async with asyncio.TaskGroup() as group:
-            capture = group.create_task(self._capture())
-            playback = group.create_task(self._receive())
-            await asyncio.wait((capture, playback), return_when=asyncio.FIRST_COMPLETED)
-            capture.cancel()
-            playback.cancel()
+        try:
+            async with asyncio.TaskGroup() as group:
+                capture = group.create_task(self._capture())
+                playback = group.create_task(self._receive())
+                await asyncio.wait(
+                    (capture, playback), return_when=asyncio.FIRST_COMPLETED
+                )
+                capture.cancel()
+                playback.cancel()
+        finally:
+            self.end()
+
+    def end(self) -> None:
+        self._clear_reply_wait()
+        self._playback_hold = None
+        self._onset.clear()
+        self._speech = ""
+        if self._metrics is not None:
+            self._metrics.reply_latency_ms = -1
+            self._metrics.playback_hold_ms = -1
 
     async def _capture(self) -> None:
         while self._is_active():
@@ -223,8 +261,6 @@ class _Conversation:
     def _send_audio(self, pcm: bytes, now: float) -> None:
         energy = _frame_energy(pcm)
         voiced = energy >= self._voice_energy
-        if self._playback_hold is not None:
-            self._playback_hold.observe_capture(voiced)
         if now >= self._playing_until:
             for frame in self._onset:
                 self._session.send(frame)
@@ -232,6 +268,7 @@ class _Conversation:
             if voiced:
                 self._last_activity = now
             self._session.send(pcm)
+            self._observe_capture(voiced, now)
             return
         threshold = self._interrupt_energy
         if self._onset:
@@ -246,6 +283,54 @@ class _Conversation:
             for frame in self._onset:
                 self._session.send(frame)
             self._onset.clear()
+            self._voiced_frames = _ONSET_FRAMES - 1
+            self._observe_capture(True, now)
+
+    def _observe_capture(self, voiced: bool, now: float) -> None:
+        hold = self._playback_hold
+        if hold is not None and self._metrics is not None:
+            self._metrics.playback_hold_ms = _duration_ms(hold.started_at, now)
+        if voiced:
+            if hold is not None:
+                hold.overlap_at = None
+            if self._local_quiet == _LOCAL_QUIET_FRAMES:
+                self._clear_reply_wait()
+            self._local_quiet = 0
+            self._voiced_frames = min(self._voiced_frames + 1, _ONSET_FRAMES)
+            if self._voiced_frames == _ONSET_FRAMES or self._last_voiced_at is not None:
+                self._last_voiced_at = now
+            return
+        self._voiced_frames = 0
+        self._local_quiet = min(self._local_quiet + 1, _LOCAL_QUIET_FRAMES)
+        if self._last_voiced_at is None or self._local_quiet < _LOCAL_QUIET_FRAMES:
+            return
+        if self._metrics is not None:
+            self._metrics.reply_wait_ms = _duration_ms(self._last_voiced_at, now)
+        if (
+            self._report_wait is not None
+            and self._wait_notice is None
+            and now >= self._last_voiced_at + _REPLY_NOTICE_DELAY
+        ):
+            self._wait_notice = Event()
+            self._report_wait(self._wait_notice)
+
+    def _accept_reply(self, now: float) -> None:
+        if (
+            self._metrics is not None
+            and self._last_voiced_at is not None
+            and self._local_quiet == _LOCAL_QUIET_FRAMES
+        ):
+            self._metrics.reply_latency_ms = _duration_ms(self._last_voiced_at, now)
+        self._clear_reply_wait()
+
+    def _clear_reply_wait(self) -> None:
+        self._last_voiced_at = None
+        self._voiced_frames = 0
+        if self._wait_notice is not None:
+            self._wait_notice.set()
+            self._wait_notice = None
+        if self._metrics is not None:
+            self._metrics.reply_wait_ms = -1
 
     async def _receive(self) -> None:
         async for event in self._session.events():
@@ -260,11 +345,17 @@ class _Conversation:
                         raise RuntimeError("Invalid playback frame.")
                     energy = _frame_energy(pcm)
                     if self._playback_hold is not None:
-                        if not self._playback_hold.accepts(energy, now):
+                        if not self._playback_hold.accepts(
+                            energy, now, self._local_quiet
+                        ):
                             continue
                         self._playback_hold = None
+                        if self._metrics is not None:
+                            self._metrics.playback_hold_ms = -1
                     self._device.play(pcm)
                     if energy >= _SPEECH_THRESHOLD:
+                        if self._last_voiced_at is not None or self._voiced_frames:
+                            self._accept_reply(now)
                         self._playing_until = now + _PLAYBACK_TAIL
                         self._last_activity = now
                 case UserSpeech(delta=delta):
@@ -273,11 +364,16 @@ class _Conversation:
             raise RuntimeError("The voice session disconnected.")
 
     def _interrupt(self, now: float) -> None:
+        self._clear_reply_wait()
         if self._metrics is not None:
             self._metrics.interruptions += 1
+            self._metrics.playback_hold_ms = 0
         self._turn += 1
         self._playing_until = 0.0
-        self._playback_hold = _PlaybackAfterInterrupt(now)
+        self._local_quiet = 0
+        self._playback_hold = _PlaybackAfterInterrupt(
+            started_at=now, last_remote_frame=now
+        )
         self._device.silence()
         self._session.interrupt(self._turn)
 
@@ -321,9 +417,13 @@ class Runtime:
         self._phase: asyncio.Task[State] | None = None
         self._device: AudioDevice | None = None
         self._session: VoiceSession | None = None
-        self._messages: Queue[str | None] = Queue(maxsize=8)
+        self._conversation: _Conversation | None = None
+        self._messages: Queue[str | Event | None] = Queue(maxsize=8)
 
     def _report(self, message: str) -> None:
+        self._enqueue_notice(message)
+
+    def _enqueue_notice(self, message: str | Event) -> None:
         """The event loop is the only producer. Reserve one slot for shutdown."""
         if self._messages.qsize() < self._messages.maxsize - 1:
             self._messages.put_nowait(message)
@@ -483,7 +583,9 @@ class Runtime:
                 sleep=self._sleep,
                 options=self._options,
                 metrics=self._metrics,
+                report_wait=self._enqueue_notice,
             )
+            self._conversation = conversation
             limit = self._options.max_duration_seconds
             try:
                 async with asyncio.timeout(limit or None):
@@ -507,6 +609,9 @@ class Runtime:
         return device
 
     def _revoke_session(self) -> None:
+        conversation, self._conversation = self._conversation, None
+        if conversation is not None:
+            conversation.end()
         if self._session is not None:
             self._session.begin_close()
 
