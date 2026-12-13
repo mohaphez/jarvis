@@ -1,20 +1,32 @@
 # Jarvis
 
-Jarvis is a proposed Linux desktop assistant for spoken English and Persian. The first goal is simple: say “Hey Jarvis”, practice a few words, interrupt to ask a question and return to standby without reaching for the keyboard.
+Jarvis is an experimental Linux voice assistant for English and Persian. Start a conversation from the terminal or opt into local “Hey Jarvis” detection. Active voice sessions use OpenCode GPT-Live 1.1 over WebRTC.
 
-**Design stage.** This repository contains the specification and implementation plan. There is no installer, working assistant or verified provider integration yet. You don't need an API key to contribute to the design.
+**Scope:** This preview focuses on voice. It does not yet include a tray, saved conversation history, browser access, MCP, or a dedicated tutor. The architecture documents describe the intended product, not a list of working features.
 
-## The first conversation
+## Run from source
 
-> **You:** Let's continue yesterday's lesson.
->
-> **Jarvis:** You marked four words for review. Want to try them in a conversation?
->
-> **You:** Yes. Explain mistakes in Persian.
+Use a regular Linux desktop session with `uv`, Python 3.11, PortAudio, a working microphone and headphones, and an unlocked Secret Service keyring. Start in the repository root:
 
-That answer requires permission to remember lessons and a matching record. Without one, Jarvis should ask where to start. A learning website is optional.
+```sh
+uv sync --locked --python 3.11
+source .venv/bin/activate
+jarvis --help
+jarvis setup --opencode
+jarvis doctor
+jarvis start
+```
 
-The wake detector runs locally by design. Active conversations can use a cloud provider you select. A voice request can propose an action, but it cannot approve a sensitive one. See the [security model](docs/security/threat-model.md).
+Keep `start` running. In another terminal in the same checkout, activate the environment with `source .venv/bin/activate`. Run `jarvis status`, then `jarvis wake`. Wait until active before speaking. Try “What's a synonym for quick?” followed by “لطفاً به فارسی توضیح بده”.
+
+| Command | Effect |
+| --- | --- |
+| `jarvis sleep` | End the conversation. Return to local detection if enabled. |
+| `jarvis mute` | End the session and close the microphone, including the wake detector. |
+| `jarvis unmute` | Restore the idle state without opening a cloud conversation. |
+| `jarvis stop` | Shut down the local process. |
+
+**Privacy and cost:** Only opt into cloud audio if you accept the provider's data policy and usage charges. A wake phrase is not proof of identity. An accidental activation may start a billable conversation. Use manual activation in shared spaces. Enter a scoped OpenCode key only at the hidden setup prompt, never in shell arguments, a dotenv file or an issue. See [Linux setup and troubleshooting](docs/linux.md) and the [voice feasibility report](docs/providers/voice-feasibility.md).
 
 ## Start here
 
