@@ -3,6 +3,9 @@
   "references": [
     { "path": "packages/sdk" },
     { "path": "packages/configuration" },
-    { "path": "packages/core" }
+    { "path": "packages/core" },
+    { "path": "packages/voice" },
+    { "path": "packages/security" },
+    { "path": "packages/providers" }
   ]
 }

@@ -11,3 +11,7 @@ savePrefix: ''
 engineStrict: true
 strictDepBuilds: true
 onlyBuiltDependencies: []
+ignoredBuiltDependencies:
+  - protobufjs
+overrides:
+  mediabunny: 1.66.5
