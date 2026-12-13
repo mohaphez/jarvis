@@ -32,6 +32,7 @@ from .contracts import (
     UserSpeech,
     VoiceSession,
 )
+from .metrics import VoiceMetrics
 
 _ENDPOINT = "https://opencode.ai/inference/openai/v1/live/sessions"
 _MODEL = "gpt-live-1.1"
@@ -61,13 +62,15 @@ _INVALID_EVENT = "Voice provider sent an invalid session event."
 _INVALID_ANSWER = "Voice provider sent an invalid WebRTC answer."
 
 
-async def connect(api_key: str) -> VoiceSession:
+async def connect(api_key: str, *, metrics: VoiceMetrics | None = None) -> VoiceSession:
     """Open an OpenCode voice session and wait for its startup event."""
     if not api_key.strip():
         raise RuntimeError("A voice provider key is required.") from None
     _silence_transport_logs()
 
-    session = _LiveSession(RTCPeerConnection(RTCConfiguration(iceServers=[])))
+    session = _LiveSession(
+        RTCPeerConnection(RTCConfiguration(iceServers=[])), metrics=metrics
+    )
     try:
         async with asyncio.timeout(_START_TIMEOUT):
             await session.start(api_key)
@@ -227,22 +230,45 @@ async def _discard_receive_backlog(track: MediaStreamTrack) -> None:
 
 
 class _CaptureTrack(AudioStreamTrack):
-    def __init__(self) -> None:
+    def __init__(self, metrics: VoiceMetrics | None = None) -> None:
         super().__init__()
-        self.frames: deque[bytes] = deque(maxlen=_CAPTURE_FRAMES)
+        self._metrics = metrics
+        self._frames: deque[bytes] = deque(maxlen=_CAPTURE_FRAMES)
         self._position = 0
-        self._next_frame = 0.0
+        self._next_frame: float | None = None
+        self._not_before: float | None = None
+
+    def send(self, pcm: bytes) -> None:
+        if len(pcm) != FRAME_BYTES:
+            raise ValueError("Voice input must be one 20 ms PCM frame.")
+        if self.readyState != "live":
+            return
+        if self._metrics is not None and len(self._frames) == _CAPTURE_FRAMES:
+            self._metrics.send_drops += 1
+        self._frames.append(pcm)
+
+    def stop(self) -> None:
+        self._frames.clear()
+        super().stop()
 
     async def recv(self) -> AudioFrame:
-        loop = asyncio.get_running_loop()
-        now = loop.time()
-        target = max(now, self._next_frame)
-        await asyncio.sleep(target - now)
         if self.readyState != "live":
             raise MediaStreamError
-        self._next_frame = target + _FRAME_SECONDS
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        target = now if self._next_frame is None else self._next_frame
+        not_before = now if self._not_before is None else self._not_before
+        await asyncio.sleep(max(target, not_before, now) - now)
+        if self.readyState != "live":
+            raise MediaStreamError
+        sent_at = loop.time()
+        late_by = max(0.0, sent_at - target)
+        missed_frames = int(late_by / _FRAME_SECONDS)
+        self._next_frame = target + (missed_frames + 1) * _FRAME_SECONDS
+        minimum_interval = _FRAME_SECONDS if missed_frames else _FRAME_SECONDS / 2
+        self._not_before = sent_at + minimum_interval
 
-        pcm = self.frames.popleft() if self.frames else _SILENCE
+        pcm = self._frames.popleft() if self._frames else _SILENCE
         frame = AudioFrame(format="s16", layout="mono", samples=FRAME_SAMPLES)
         frame.planes[0].update(_pcm_byte_order(pcm))
         frame.pts = self._position
@@ -253,9 +279,12 @@ class _CaptureTrack(AudioStreamTrack):
 
 
 class _LiveSession:
-    def __init__(self, peer: RTCPeerConnection) -> None:
+    def __init__(
+        self, peer: RTCPeerConnection, *, metrics: VoiceMetrics | None = None
+    ) -> None:
         self._peer = peer
-        self._source = _CaptureTrack()
+        self._metrics = metrics
+        self._source = _CaptureTrack(metrics)
         self._channel: RTCDataChannel | None = None
         self._reader: asyncio.Task[None] | None = None
         self._shutdown: asyncio.Task[None] | None = None
@@ -290,10 +319,7 @@ class _LiveSession:
             raise _SessionError(self._failure)
 
     def send(self, pcm: bytes) -> None:
-        if len(pcm) != FRAME_BYTES:
-            raise ValueError("Voice input must be one 20 ms PCM frame.")
-        if self._shutdown is None:
-            self._source.frames.append(pcm)
+        self._source.send(pcm)
 
     def interrupt(self, turn: int) -> None:
         if self._shutdown is None and turn > self._turn:
@@ -367,11 +393,15 @@ class _LiveSession:
 
     async def _receive_audio(self, track: MediaStreamTrack, turn: int) -> None:
         resampler: AudioResampler | None = None
+        metrics = self._metrics
+        loop = asyncio.get_running_loop()
+        last_received_at: float | None = None
         try:
             while self._shutdown is None:
                 if turn != self._turn:
                     turn = self._turn
                     resampler = None
+                    last_received_at = None
                     await _discard_receive_backlog(track)
                     continue
                 frame = await track.recv()
@@ -383,6 +413,12 @@ class _LiveSession:
                     continue
                 if not isinstance(frame, AudioFrame):
                     raise ValueError
+                if metrics is not None:
+                    received_at = loop.time()
+                    if last_received_at is not None:
+                        gap_ms = round((received_at - last_received_at) * 1000)
+                        metrics.receive_gap_ms = max(metrics.receive_gap_ms, gap_ms)
+                    last_received_at = received_at
                 if resampler is None:
                     resampler = AudioResampler(
                         format="s16",
@@ -411,7 +447,6 @@ class _LiveSession:
         if self._shutdown is None:
             self._failure = failure
             self._source.stop()
-            self._source.frames.clear()
             self._events.clear()
             self._shutdown = asyncio.create_task(self._release())
             self._started.set()

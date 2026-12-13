@@ -7,9 +7,13 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from functools import partial
 from pathlib import Path
+from queue import Queue
+from threading import Thread
 
 from . import audio, provider
+from ._terminal import write_notice
 from ._worker import SerialWorker
+from .config import VoiceOptions
 from .contracts import (
     FRAME_BYTES,
     FRAME_SAMPLES,
@@ -20,13 +24,13 @@ from .contracts import (
     UserSpeech,
     VoiceSession,
 )
+from .metrics import VoiceMetrics
 
 _CONNECT_TIMEOUT = 20.0
 _DEVICE_TIMEOUT = 5.0
-_IDLE_TIMEOUT = 30.0
-_SESSION_LIMIT = 120.0
 _CLOSE_TIMEOUT = 5.0
 _SPEECH_THRESHOLD = FRAME_SAMPLES * 600**2
+_INTERRUPTION_RMS = {"low": 1200, "medium": 800, "high": 400}
 _ONSET_FRAMES = 3
 _PLAYBACK_TAIL = 0.25
 _INTERRUPT_LOCAL_QUIET = 3
@@ -80,11 +84,9 @@ def _frame_energy(pcm: bytes) -> int:
     return sum(sample * sample for sample in samples)
 
 
-def _indicate(message: str) -> None:
-    try:
-        print(message, file=sys.stderr, flush=True)
-    except OSError:
-        pass
+def _indicate(messages: Queue[str | None]) -> None:
+    while (message := messages.get()) is not None:
+        write_notice(sys.stderr, message)
 
 
 @dataclass(slots=True)
@@ -122,7 +124,9 @@ class _StandbyDetector:
     after the cleanup deadline, the worker still resets the detector in order.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, threshold: float, metrics: VoiceMetrics | None) -> None:
+        self._threshold = threshold
+        self._metrics = metrics
         self._detector: audio.WakeDetector | None = None
         self._worker = SerialWorker("jarvis-wake-detector")
 
@@ -144,12 +148,15 @@ class _StandbyDetector:
             await cleared
 
     def _open(self, model_dir: Path) -> None:
-        self._detector = audio.WakeDetector(model_dir)
+        self._detector = audio.WakeDetector(model_dir, threshold=self._threshold)
 
     def _detect(self, pcm: bytes) -> bool:
         if self._detector is None:
             raise RuntimeError("The wake detector is unavailable.")
-        return self._detector.detect(pcm)
+        detected = self._detector.detect(pcm)
+        if self._metrics is not None:
+            self._metrics.wake_score = self._detector.last_score
+        return detected
 
     def _reset(self) -> None:
         detector, self._detector = self._detector, None
@@ -164,8 +171,16 @@ class _Conversation:
         session: VoiceSession,
         *,
         is_active: Callable[[], bool],
-        sleep: Callable[[], None],
+        sleep: Callable[[str | None], None],
+        options: VoiceOptions = VoiceOptions(),
+        metrics: VoiceMetrics | None = None,
     ) -> None:
+        self._metrics = metrics
+        self._idle_timeout = options.inactivity_timeout_seconds
+        self._interrupt_energy = (
+            FRAME_SAMPLES * _INTERRUPTION_RMS[options.interruption_sensitivity] ** 2
+        )
+        self._voice_energy = min(_SPEECH_THRESHOLD, self._interrupt_energy // 2)
         self._device = device
         self._session = session
         self._is_active = is_active
@@ -195,27 +210,33 @@ class _Conversation:
                 return
             now = self._clock()
             command = self._take_spoken_command(now)
-            if (
-                command is _SpokenCommand.SLEEP
-                or now - self._last_activity >= _IDLE_TIMEOUT
-            ):
-                self._sleep()
+            if command is _SpokenCommand.SLEEP:
+                self._sleep(None)
+                return
+            if now - self._last_activity >= self._idle_timeout:
+                self._sleep("Jarvis ended the session after inactivity.")
                 return
             if command is _SpokenCommand.STOP_TALKING:
                 self._interrupt(now)
             self._send_audio(pcm, now)
 
     def _send_audio(self, pcm: bytes, now: float) -> None:
-        voiced = _frame_energy(pcm) >= _SPEECH_THRESHOLD
+        energy = _frame_energy(pcm)
+        voiced = energy >= self._voice_energy
         if self._playback_hold is not None:
             self._playback_hold.observe_capture(voiced)
         if now >= self._playing_until:
+            for frame in self._onset:
+                self._session.send(frame)
             self._onset.clear()
             if voiced:
                 self._last_activity = now
             self._session.send(pcm)
             return
-        if not voiced:
+        threshold = self._interrupt_energy
+        if self._onset:
+            threshold //= 2
+        if energy < threshold:
             self._onset.clear()
             return
         self._onset.append(pcm)
@@ -252,6 +273,8 @@ class _Conversation:
             raise RuntimeError("The voice session disconnected.")
 
     def _interrupt(self, now: float) -> None:
+        if self._metrics is not None:
+            self._metrics.interruptions += 1
         self._turn += 1
         self._playing_until = 0.0
         self._playback_hold = _PlaybackAfterInterrupt(now)
@@ -278,7 +301,16 @@ class _Conversation:
 
 
 class Runtime:
-    def __init__(self, api_key: str, model_dir: Path | None) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model_dir: Path | None,
+        *,
+        options: VoiceOptions = VoiceOptions(),
+        metrics: VoiceMetrics | None = None,
+    ) -> None:
+        self._options = options
+        self._metrics = metrics
         self._api_key = api_key
         self._model_dir = model_dir
         self._state = self._resting_state
@@ -289,6 +321,12 @@ class Runtime:
         self._phase: asyncio.Task[State] | None = None
         self._device: AudioDevice | None = None
         self._session: VoiceSession | None = None
+        self._messages: Queue[str | None] = Queue(maxsize=8)
+
+    def _report(self, message: str) -> None:
+        """The event loop is the only producer. Reserve one slot for shutdown."""
+        if self._messages.qsize() < self._messages.maxsize - 1:
+            self._messages.put_nowait(message)
 
     @property
     def _resting_state(self) -> State:
@@ -299,12 +337,25 @@ class Runtime:
             raise RuntimeError("The voice runtime is already running.")
         self._running = True
         try:
+            Thread(
+                target=_indicate,
+                args=(self._messages,),
+                name="jarvis-status",
+                daemon=True,
+            ).start()
+            limit = self._options.max_duration_seconds
+            duration = f"{limit} seconds" if limit else "unlimited duration"
+            self._report(
+                f"OpenCode sessions: {duration}, "
+                f"{self._options.inactivity_timeout_seconds} seconds idle. "
+                "Usage charges may apply."
+            )
             while self._state is not State.STOPPED:
                 match self._state:
                     case State.STANDBY:
                         await self._run_phase(self._standby)
                     case State.CONNECTING:
-                        _indicate("Jarvis activated. Connecting to OpenCode.")
+                        self._report("Jarvis activated. Connecting to OpenCode.")
                         await self._run_phase(self._connect)
                     case _:
                         self._changed.clear()
@@ -314,6 +365,7 @@ class Runtime:
         finally:
             self._state = State.STOPPED
             self._running = False
+            self._messages.put_nowait(None)
 
     async def command(self, command: str) -> str:
         match command:
@@ -336,9 +388,11 @@ class Runtime:
                 return "Unknown voice command."
         return f"{self._state}: {self._notice}" if self._notice else self._state.value
 
-    def _sleep(self) -> None:
+    def _sleep(self, message: str | None = None) -> None:
         if self._state in (State.CONNECTING, State.ACTIVE):
             self._request(self._resting_state)
+            if message:
+                self._report(message)
 
     def _request(self, state: State) -> None:
         if self._state is state:
@@ -388,16 +442,17 @@ class Runtime:
             case _:
                 self._notice = "Voice session ended unexpectedly. Check audio and the connection, then wake to retry."
         self._state = State.DISARMED
-        _indicate(self._notice)
+        self._report(self._notice)
 
     async def _standby(self) -> State:
         model_dir = self._model_dir
         if model_dir is None:
             return State.DISARMED
-        detector = _StandbyDetector()
+        detector = _StandbyDetector(self._options.wake_threshold, self._metrics)
         try:
             await detector.ready(model_dir)
             device = await self._open_device(AudioMode.DETECTION)
+            self._report('Listening locally for "Hey Jarvis".')
             while self._phase is asyncio.current_task():
                 async with asyncio.timeout(_DEVICE_TIMEOUT):
                     pcm = await device.read()
@@ -408,32 +463,44 @@ class Runtime:
             await self._close_resources(detector)
 
     async def _connect(self) -> State:
+        expired = False
         try:
             async with asyncio.timeout(_CONNECT_TIMEOUT):
-                self._session = await provider.connect(self._api_key)
+                self._session = await provider.connect(
+                    self._api_key, metrics=self._metrics
+                )
             if self._phase is not asyncio.current_task():
                 return self._state
             device = await self._open_device(AudioMode.CONVERSATION)
             if self._phase is not asyncio.current_task():
                 return self._state
             self._state = State.ACTIVE
+            self._report("Jarvis is active. You can speak now.")
             conversation = _Conversation(
-                device, self._session, is_active=self._is_active, sleep=self._sleep
+                device,
+                self._session,
+                is_active=self._is_active,
+                sleep=self._sleep,
+                options=self._options,
+                metrics=self._metrics,
             )
+            limit = self._options.max_duration_seconds
             try:
-                async with asyncio.timeout(_SESSION_LIMIT):
+                async with asyncio.timeout(limit or None):
                     await conversation.run()
             except TimeoutError:
-                _indicate("Jarvis session time limit reached.")
+                expired = True
             return self._resting_state
         finally:
             self._revoke_session()
+            if expired:
+                self._report(f"Jarvis reached the local session limit ({limit} s).")
 
     def _is_active(self) -> bool:
         return self._state is State.ACTIVE
 
     async def _open_device(self, mode: AudioMode) -> AudioDevice:
-        device: AudioDevice = audio.Audio()
+        device: AudioDevice = audio.Audio(options=self._options, metrics=self._metrics)
         self._device = device
         async with asyncio.timeout(_DEVICE_TIMEOUT):
             await device.open(mode)
@@ -448,7 +515,7 @@ class Runtime:
             try:
                 self._device.silence()
             except Exception:
-                _indicate("Could not clear audio output. Closing the audio device.")
+                self._report("Could not clear audio output. Closing the audio device.")
 
     async def _close_resources(self, detector: _StandbyDetector | None = None) -> None:
         device, self._device = self._device, None
@@ -485,7 +552,7 @@ class Runtime:
                 "Jarvis stopped because a voice resource did not close cleanly."
             )
             self._cleanup_failure = RuntimeError(self._notice)
-            _indicate(self._notice)
+            self._report(self._notice)
         else:
             return
         self._state = State.STOPPED

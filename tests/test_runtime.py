@@ -110,7 +110,7 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
             order.append("inference finished")
             return True
 
-        async def connect(_key: str) -> QueuedSession:
+        async def connect(_key: str, *, metrics: object) -> QueuedSession:
             order.append("provider opened")
             return session
 
@@ -194,17 +194,17 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
                                     "connecting" if opening else "active",
                                 )
                                 if opening:
-                                    self.assertEqual(len(session._source.frames), 0)
+                                    self.assertEqual(len(session._source._frames), 0)
                                 else:
                                     await device.reading.get()
                                     await device.feed(pcm(1300))
-                                    self.assertEqual(len(session._source.frames), 1)
+                                    self.assertEqual(len(session._source._frames), 1)
 
                                 self.assertEqual(await voice.command(command), expected)
                                 self.assertEqual(session._source.readyState, "ended")
-                                self.assertEqual(len(session._source.frames), 0)
+                                self.assertEqual(len(session._source._frames), 0)
                                 session.send(pcm(1900))
-                                self.assertEqual(len(session._source.frames), 0)
+                                self.assertEqual(len(session._source._frames), 0)
                                 with self.assertRaises(MediaStreamError):
                                     await session._source.recv()
                         finally:

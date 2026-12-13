@@ -38,7 +38,7 @@ def foreground(target: str) -> int:
                 stall()
 
     class Detector:
-        def __init__(self, _model: Path) -> None:
+        def __init__(self, _model: Path, *, threshold: float) -> None:
             pass
 
         def clear(self) -> None:
