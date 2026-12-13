@@ -4,7 +4,7 @@ Follow the [source installation steps](../README.md) from an interactive termina
 
 ## Manual activation first
 
-Start without a wake model directory. In this mode you decide when to open each conversation with `jarvis wake`. Use headphones for the first call. The microphone can pick up the assistant's own voice from speakers. Local interruption detection is not acoustic echo cancellation.
+Start without a wake model directory. In this mode you decide when to open each conversation with `jarvis wake`. Use headphones for the first call. Jarvis compares microphone input with the sound sent to the speakers to reduce echo. Reflections, distortion and Bluetooth delays can still cause Jarvis to interrupt itself.
 
 When you interrupt, Jarvis discards queued playback. The incoming audio has no reply identifier, so Jarvis uses silence or a gap in delivery to decide when to resume. A pause in the previous reply or a network delay can fool this check. Use `jarvis mute` to end the conversation and turn off listening.
 
@@ -12,7 +12,7 @@ During an active conversation, Jarvis streams microphone audio through OpenCode 
 
 Run `jarvis setup --opencode` and read the consent prompt. Type `yes` to grant cloud access, then enter your key at the hidden prompt. `jarvis setup` without flags disables cloud audio and wake detection for this profile. Stop the process before changing settings. Setup replaces previous options, so include the wake directory again when rotating a key.
 
-`jarvis start` stays in the foreground. In a second terminal, `jarvis status` reports `disarmed` for manual activation or `standby` for wake detection. After `jarvis wake`, wait for `active`. Try “stop talking” or “حرف نزن” to interrupt and “go to sleep” or “برو بخواب” to end a session. Spoken commands depend on the provider's transcription. Use `jarvis mute` or `jarvis stop` for a local control that does not depend on recognition. Sessions end after 30 seconds of inactivity or two minutes of conversation. After a device or connection failure, check `jarvis status` and `jarvis doctor` before trying again.
+`jarvis start` stays in the foreground. In a second terminal, `jarvis status` reports `disarmed` for manual activation or `standby` for wake detection. After `jarvis wake`, wait for `active`. Try “stop talking” or “حرف نزن” to interrupt and “go to sleep” or “برو بخواب” to end a session. Spoken commands depend on the provider's transcription. Use `jarvis mute` or `jarvis stop` for a local control that does not depend on recognition. After a device or connection failure, check `jarvis status` and `jarvis doctor` before trying again.
 
 The provider needs an OpenCode API key with model request permission and access to GPT-Live 1.1. Check credit, automatic recharge and usage policies before connecting. Do not assume a subscription covers the call. A local timer does not cap provider charges. Jarvis does not need an administrator key. Use a dedicated key you can revoke.
 
@@ -41,6 +41,52 @@ jarvis start
 
 Detection uses the microphone locally in standby. Say the wake phrase, wait for the active state, then ask your question. Words spoken during connection setup may be lost. For private conversations nearby, use `jarvis mute`, not `jarvis sleep`.
 
+## Voice settings
+
+The local timer now ends an active session after **15 minutes** or **60 seconds of inactivity**, whichever comes first. The time-limit message does not indicate a lost connection. Longer sessions can increase charges. To keep the previous limits, set `max_duration_seconds = 120` and `inactivity_timeout_seconds = 30`.
+
+Stop Jarvis before editing `${XDG_CONFIG_HOME:-$HOME/.config}/jarvis/voice.toml`. This optional file is separate from consent and credentials. Use mode `0600` and keep its directory private (`0700`). Restart to apply changes. Omitted settings use these defaults:
+
+```toml
+[conversation]
+max_duration_seconds = 900
+inactivity_timeout_seconds = 60
+
+[audio]
+buffer_ms = 100
+adaptive_buffer = true
+echo_cancellation = true
+noise_suppression = true
+interruption_sensitivity = "medium"
+
+[wake_word]
+wake_threshold = 0.5
+```
+
+- The maximum accepts 1–86,400 seconds. Zero removes only the duration limit. The idle timeout is mandatory (1–3,600 seconds). Background sound can keep a session active.
+- Under `[audio]`, set `input_device` or `output_device` to an integer ID from `jarvis audio devices` to override a desktop default. Check IDs again after reconnecting hardware.
+- `buffer_ms` accepts multiples of 20 from 20 to 200. A larger reserve can smooth irregular delivery but delays playback. Adaptive buffering can raise the target after a short gap. It cannot recover missing audio.
+- If Jarvis stops speaking while you are quiet, try `"low"` interruption sensitivity. If it ignores you talking over it, try `"high"`. The wake threshold is separate: use a decimal from 0.1 to 0.99. Lowering it risks accidental paid calls.
+
+## Diagnose cutouts and missed wakes
+
+Stop the foreground process first. These checks stay local, do not save audio and do not change settings:
+
+```sh
+jarvis audio devices
+jarvis audio calibrate
+jarvis audio test
+jarvis wake-test --seconds 10
+```
+
+Stay quiet during calibration, speak normally during the microphone test, then say “Hey Jarvis” during the wake test. The last command requires configured wake models. Compare the peak score with the threshold before changing it. Try a quiet room and a closer microphone first.
+
+For a normal, potentially billable conversation, use `jarvis start --diagnostics`. The terminal prints counters every five seconds, not samples or transcripts. Compare two lines around a cutout:
+
+- Rising `interruptions` while you remain quiet suggests a false interruption. Compare headphones with speakers at lower volume.
+- Rising `underruns` with a large `receive_gap_ms` suggests uneven delivery. This is a peak interval between decoded frames, not a network latency measurement. Try `buffer_ms = 140` before increasing further.
+- `capture_drops`, `playback_drops` and `send_drops` count discarded frames. Device overflow or underflow counts indicate problems at the audio interface. Check device selection and system load before changing the buffer.
+
 ## Troubleshooting
 
 - **No default audio device:** check the desktop sound settings and PortAudio installation. Select a working default input and output supporting 48 kHz mono. Run `jarvis doctor` again.
@@ -49,4 +95,5 @@ Detection uses the microphone locally in standby. Say the wake phrase, wait for 
 - **Shutdown timeout:** `jarvis stop` acknowledges the stop request before cleanup finishes. Wait for the foreground process to exit before restarting. Jarvis allows up to three seconds for audio device cleanup and five seconds for wake detector cleanup. If either times out, the foreground process exits with an error instead of starting another conversation.
 - **Permission error:** keep profile directories private and use real absolute paths, not shared writable directories or symbolic links. Do not run the assistant as root.
 - **Connection fails:** check network access, WebRTC traffic, key scope and account credit. A catalog entry alone does not establish entitlement. Never post a key, SDP, raw audio or transcript in a bug report.
-- **False activation or echo:** use headphones, lower speaker volume or disable wake detection. A synthetic detector result does not predict accuracy in your room.
+- **Jarvis stops mid-sentence:** speaker reflections combined with steady background noise can still trigger a false interruption. Try headphones first. If that helps, reduce speaker volume or move the microphone farther from the speakers. Lowering the wake threshold will not help during a call.
+- **False activation:** use manual wake in shared spaces. A synthetic detector result does not predict accuracy in your room.

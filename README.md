@@ -19,6 +19,8 @@ jarvis start
 
 Keep `start` running. In another terminal in the same checkout, activate the environment with `source .venv/bin/activate`. Run `jarvis status`, then `jarvis wake`. Wait until active before speaking. Try “What's a synonym for quick?” followed by “لطفاً به فارسی توضیح بده”.
 
+**Upgrading?** The default session limit is now 15 minutes instead of two. Longer calls can cost more. To keep the old limit or troubleshoot cut-off words, see [voice settings and diagnostics](docs/linux.md#voice-settings). With Jarvis stopped, `jarvis audio test` checks the microphone locally and `jarvis wake-test` checks a configured detector without opening a cloud session.
+
 | Command | Effect |
 | --- | --- |
 | `jarvis sleep` | End the conversation. Return to local detection if enabled. |

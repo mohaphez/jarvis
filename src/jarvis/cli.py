@@ -1,14 +1,19 @@
 import argparse
 import asyncio
 import sys
+import traceback
 from collections.abc import Sequence
+from contextlib import ExitStack
+from threading import Thread
 from typing import NoReturn
 
+from ._terminal import write_notice
 from .config import (
     ConfigError,
     Profile,
     Settings,
     load_settings,
+    load_voice_options,
     stage_settings,
     wake_models_at,
 )
@@ -19,6 +24,7 @@ from .credentials import (
     prompt_and_store_api_key,
     read_api_key,
 )
+from .metrics import VoiceMetrics
 
 CONTROL_HELP = {
     Command.STATUS: "Show the state of the foreground process",
@@ -28,12 +34,26 @@ CONTROL_HELP = {
     Command.SLEEP: "End the current voice session",
     Command.STOP: "Stop the foreground process",
 }
+_AUDIO_UNAVAILABLE = (
+    "Audio diagnostics are unavailable. Reinstall Jarvis and its Linux dependencies."
+)
 
 
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
         self.print_usage(sys.stderr)
         self.exit(2, "jarvis: Invalid arguments. Run `jarvis --help`.\n")
+
+
+def _capture_duration(parser: argparse.ArgumentParser, default: int) -> None:
+    parser.add_argument(
+        "--seconds",
+        type=int,
+        choices=range(1, 31),
+        default=default,
+        metavar="1..30",
+        help=f"Capture locally for up to this many seconds (default: {default})",
+    )
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -52,8 +72,30 @@ def _parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="Enable local wake detection using external models at PATH",
     )
-    commands.add_parser("start", help="Run Jarvis in the foreground")
+    start = commands.add_parser("start", help="Run Jarvis in the foreground")
+    start.add_argument(
+        "--diagnostics",
+        action="store_true",
+        help="Print periodic audio and transport statistics to stderr",
+    )
     commands.add_parser("doctor", help="Check the settings, keyring and audio devices")
+    audio = commands.add_parser("audio", help="Inspect or test local audio devices")
+    audio_commands = audio.add_subparsers(dest="audio_command", required=True)
+    audio_commands.add_parser("devices", help="List audio device IDs and defaults")
+    _capture_duration(
+        audio_commands.add_parser(
+            "test", help="Check the audio stream and input level"
+        ),
+        default=5,
+    )
+    _capture_duration(
+        audio_commands.add_parser("calibrate", help="Measure the room's noise level"),
+        default=5,
+    )
+    _capture_duration(
+        commands.add_parser("wake-test", help="Check local wake phrase detection"),
+        default=10,
+    )
     for command, help_text in CONTROL_HELP.items():
         commands.add_parser(command.value, help=help_text)
     return parser
@@ -93,6 +135,7 @@ def _confirm_opencode() -> bool:
 
 def _doctor(profile: Profile) -> str:
     settings = load_settings(profile)
+    options = load_voice_options(profile)
     if settings.allow_opencode_audio:
         check_api_key(profile)
     else:
@@ -101,18 +144,48 @@ def _doctor(profile: Profile) -> str:
     try:
         from .audio import diagnose
     except ImportError:
-        raise ControlError(
-            "Audio diagnostics are unavailable. Reinstall Jarvis and its Linux dependencies."
-        ) from None
+        raise ControlError(_AUDIO_UNAVAILABLE) from None
     try:
-        return diagnose(settings.wake_model_dir)
+        return diagnose(settings.wake_model_dir, options=options)
     except RuntimeError as error:
         raise ControlError(str(error)) from None
 
 
-def _start(profile: Profile) -> None:
-    with claim_owner(profile) as directory:
+def _audio_check(profile: Profile, command: str, seconds: int) -> str:
+    try:
+        from . import diagnostics
+    except ImportError:
+        raise ControlError(_AUDIO_UNAVAILABLE) from None
+
+    with claim_owner(profile):
+        options = load_voice_options(profile)
+        match command:
+            case "test":
+                return asyncio.run(diagnostics.test_audio(options, seconds))
+            case "calibrate":
+                return asyncio.run(diagnostics.calibrate_audio(options, seconds))
+            case "wake-test":
+                model_dir = load_settings(profile).wake_model_dir
+                if model_dir is None:
+                    raise ConfigError(
+                        "Set up local wake detection with `jarvis setup --wake-model-dir PATH` first."
+                    )
+                return asyncio.run(diagnostics.test_wake(model_dir, options, seconds))
+    raise ControlError("Unknown audio diagnostic command.")
+
+
+def _list_devices() -> str:
+    try:
+        from .diagnostics import list_devices
+    except ImportError:
+        raise ControlError(_AUDIO_UNAVAILABLE) from None
+    return list_devices()
+
+
+def _start(profile: Profile, metrics: VoiceMetrics | None) -> None:
+    with claim_owner(profile) as directory, ExitStack() as stack:
         settings = load_settings(profile)
+        options = load_voice_options(profile)
         if not settings.allow_opencode_audio:
             raise ConfigError(
                 "OpenCode audio is disabled. Run `jarvis setup --opencode` before starting."
@@ -121,8 +194,17 @@ def _start(profile: Profile) -> None:
         try:
             from .runtime import Runtime
 
-            runtime = Runtime(api_key=key, model_dir=settings.wake_model_dir)
+            runtime = Runtime(
+                api_key=key,
+                model_dir=settings.wake_model_dir,
+                options=options,
+                metrics=metrics,
+            )
             del key
+            if metrics is not None:
+                from .diagnostics import report_metrics
+
+                stack.enter_context(report_metrics(metrics))
             asyncio.run(serve_runtime(directory, runtime.run, runtime.command))
         except ControlError:
             raise
@@ -145,12 +227,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             case "doctor":
                 print(_doctor(profile))
             case "start":
-                _start(profile)
+                _start(profile, VoiceMetrics() if args.diagnostics else None)
+            case "audio":
+                if args.audio_command == "devices":
+                    print(_list_devices())
+                else:
+                    print(_audio_check(profile, args.audio_command, args.seconds))
+            case "wake-test":
+                print(_audio_check(profile, args.command, args.seconds))
             case command:
                 print(asyncio.run(request_command(profile, Command(command))))
     except (ConfigError, ControlError, CredentialError) as error:
-        print(f"jarvis: {error}", file=sys.stderr)
-        return 1
+        message = f"jarvis: {error}"
+        if error.__traceback__ is not None:
+            traceback.clear_frames(error.__traceback__)
     except KeyboardInterrupt:
         return 130
-    return 0
+    else:
+        return 0
+    reporter = Thread(target=write_notice, args=(sys.stderr, message), daemon=True)
+    reporter.start()
+    reporter.join(timeout=0.1)
+    return 1
