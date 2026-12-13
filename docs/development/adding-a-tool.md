@@ -1,7 +1,16 @@
 # Adding a tool
 
-Start with one user action. For example, `learning.list_lessons` accepts a configured source and level, returns a bounded page of lesson identifiers and titles, and cannot change progress. Do not expose a generic browser command for this request.
+Use a [recipe](skills.md) to change a timer duration or add a trigger. To add a new operation, implement a reviewed native tool in the repository. Jarvis loads recipe data through a fixed registry. It has no mechanism to load Python from a recipe.
 
-Specify a stable name, version, input and result schemas, required capability, account scope, allowed destinations, deadline, cancellation, retry and side-effect rules. Register through the [execution module](../architecture/tool-execution.md). Apply the [same authorization](../security/permission-model.md) to MCP and native calls.
+## Native tool interface
 
-Show a successful call, malformed input, denied access, scope change, revocation in flight, timeout and replay. Confirm denied requests never reach the destination and logs contain no content. Document how to disable the tool and remove stored access.
+Use the timer as the example in [`tools.py`](../../src/jarvis/tools.py).
+
+1. Define one operation with a stable name and narrow capability. Implement `ToolArguments` with typed, immutable values, a finite `timeout_seconds`, and `to_json()` for the validated arguments. Have the decoder reject unknown keys, wrong types and out-of-range values before coercion.
+2. Register a `NativeTool` in `NATIVE_TOOLS` with the capability, access rule and decoder. Use `ToolAccess.RECIPE` only for an operation suitable for user-installed recipes. `SkillRegistry` validates the binding on import and authorizes it again before dispatch. Keep context access explicit. The current context grant is specific to the built-in English Coach. [`skills.py`](../../src/jarvis/skills.py)
+3. Implement `async run(context, progress)`. Keep work bounded, yield during long operations, propagate cancellation and release resources on exit. Keep blocking I/O off the event loop. Recipe tools receive `None` for context. [`tools.py`](../../src/jarvis/tools.py)
+4. Report only completed work or measured progress. The job runner accepts printable progress and result text up to 240 UTF-8 bytes each. Keep credentials, raw input, transcripts and exception details out of results and logs. A tool exception or invalid output produces a local failure state. [`jobs.py`](../../src/jarvis/jobs.py)
+
+Verify a valid invocation, malformed input, denied access, cancellation and timeout. Check that a denial stops before the tool runs and progress and result messages contain only the intended local details.
+
+The planned executor covers accounts, external destinations and retries. For operations with remote effects, follow the execution design and permission model before adding any access path. [Tool execution design](../architecture/tool-execution.md) · [Permission model](../security/permission-model.md)

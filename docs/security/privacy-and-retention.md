@@ -1,5 +1,9 @@
 # Data lifecycle
 
+In the Linux preview, active audio goes to the consented voice provider, which also supplies the input transcript. Provider retention is unverified. If you enable English Coach and opt into session context, Jarvis keeps one bounded prior utterance in memory for the active session and clears it on session end. The Coach check runs locally. Recipes and their enablement settings persist in the private profile. Session context and job results stay out of that profile. [English Coach and local skills](../development/skills.md#try-english-coach)
+
+The table also describes planned retention rules for memory and audit features.
+
 | Data | Default | User control |
 | --- | --- | --- |
 | Standby frames | Volatile bounded local detector buffer, no pre-wake upload | Mute releases capture and discards buffered frames. |

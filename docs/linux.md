@@ -1,6 +1,6 @@
 # Linux voice preview
 
-Follow the [source installation steps](../README.md) from an interactive terminal. Do not use `sudo`. The first run downloads Python dependencies, not wake-word weights. A working desktop D-Bus session and a Secret Service implementation such as GNOME Keyring are required for cloud credentials. Use the same user and XDG profile in both terminals.
+Follow the [source installation steps](../README.md#try-a-timer-offline) from an interactive terminal. Do not use `sudo`. The first run downloads Python dependencies, not wake-word weights. A working desktop D-Bus session and a Secret Service implementation such as GNOME Keyring are required for cloud credentials. Use the same user and XDG profile in both terminals.
 
 ## Manual activation first
 
@@ -43,7 +43,7 @@ Detection uses the microphone locally in standby. Say the wake phrase, wait for 
 
 ## Voice settings
 
-The local timer now ends an active session after **15 minutes** or **60 seconds of inactivity**, whichever comes first. The time-limit message does not indicate a lost connection. Longer sessions can increase charges. To keep the previous limits, set `max_duration_seconds = 120` and `inactivity_timeout_seconds = 30`.
+Jarvis ends an active session after **15 minutes** or **60 seconds of inactivity**, whichever comes first. The time-limit message does not indicate a lost connection. Longer sessions can increase charges. To keep the previous limits, set `max_duration_seconds = 120` and `inactivity_timeout_seconds = 30`.
 
 Stop Jarvis before editing `${XDG_CONFIG_HOME:-$HOME/.config}/jarvis/voice.toml`. This optional file is separate from consent and credentials. Use mode `0600` and keep its directory private (`0700`). Restart to apply changes. Omitted settings use these defaults:
 
@@ -81,11 +81,28 @@ jarvis wake-test --seconds 10
 
 Stay quiet during calibration, speak normally during the microphone test, then say “Hey Jarvis” during the wake test. The last command requires configured wake models. Compare the peak score with the threshold before changing it. Try a quiet room and a closer microphone first.
 
-For a normal, potentially billable conversation, use `jarvis start --diagnostics`. The terminal prints counters every five seconds, not samples or transcripts. Compare two lines around a cutout:
+For a normal, potentially billable conversation, use `jarvis start --diagnostics`. It samples counters and timings on stderr every five seconds without printing audio or transcripts. Compare two lines around a cutout.
 
-- Rising `interruptions` while you remain quiet suggests a false interruption. Compare headphones with speakers at lower volume.
-- Rising `underruns` with a large `receive_gap_ms` suggests uneven delivery. This is a peak interval between decoded frames, not a network latency measurement. Try `buffer_ms = 140` before increasing further.
-- `capture_drops`, `playback_drops` and `send_drops` count discarded frames. Device overflow or underflow counts indicate problems at the audio interface. Check device selection and system load before changing the buffer.
+- `buffered_ms` is the audio currently queued for playback. `target_ms` is the reserve Jarvis aims to build. Adaptive buffering can raise the target to 200 ms. The queue holds at most 240 ms, including room for rendering and recovery.
+- `underruns` counts short playback gaps when audio returns. `receive_gap_ms` is the peak gap between decoded frames and reflects more than network transit. Rising underruns and a large gap suggest uneven delivery. Try `buffer_ms = 140`.
+- `capture_drops`, `playback_drops` and `send_drops` count discarded frames. `device_overflows` and `device_underflows` count device errors. Check device selection and system load before changing the buffer.
+- Rising `interruptions` while you remain quiet suggests a false interruption. `echo_frames` counts microphone frames where Jarvis subtracted echo. Compare headphones with speakers at lower volume. For wake issues, `wake_score` shows the latest local detector score.
+
+The timing fields use `-1` when no measurement or active interval is available.
+
+| Field | What it measures |
+| --- | --- |
+| `reply_latency_ms` | Last detected local speech end to the first voiced reply frame accepted for playback. This measures the handoff before local buffering and output device delay, so it cannot tell you when the reply became audible. |
+| `reply_wait_ms` | Time since detected local speech ended while Jarvis is still waiting for a voiced frame. |
+| `playback_hold_ms` | Time since an interruption while Jarvis is still holding back incoming playback. |
+
+After about two seconds without a voiced reply, Jarvis can print "Jarvis is still waiting for a voice reply." The notice reports a voice wait. Check `jarvis skill status` for local job progress. [Voice job controls](development/skills.md#run-a-skill-by-voice)
+
+## Spoken skills and transcript limits
+
+The provider sends pieces of input text without a final utterance marker. For a skill trigger, job cancel phrase or Coach input, Jarvis looks for submitted microphone speech from the last three seconds when the first piece arrives. It waits for roughly 400 ms of quiet in both the text stream and local speech before matching a complete phrase. Late, missing or merged pieces can split a sentence or omit a word such as "don't". Timing cannot verify who spoke or whether a phrase was meant as a command. Say a trigger on its own and pause afterward.
+
+Jarvis sheds queued playback before dropping any transcript text locally. If the transcript backlog exceeds the bounded queue, Jarvis closes the connection, discards pending input and revokes the session and its jobs. Wake again to start a fresh session. Use `jarvis mute` or `jarvis stop` if you need to end a session without relying on a spoken control.
 
 ## Troubleshooting
 

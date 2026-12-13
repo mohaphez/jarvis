@@ -1,6 +1,8 @@
 # Implementation order
 
-Start with the [shared handoff](handoffs/README.md). Each linked milestone owns one release gate in the [definition of done](DEFINITION_OF_DONE.md). The order below is the default integration order. The Linux preview explores the foundation and voice runtime while the [remaining feasibility checks](providers/voice-feasibility.md) stay open. Implementation does not imply a release pass.
+Start with the [shared handoff](handoffs/README.md). Each linked milestone owns one release gate in the [definition of done](DEFINITION_OF_DONE.md). The order below is the default integration order.
+
+The Linux preview includes voice conversation, a local timer and optional English Coach. The preview exercises a subset of the voice and skill workflows while the feasibility checks and milestone release gates remain open. [Product and limits](PRODUCT.md) · [Voice feasibility](providers/voice-feasibility.md)
 
 | Gate | Handoff | Dependency and decision |
 | --- | --- | --- |
