@@ -11,6 +11,6 @@ Both interfaces report unsupported capabilities, authentication failure, timeout
 
 Pipecat is a candidate for implementing the voice pipeline and handling media transport. It needs a Linux spike for local wake integration, English and Persian barge-in, and prompt stream cancellation. The application keeps capture policy, session identity, and permissions outside the framework.
 
-OpenCode GPT-Live is the first provider route to investigate. Supported account authentication, model entitlement, and a usable live audio interface are unverified. Verify the documented interface and account scope before enabling it or committing spend. Verify each supported capability independently, including whether the OpenCode route can implement the reasoning or voice interface.
+The [OpenCode GPT-Live experiment](../providers/voice-feasibility.md) verified one direct WebRTC session using synthetic English and Persian inputs. That does not establish access for another account, a working Pipecat bridge, or reasoning support. Check the selected key's permission and applicable pricing before enabling a paid session.
 
 Direct OpenAI, Gemini, and Grok drivers are later candidates. Each must document its supported capabilities, credential requirements, and data destination before use. If the selected route is unavailable, the application reports the failure and waits for user action. Provider changes require explicit selection. Failed audio and turns are discarded, and the application never switches providers or replays their payloads automatically.
