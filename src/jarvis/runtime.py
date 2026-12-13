@@ -5,9 +5,11 @@ import unicodedata
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from enum import Enum, auto
+from functools import partial
 from pathlib import Path
 
 from . import audio, provider
+from ._worker import SerialWorker
 from .contracts import (
     FRAME_BYTES,
     FRAME_SAMPLES,
@@ -35,6 +37,7 @@ _CONTROL_GAP = 0.4
 _CONTROL_LIMIT = 96
 _SAMPLES = struct.Struct(f"<{FRAME_SAMPLES}h")
 _PERSIAN_LETTERS = str.maketrans({"ي": "ی", "ك": "ک", "\u200c": " "})
+_DETECTOR_FAILURE = "Local wake detection failed."
 
 
 class _SpokenCommand(Enum):
@@ -113,30 +116,45 @@ class _PlaybackAfterInterrupt:
 
 
 class _StandbyDetector:
-    def __init__(self, model_dir: Path) -> None:
-        self._opening = asyncio.create_task(
-            asyncio.to_thread(audio.WakeDetector, model_dir)
-        )
-        self._inference: asyncio.Task[bool] | None = None
+    """Run one detector serially on a daemon thread.
 
-    async def ready(self) -> None:
+    The queue holds one request, a reset, and a stop marker. If a call finishes
+    after the cleanup deadline, the worker still resets the detector in order.
+    """
+
+    def __init__(self) -> None:
+        self._detector: audio.WakeDetector | None = None
+        self._worker = SerialWorker("jarvis-wake-detector")
+
+    async def ready(self, model_dir: Path) -> None:
         async with asyncio.timeout(_DEVICE_TIMEOUT):
-            await asyncio.shield(self._opening)
+            await self._worker.submit(
+                partial(self._open, model_dir), failure=_DETECTOR_FAILURE
+            )
 
     async def detect(self, pcm: bytes) -> bool:
-        detector = self._opening.result()
-        self._inference = asyncio.create_task(asyncio.to_thread(detector.detect, pcm))
         async with asyncio.timeout(_DEVICE_TIMEOUT):
-            return await asyncio.shield(self._inference)
+            return await self._worker.submit(
+                partial(self._detect, pcm), failure=_DETECTOR_FAILURE
+            )
 
     async def clear(self) -> None:
-        try:
-            detector = await self._opening
-        except Exception:
-            return
-        if self._inference is not None:
-            await asyncio.gather(self._inference, return_exceptions=True)
-        await asyncio.to_thread(detector.clear)
+        cleared = self._worker.finish(self._reset, failure=_DETECTOR_FAILURE)
+        async with asyncio.timeout(_CLOSE_TIMEOUT):
+            await cleared
+
+    def _open(self, model_dir: Path) -> None:
+        self._detector = audio.WakeDetector(model_dir)
+
+    def _detect(self, pcm: bytes) -> bool:
+        if self._detector is None:
+            raise RuntimeError("The wake detector is unavailable.")
+        return self._detector.detect(pcm)
+
+    def _reset(self) -> None:
+        detector, self._detector = self._detector, None
+        if detector is not None:
+            detector.clear()
 
 
 class _Conversation:
@@ -267,6 +285,7 @@ class Runtime:
         self._notice = ""
         self._changed = asyncio.Event()
         self._running = False
+        self._cleanup_failure: Exception | None = None
         self._phase: asyncio.Task[State] | None = None
         self._device: AudioDevice | None = None
         self._session: VoiceSession | None = None
@@ -290,6 +309,8 @@ class Runtime:
                     case _:
                         self._changed.clear()
                         await self._changed.wait()
+            if self._cleanup_failure is not None:
+                raise self._cleanup_failure
         finally:
             self._state = State.STOPPED
             self._running = False
@@ -373,9 +394,9 @@ class Runtime:
         model_dir = self._model_dir
         if model_dir is None:
             return State.DISARMED
-        detector = _StandbyDetector(model_dir)
+        detector = _StandbyDetector()
         try:
-            await detector.ready()
+            await detector.ready(model_dir)
             device = await self._open_device(AudioMode.DETECTION)
             while self._phase is asyncio.current_task():
                 async with asyncio.timeout(_DEVICE_TIMEOUT):
@@ -432,14 +453,13 @@ class Runtime:
     async def _close_resources(self, detector: _StandbyDetector | None = None) -> None:
         device, self._device = self._device, None
         session, self._session = self._session, None
-        closing = [
+        operations: list[Awaitable[None]] = [
             resource.close() for resource in (device, session) if resource is not None
         ]
-        if not closing and detector is None:
-            return
-        operations: list[Awaitable[None]] = [self._close_drivers(*closing)]
         if detector is not None:
             operations.append(detector.clear())
+        if not operations:
+            return
         cleanup = asyncio.create_task(self._finish_closing(*operations))
         cancelled = False
         while not cleanup.done():
@@ -452,16 +472,20 @@ class Runtime:
             raise asyncio.CancelledError
 
     async def _finish_closing(self, *operations: Awaitable[None]) -> None:
-        results = await asyncio.gather(*operations, return_exceptions=True)
-        if any(isinstance(result, BaseException) for result in results):
-            self._state = State.STOPPED
+        try:
+            async with asyncio.timeout(_CLOSE_TIMEOUT):
+                results = await asyncio.gather(*operations, return_exceptions=True)
+        except TimeoutError as error:
+            results = [error]
+        if any(isinstance(result, TimeoutError) for result in results):
+            self._notice = "Jarvis timed out during shutdown."
+            self._cleanup_failure = TimeoutError(self._notice)
+        elif any(isinstance(result, BaseException) for result in results):
             self._notice = (
                 "Jarvis stopped because a voice resource did not close cleanly."
             )
+            self._cleanup_failure = RuntimeError(self._notice)
             _indicate(self._notice)
-
-    async def _close_drivers(self, *closing: Awaitable[None]) -> None:
-        async with asyncio.timeout(_CLOSE_TIMEOUT):
-            results = await asyncio.gather(*closing, return_exceptions=True)
-        if any(isinstance(result, BaseException) for result in results):
-            raise RuntimeError("A voice driver did not close cleanly.")
+        else:
+            return
+        self._state = State.STOPPED

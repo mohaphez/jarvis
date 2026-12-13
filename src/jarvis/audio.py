@@ -1,10 +1,10 @@
 import asyncio
 import os
 import sys
+from atexit import unregister
 from collections import deque
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
-from dataclasses import dataclass
 from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
@@ -17,6 +17,7 @@ from typing import Protocol, cast
 import numpy as np
 from numpy.typing import NDArray
 
+from ._worker import SerialWorker
 from .contracts import FRAME_BYTES, FRAME_MS, FRAME_SAMPLES, SAMPLE_RATE, AudioMode
 
 _CAPTURE_FRAMES = 5
@@ -169,7 +170,14 @@ def _sounddevice() -> ModuleType:
         ) from None
 
 
-def _open_stream(frames: _Frames) -> _RawStream:
+def _skip_portaudio_exit() -> None:
+    """Keep sounddevice from reentering the native driver at exit after failed cleanup."""
+    handler = getattr(sys.modules.get("sounddevice"), "_exit_handler", None)
+    if callable(handler):
+        unregister(handler)
+
+
+def _create_stream(frames: _Frames) -> _RawStream:
     device = _sounddevice()
     reason = frames.stopped()
     if reason is not None:
@@ -182,57 +190,58 @@ def _open_stream(frames: _Frames) -> _RawStream:
         stream_type = device.RawStream
         callback = frames.duplex
 
-    try:
-        stream = cast(
-            _RawStream,
-            stream_type(
-                samplerate=SAMPLE_RATE,
-                blocksize=FRAME_SAMPLES,
-                channels=1,
-                dtype="int16",
-                latency="low",
-                callback=callback,
-                finished_callback=frames.finished,
-            ),
-        )
-    except Exception:
-        raise RuntimeError(
-            "Cannot open the default audio device. Check audio settings and permissions."
-        ) from None
-
-    if frames.stopped() is None:
-        try:
-            stream.start()
-        except Exception:
-            frames.stop(
-                "Cannot start the default audio device. Check the audio session."
-            )
-    return stream
+    return cast(
+        _RawStream,
+        stream_type(
+            samplerate=SAMPLE_RATE,
+            blocksize=FRAME_SAMPLES,
+            channels=1,
+            dtype="int16",
+            latency="low",
+            callback=callback,
+            finished_callback=frames.finished,
+        ),
+    )
 
 
-@dataclass(frozen=True, slots=True)
 class _Capture:
-    frames: _Frames
-    opening: asyncio.Task[_RawStream]
+    def __init__(self, mode: AudioMode) -> None:
+        self.frames = _Frames(mode)
+        self._stream: _RawStream | None = None
+        self._worker = SerialWorker("jarvis-audio")
+        self.opening = self._worker.submit(
+            self._open,
+            failure="Cannot open the default audio device. Check audio settings and permissions.",
+        )
+
+    def _open(self) -> None:
+        if self.frames.stopped() is not None:
+            return
+        stream = self._stream = _create_stream(self.frames)
+        if self.frames.stopped() is None:
+            try:
+                stream.start()
+            except Exception:
+                self.frames.stop(
+                    "Cannot start the default audio device. Check the audio session."
+                )
+
+    def begin_close(self) -> asyncio.Future[None]:
+        self.frames.stop(_DEVICE_CLOSED)
+        return self._worker.finish(
+            self._close,
+            failure="Cannot close the audio device. Restart Jarvis before using audio again.",
+        )
+
+    def _close(self) -> None:
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            stream.close(ignore_errors=False)
 
 
-async def _close_stream(opening: asyncio.Task[_RawStream]) -> None:
-    try:
-        stream = await opening
-    except RuntimeError:
-        return
-
-    try:
-        await asyncio.to_thread(stream.close, ignore_errors=False)
-    except Exception:
-        raise RuntimeError(
-            "Cannot close the audio device. Restart Jarvis before using audio again."
-        ) from None
-
-
-def _observe_close(task: asyncio.Task[None]) -> None:
-    if not task.cancelled():
-        task.exception()
+def _observe_close(future: asyncio.Future[None]) -> None:
+    if not future.cancelled():
+        future.exception()
 
 
 class Audio:
@@ -240,7 +249,7 @@ class Audio:
 
     def __init__(self) -> None:
         self._capture: _Capture | None = None
-        self._closing: asyncio.Task[None] | None = None
+        self._closing: asyncio.Future[None] | None = None
 
     async def open(self, mode: AudioMode) -> None:
         if mode is not AudioMode.DETECTION and mode is not AudioMode.CONVERSATION:
@@ -250,15 +259,12 @@ class Audio:
         if self._capture is not None:
             raise RuntimeError("The audio stream is already open.")
 
-        frames = _Frames(mode)
-        capture = _Capture(
-            frames, asyncio.create_task(asyncio.to_thread(_open_stream, frames))
-        )
+        capture = _Capture(mode)
         self._capture = capture
         try:
             async with asyncio.timeout(_DEVICE_TIMEOUT):
-                await asyncio.shield(capture.opening)
-            reason = frames.stopped()
+                await capture.opening
+            reason = capture.frames.stopped()
             if reason is not None:
                 raise RuntimeError(reason)
         except TimeoutError:
@@ -297,9 +303,8 @@ class Audio:
 
     def _begin_close(self, capture: _Capture) -> None:
         if self._capture is capture:
-            capture.frames.stop(_DEVICE_CLOSED)
+            self._closing = capture.begin_close()
             self._capture = None
-            self._closing = asyncio.create_task(_close_stream(capture.opening))
             self._closing.add_done_callback(_observe_close)
 
     async def close(self) -> None:
@@ -312,9 +317,13 @@ class Audio:
             async with asyncio.timeout(_DEVICE_TIMEOUT):
                 await asyncio.shield(closing)
         except TimeoutError:
-            raise RuntimeError(
+            _skip_portaudio_exit()
+            raise TimeoutError(
                 "The audio device did not close in time. Check the audio session."
             ) from None
+        except RuntimeError:
+            _skip_portaudio_exit()
+            raise
         if self._closing is closing:
             self._closing = None
 
