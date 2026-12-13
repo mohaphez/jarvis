@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import io
 import os
 import socket
@@ -8,12 +9,16 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import AsyncMock, Mock, patch
+from weakref import ReferenceType, ref
 
 import secretstorage
 
-from jarvis import cli, control
+from jarvis import cli, control, diagnostics
 from jarvis.config import Profile, Settings, load_settings, stage_settings
+from jarvis.contracts import AudioMode
+from tests.audio_fixtures import pcm
 
 
 class FoundationTest(unittest.TestCase):
@@ -124,6 +129,100 @@ class FoundationTest(unittest.TestCase):
         )
         self.assertFalse("synthetic-private-diagnostic" in diagnostics)
         self.assertFalse("synthetic-env-key" in diagnostics)
+
+    def test_failed_wake_check_releases_resources_while_terminal_is_blocked(
+        self,
+    ) -> None:
+        model_dir = self.root / "models"
+        model_dir.mkdir()
+        with control.claim_owner(self.profile):
+            with stage_settings(self.profile, Settings(False, model_dir)):
+                pass
+
+        prompt_started, prompt_done = Event(), Event()
+        report_started, report_done = Event(), Event()
+        release_writes = Event()
+        model_reset = Event()
+        capture_closed = Event()
+        detector_ref: ReferenceType[object] | None = None
+        unreleased: list[str] = []
+        messages: list[str] = []
+
+        class FailingDetector:
+            def __init__(self, _model_dir: Path, *, threshold: float) -> None:
+                nonlocal detector_ref
+                detector_ref = ref(self)
+
+            def detect(self, _frame: bytes) -> bool:
+                raise RuntimeError("synthetic-private-inference")
+
+            def clear(self) -> None:
+                model_reset.set()
+
+        def block_prompt(_stream: object, _message: str) -> None:
+            prompt_started.set()
+            release_writes.wait(1)
+            prompt_done.set()
+
+        async def read() -> bytes:
+            if not await asyncio.to_thread(prompt_started.wait, 1):
+                raise AssertionError("wake prompt never reached the blocked terminal")
+            return pcm(1400)
+
+        async def close() -> None:
+            capture_closed.set()
+
+        def block_error(_stream: object, message: str) -> None:
+            gc.collect()
+            if not capture_closed.is_set():
+                unreleased.append("capture")
+            if not model_reset.is_set():
+                unreleased.append("detector state")
+            if detector_ref is None or detector_ref() is not None:
+                unreleased.append("detector instance")
+            if control._profile_is_owned(self.profile):
+                unreleased.append("owner lock")
+            messages.append(message)
+            report_started.set()
+            release_writes.wait(1)
+            report_done.set()
+
+        device = Mock(
+            open=AsyncMock(),
+            read=AsyncMock(side_effect=read),
+            close=AsyncMock(side_effect=close),
+        )
+        try:
+            with (
+                patch.object(diagnostics, "Audio", return_value=device),
+                patch.object(diagnostics, "WakeDetector", FailingDetector),
+                patch.object(diagnostics, "write_notice", side_effect=block_prompt),
+                patch.object(cli, "write_notice", side_effect=block_error),
+            ):
+                self.assertEqual(cli.main(["wake-test", "--seconds", "2"]), 1)
+                self.assertTrue(report_started.wait(1), "safe error was never reported")
+                self.assertFalse(report_done.is_set(), "CLI waited on the error output")
+                self.assertFalse(prompt_done.is_set(), "capture waited on the prompt")
+                self.assertEqual(
+                    unreleased, [], "resources held during error reporting"
+                )
+                self.assertEqual(
+                    messages,
+                    [
+                        "jarvis: Cannot test the wake model. Check the model files with `jarvis doctor`."
+                    ],
+                )
+                device.open.assert_awaited_once_with(AudioMode.DETECTION)
+                device.read.assert_awaited_once()
+                device.close.assert_awaited_once()
+                with control.claim_owner(self.profile):
+                    pass
+        finally:
+            release_writes.set()
+            if prompt_started.is_set():
+                prompt_done.wait(1)
+            if report_started.is_set():
+                report_done.wait(1)
 
 
 class ControlTest(unittest.IsolatedAsyncioTestCase):

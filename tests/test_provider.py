@@ -4,6 +4,7 @@ import json
 import logging
 import unittest
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from fractions import Fraction
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
@@ -13,6 +14,7 @@ from av import AudioFrame
 
 from jarvis import provider
 from jarvis.contracts import FRAME_SAMPLES, SAMPLE_RATE, Playback, UserSpeech
+from jarvis.metrics import VoiceMetrics
 from tests.audio_fixtures import pcm
 
 _SDP = "\r\n".join(
@@ -51,6 +53,31 @@ class RemoteAudio(MediaStreamTrack):
         self.frames.put_nowait(frame)
 
 
+class CaptureClock:
+    def __init__(self) -> None:
+        self.now_us = 0
+        self.next_input_us = 0
+        self.inputs: list[bytes] = []
+        self.slip_us = 0
+        self.capture: provider._CaptureTrack | None = None
+
+    def time(self) -> float:
+        return self.now_us / 1_000_000
+
+    def advance(self, microseconds: int) -> None:
+        self.now_us += microseconds
+        if self.capture is not None:
+            while self.next_input_us <= self.now_us:
+                frame = pcm(len(self.inputs) + 1)
+                self.inputs.append(frame)
+                self.capture.send(frame)
+                self.next_input_us += 20_000
+
+    async def sleep(self, seconds: float) -> None:
+        self.advance(round(seconds * 1_000_000) + self.slip_us)
+        self.slip_us = 0
+
+
 class ProviderTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.child_logger = logging.getLogger("aiortc.regression")
@@ -61,6 +88,57 @@ class ProviderTest(unittest.IsolatedAsyncioTestCase):
                     self.enterContext(
                         patch.object(logger, attribute, getattr(logger, attribute))
                     )
+
+    async def test_recoverable_capture_slips_preserve_fifo_and_pts(self) -> None:
+        for slip_us in (11_000, 15_000, 19_000):
+            with self.subTest(slip_us=slip_us):
+                clock = CaptureClock()
+                metrics = VoiceMetrics()
+                track = provider._CaptureTrack(metrics)
+                clock.capture = track
+                clock.advance(20_000)
+                paced_frames = 600
+                received: list[bytes] = []
+                with patch.object(provider, "asyncio") as clock_api:
+                    clock_api.get_running_loop.return_value = clock
+                    clock_api.sleep.side_effect = clock.sleep
+                    for index in range(paced_frames + 1):
+                        if index == paced_frames:
+                            last_paced_at = clock.now_us
+                            clock.capture = None
+                        if index % 17 == 4 and index < paced_frames - 4:
+                            clock.slip_us = slip_us
+                        frame = await track.recv()
+                        self.assertEqual(frame.pts, index * FRAME_SAMPLES)
+                        self.assertEqual(frame.time_base, Fraction(1, SAMPLE_RATE))
+                        received.append(
+                            frame.to_ndarray().astype("<i2", copy=False).tobytes()
+                        )
+                        if index < paced_frames - 1:
+                            clock.advance(16_000)
+                self.assertEqual(metrics.send_drops, 0)
+                self.assertEqual(len(clock.inputs), 601)
+                self.assertTrue(received == clock.inputs, "capture FIFO lost audio")
+                self.assertEqual(last_paced_at, 12_000_000)
+
+    async def test_capture_stall_resumes_without_a_burst_or_timestamp_gap(self) -> None:
+        clock = CaptureClock()
+        track = provider._CaptureTrack()
+        sent_at: list[int] = []
+        with patch.object(provider, "asyncio") as clock_api:
+            clock_api.get_running_loop.return_value = clock
+            clock_api.sleep.side_effect = clock.sleep
+            for index in range(8):
+                if index == 1:
+                    clock.slip_us = 2_013_000
+                frame = await track.recv()
+                self.assertEqual(frame.pts, index * FRAME_SAMPLES)
+                self.assertFalse(frame.to_ndarray().any(), "underflow was not silent")
+                sent_at.append(clock.now_us)
+
+        self.assertEqual(sent_at[1], 2_033_000)
+        self.assertEqual(sent_at[2] - sent_at[1], 20_000)
+        self.assertEqual(sent_at[-1] % 20_000, 0)
 
     def fake_connection(
         self,

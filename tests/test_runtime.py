@@ -3,7 +3,7 @@ import unittest
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread, current_thread
 from typing import cast
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -11,6 +11,7 @@ from aiortc import RTCPeerConnection
 from aiortc.mediastreams import MediaStreamError
 
 from jarvis import audio, provider, runtime
+from jarvis.config import VoiceOptions
 from jarvis.contracts import AudioMode, Playback, UserSpeech
 from tests.audio_fixtures import pcm
 
@@ -89,6 +90,131 @@ async def running(voice: runtime.Runtime) -> AsyncIterator[None]:
 
 
 class RuntimeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_session_limits_revoke_capture_while_status_output_is_blocked(
+        self,
+    ) -> None:
+        for limit, idle, sample, reason in (
+            (0, 1, 0, "ended the session after inactivity"),
+            (1, 5, 1800, "reached the local session limit (1 s)"),
+        ):
+            with self.subTest(max_duration=limit, idle=idle):
+                await self.check_session_limit(limit, idle, sample, reason)
+
+    async def check_session_limit(
+        self, limit: int, idle: int, sample: int, reason: str
+    ) -> None:
+        device = QueuedAudio()
+        peer = Mock(close=AsyncMock())
+        session = provider._LiveSession(cast(RTCPeerConnection, peer))
+        voice = runtime.Runtime(
+            "synthetic-key",
+            None,
+            options=VoiceOptions(
+                max_duration_seconds=limit, inactivity_timeout_seconds=idle
+            ),
+        )
+        loop = asyncio.get_running_loop()
+        writer_entered = asyncio.Event()
+        release_writer = Event()
+        writer: Thread | None = None
+        states_at_expiry: list[str] = []
+        report = voice._report
+
+        def blocked_write(_stream: object, _message: str) -> None:
+            nonlocal writer
+            if current_thread() is loop_thread:
+                raise AssertionError("session notice tried to write on the audio loop")
+            writer = current_thread()
+            loop.call_soon_threadsafe(writer_entered.set)
+            release_writer.wait(3)
+
+        def observe_report(message: str) -> None:
+            if reason in message:
+                states_at_expiry.append(session._source.readyState)
+            report(message)
+
+        loop_thread = current_thread()
+        with (
+            patch.object(audio, "Audio", return_value=device),
+            patch.object(provider, "connect", return_value=session),
+            patch.object(runtime, "write_notice", side_effect=blocked_write),
+            patch.object(voice, "_report", side_effect=observe_report),
+        ):
+            try:
+                async with running(voice), asyncio.timeout(2.5):
+                    await writer_entered.wait()
+                    self.assertEqual(await voice.command("wake"), "connecting")
+                    await device.opening.get()
+                    started = loop.time()
+                    await device.reading.get()
+                    self.assertEqual(await voice.command("status"), "active")
+                    frame = pcm(sample)
+                    await device.feed(frame)
+                    self.assertEqual(len(session._source._frames), 1)
+
+                    try:
+                        async with asyncio.timeout(1.7):
+                            while not device.closed.is_set():
+                                device.input.put_nowait(frame)
+                                await asyncio.sleep(0.02)
+                    except TimeoutError:
+                        self.fail("the session limit left capture open")
+                    self.assertGreaterEqual(loop.time() - started, 0.9)
+                    self.assertEqual(await voice.command("status"), "disarmed")
+                    self.assertEqual(states_at_expiry, ["ended"])
+                    self.assertEqual(len(session._source._frames), 0)
+                    session.send(frame)
+                    self.assertEqual(len(session._source._frames), 0)
+                    peer.close.assert_awaited_once()
+            finally:
+                release_writer.set()
+                if writer is not None:
+                    writer.join(timeout=1)
+
+    async def test_high_sensitivity_holds_playback_during_quiet_speech(self) -> None:
+        device, session = QueuedAudio(), QueuedSession()
+        conversation = runtime._Conversation(
+            device,
+            session,
+            is_active=lambda: True,
+            sleep=Mock(),
+            options=VoiceOptions(interruption_sensitivity="high"),
+        )
+        now = conversation._clock()
+        conversation._clock = lambda: now
+        remote, soft_speech, quiet = pcm(1800), pcm(400), pcm(0)
+        task = asyncio.create_task(conversation.run())
+        try:
+            async with asyncio.timeout(2):
+                await device.reading.get()
+                await session.deliver(Playback(0, remote))
+                for _ in range(3):
+                    await device.feed(soft_speech)
+                self.assertEqual(session.interruptions, [1])
+                self.assertEqual(device.output, [])
+
+                for _ in range(5):
+                    now += 0.02
+                    await device.feed(soft_speech)
+                    await session.deliver(Playback(1, quiet))
+                await session.deliver(Playback(1, remote))
+                self.assertEqual(
+                    len(device.output), 0, "playback resumed during speech"
+                )
+
+                for _ in range(3):
+                    now += 0.02
+                    await device.feed(quiet)
+                for _ in range(5):
+                    now += 0.02
+                    await session.deliver(Playback(1, quiet))
+                await session.deliver(Playback(1, remote))
+                self.assertTrue(device.output == [remote], "fresh audio stayed on hold")
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
     async def test_wake_waits_for_inflight_detection_and_sends_only_fresh_capture(
         self,
     ) -> None:
