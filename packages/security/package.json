@@ -1,0 +1,36 @@
+{
+  "name": "@jarvis/security",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Linux local authority for Jarvis: provider consent, OS credential storage, profile ownership and same-user control, the deny-by-default tool executor and the isolated module process launcher.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "dist/**/*.map"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src",
+    "check": "tsc -b && eslint src"
+  },
+  "dependencies": {
+    "@jarvis/configuration": "workspace:*",
+    "@jarvis/core": "workspace:*",
+    "@jarvis/sdk": "workspace:*",
+    "zod": "catalog:"
+  }
+}

@@ -1,0 +1,58 @@
+export { ConsentPolicy, freezeDestination, type ConsentPrompt } from "./consent.js";
+export {
+  CredentialError,
+  MAX_SECRET_BYTES,
+  SecretServiceCredentials,
+  type CredentialErrorCode,
+  type SecretReader,
+  type SecretServiceOptions,
+} from "./credentials.js";
+export { privateRuntimeDirectory, type LocalPathError, type PathResult } from "./local-paths.js";
+export {
+  acquireProfileOwnership,
+  locateControl,
+  type ControlLocation,
+  type OwnershipError,
+  type OwnershipResult,
+  type ProfileOwnership,
+} from "./ownership.js";
+export {
+  CONTROL_REQUEST_MAX_BYTES,
+  CONTROL_RESPONSE_MAX_BYTES,
+  sendControl,
+  serveControl,
+  type ControlCallResult,
+  type ControlHandler,
+  type ControlResponse,
+  type ControlServer,
+  type ServeResult,
+} from "./control.js";
+export {
+  MAX_ARGUMENT_BYTES,
+  ToolExecutor,
+  type Delegation,
+  type DenialReason,
+  type Dispatcher,
+  type DispatchResult,
+  type ExecutionOutcome,
+  type ExecutorOptions,
+  type GrantRequest,
+  type GrantResult,
+  type Invocation,
+  type OperationConfirmer,
+  type OperationView,
+  type Proposal,
+  type ProposalResult,
+  type ToolIdentity,
+  type ToolReference,
+  type ToolRegistration,
+  type ToolTarget,
+} from "./executor.js";
+export {
+  ModuleLauncher,
+  type LaunchRefusal,
+  type LaunchResult,
+  type ModuleLaunch,
+  type ModuleProcess,
+  type ProcessExit,
+} from "./sandbox.js";
