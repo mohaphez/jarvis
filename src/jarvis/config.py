@@ -3,10 +3,12 @@ import json
 import os
 import stat
 import tempfile
+import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 MAX_SETTINGS_BYTES = 16_384
 SETTINGS_NAME = "settings.json"
@@ -157,23 +159,98 @@ def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return fields
 
 
-def load_settings(profile: Profile) -> Settings:
+def _read_private(profile: Profile, name: str) -> bytes:
     try:
         directory = require_config_dir(profile)
         fd = os.open(
-            directory / SETTINGS_NAME,
+            directory / name,
             os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
         )
         with os.fdopen(fd, "rb") as file:
             require_private_file(os.fstat(file.fileno()))
-            content = file.read(MAX_SETTINGS_BYTES + 1)
+            return file.read(MAX_SETTINGS_BYTES + 1)
     except FileNotFoundError:
-        raise ConfigError("No Jarvis settings found. Run `jarvis setup`.") from None
+        raise
     except OSError:
         raise ConfigError(
             "Cannot read Jarvis settings safely. Check the profile path and mode."
         ) from None
 
+
+@dataclass(frozen=True, slots=True)
+class VoiceOptions:
+    max_duration_seconds: int = 900
+    inactivity_timeout_seconds: int = 60
+    input_device: int | None = None
+    output_device: int | None = None
+    buffer_ms: int = 100
+    adaptive_buffer: bool = True
+    echo_cancellation: bool = True
+    noise_suppression: bool = True
+    interruption_sensitivity: str = "medium"
+    wake_threshold: float = 0.5
+
+
+def load_voice_options(profile: Profile) -> VoiceOptions:
+    try:
+        content = _read_private(profile, "voice.toml")
+    except FileNotFoundError:
+        return VoiceOptions()
+    try:
+        if len(content) > MAX_SETTINGS_BYTES:
+            raise ValueError
+        values = tomllib.loads(content.decode("utf-8"))
+        allowed = {
+            "conversation": {"max_duration_seconds", "inactivity_timeout_seconds"},
+            "audio": {
+                "input_device",
+                "output_device",
+                "buffer_ms",
+                "adaptive_buffer",
+                "echo_cancellation",
+                "noise_suppression",
+                "interruption_sensitivity",
+            },
+            "wake_word": {"wake_threshold"},
+        }
+        options: dict[str, Any] = {}
+        for section, fields in values.items():
+            if (
+                section not in allowed
+                or not isinstance(fields, dict)
+                or not fields.keys() <= allowed[section]
+            ):
+                raise ValueError
+            options.update(fields)
+        for key, value in options.items():
+            if key in ("input_device", "output_device"):
+                valid = type(value) is int and 0 <= value <= 65535
+            elif key == "max_duration_seconds":
+                valid = type(value) is int and 0 <= value <= 86400
+            elif key == "inactivity_timeout_seconds":
+                valid = type(value) is int and 1 <= value <= 3600
+            elif key == "buffer_ms":
+                valid = type(value) is int and 20 <= value <= 200 and value % 20 == 0
+            elif key == "interruption_sensitivity":
+                valid = value in ("low", "medium", "high")
+            elif key == "wake_threshold":
+                valid = type(value) is float and 0.1 <= value <= 0.99
+            else:
+                valid = type(value) is bool
+            if not valid:
+                raise ValueError
+        return VoiceOptions(**options)
+    except (ValueError, RecursionError, TypeError):
+        raise ConfigError(
+            "Invalid voice.toml. Check the voice settings in the Linux guide."
+        ) from None
+
+
+def load_settings(profile: Profile) -> Settings:
+    try:
+        content = _read_private(profile, SETTINGS_NAME)
+    except FileNotFoundError:
+        raise ConfigError("No Jarvis settings found. Run `jarvis setup`.") from None
     try:
         if len(content) > MAX_SETTINGS_BYTES:
             raise ValueError("Settings exceed the size limit")
