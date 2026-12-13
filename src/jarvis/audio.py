@@ -18,18 +18,19 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ._worker import SerialWorker
+from .config import VoiceOptions
 from .contracts import FRAME_BYTES, FRAME_MS, FRAME_SAMPLES, SAMPLE_RATE, AudioMode
+from .metrics import VoiceMetrics
+from .playout import SILENCE, PlayoutBuffer
+from .processing import CaptureProcessor
 
 _CAPTURE_FRAMES = 5
-_PLAYBACK_BYTES = 10 * FRAME_BYTES
-_SILENCE = bytes(FRAME_BYTES)
 _CALLBACK_TIMEOUT = 0.5
 _DEVICE_TIMEOUT = 3.0
-_DEVICE_STOPPED = "The audio stream stopped. Check the default audio devices."
+_DEVICE_STOPPED = "The audio stream stopped. Check the audio devices."
 _DEVICE_CLOSED = "The audio stream is closed."
 _WAKE_RATE = 16_000
 _WAKE_FRAME_COUNT = 80 // FRAME_MS
-_WAKE_THRESHOLD = 0.5
 _DOWNSAMPLE = SAMPLE_RATE // _WAKE_RATE
 _FILTER_TAPS = 61
 _WAKE_MODEL = "hey_jarvis_v0.1.onnx"
@@ -50,15 +51,20 @@ class _RawStream(Protocol):
 
 
 class _Frames:
-    def __init__(self, mode: AudioMode) -> None:
+    def __init__(
+        self, mode: AudioMode, options: VoiceOptions, metrics: VoiceMetrics | None
+    ) -> None:
         self.mode = mode
         self._loop = asyncio.get_running_loop()
         self._lock = Lock()
         self._ready = asyncio.Event()
         self._notifying = False
         self._stopped: str | None = None
-        self._input: deque[bytes] = deque(maxlen=_CAPTURE_FRAMES)
-        self._output = bytearray()
+        self._input: deque[tuple[bytes, bytes]] = deque(maxlen=_CAPTURE_FRAMES)
+        self._metrics = metrics
+        self._playout = (
+            PlayoutBuffer(options, metrics) if mode is AudioMode.CONVERSATION else None
+        )
 
     def _notify(self) -> None:
         with self._lock:
@@ -81,7 +87,10 @@ class _Frames:
         if self._stopped is None:
             self._stopped = reason
             self._input.clear()
-            self._output.clear()
+            if self._playout is not None:
+                self._playout.clear()
+                if self._metrics is not None:
+                    self._metrics.target_ms = 0
             self._signal_locked()
 
     def stopped(self) -> str | None:
@@ -92,9 +101,9 @@ class _Frames:
         self.stop(_DEVICE_STOPPED)
 
     def capture(
-        self, indata: memoryview, frames: int, _time: object, _status: object
+        self, indata: memoryview, frames: int, _time: object, status: object
     ) -> None:
-        self._exchange(indata, frames, None)
+        self._exchange(indata, frames, status, outdata=None)
 
     def duplex(
         self,
@@ -102,38 +111,61 @@ class _Frames:
         outdata: memoryview,
         frames: int,
         _time: object,
-        _status: object,
+        status: object,
     ) -> None:
-        outdata[:] = _SILENCE if len(outdata) == FRAME_BYTES else bytes(len(outdata))
-        self._exchange(indata, frames, outdata)
+        if not self._exchange(indata, frames, status, outdata=outdata):
+            outdata[:] = SILENCE if len(outdata) == FRAME_BYTES else bytes(len(outdata))
 
     def _exchange(
-        self, indata: memoryview, frames: int, outdata: memoryview | None
-    ) -> None:
+        self,
+        indata: memoryview,
+        frames: int,
+        status: object,
+        *,
+        outdata: memoryview | None,
+    ) -> bool:
+        if self._stopped is not None:
+            return False
+        metrics = self._metrics
+        if metrics is not None and status:
+            metrics.device_overflows += bool(
+                getattr(status, "input_overflow", False)
+                or getattr(status, "output_overflow", False)
+            )
+            metrics.device_underflows += bool(
+                getattr(status, "input_underflow", False)
+                or getattr(status, "output_underflow", False)
+            )
         if not self._lock.acquire(blocking=False):
-            return
+            if metrics is not None:
+                metrics.capture_drops += 1
+            return False
         try:
             if self._stopped is not None:
-                return
+                return False
             if (
                 frames != FRAME_SAMPLES
                 or len(indata) != FRAME_BYTES
                 or (outdata is not None and len(outdata) != FRAME_BYTES)
             ):
                 self._stop_locked("The audio device returned an unexpected frame size.")
-                return
+                return False
+            rendered = SILENCE
+            if outdata is not None:
+                if self._playout is not None:
+                    rendered = self._playout.render()
+                outdata[:] = rendered
             was_empty = not self._input
-            self._input.append(bytes(indata))
+            if metrics is not None and len(self._input) == _CAPTURE_FRAMES:
+                metrics.capture_drops += 1
+            self._input.append((bytes(indata), rendered))
             if was_empty:
                 self._signal_locked()
-            if outdata is not None and self._output:
-                size = min(len(self._output), FRAME_BYTES)
-                outdata[:size] = bytes(self._output[:size])
-                del self._output[:size]
+            return True
         finally:
             self._lock.release()
 
-    async def read(self) -> bytes:
+    async def read(self) -> tuple[bytes, bytes]:
         async with asyncio.timeout(_CALLBACK_TIMEOUT):
             while True:
                 with self._lock:
@@ -146,17 +178,13 @@ class _Frames:
 
     def play(self, pcm: bytes) -> None:
         with self._lock:
-            if self._stopped is not None or self.mode is not AudioMode.CONVERSATION:
-                return
-            pcm = pcm[-_PLAYBACK_BYTES:]
-            excess = len(self._output) + len(pcm) - _PLAYBACK_BYTES
-            if excess > 0:
-                del self._output[:excess]
-            self._output.extend(pcm)
+            if self._stopped is None and self._playout is not None:
+                self._playout.write(pcm)
 
     def silence(self) -> None:
         with self._lock:
-            self._output.clear()
+            if self._stopped is None and self._playout is not None:
+                self._playout.clear()
 
 
 def _sounddevice() -> ModuleType:
@@ -177,22 +205,25 @@ def _skip_portaudio_exit() -> None:
         unregister(handler)
 
 
-def _create_stream(frames: _Frames) -> _RawStream:
+def _create_stream(frames: _Frames, options: VoiceOptions) -> _RawStream:
     device = _sounddevice()
     reason = frames.stopped()
     if reason is not None:
         raise RuntimeError(reason)
     callback: Callable[..., None]
+    selected_device: int | tuple[int | None, int | None] | None = options.input_device
     if frames.mode is AudioMode.DETECTION:
         stream_type = device.RawInputStream
         callback = frames.capture
     else:
         stream_type = device.RawStream
         callback = frames.duplex
+        selected_device = (options.input_device, options.output_device)
 
     return cast(
         _RawStream,
         stream_type(
+            device=selected_device,
             samplerate=SAMPLE_RATE,
             blocksize=FRAME_SAMPLES,
             channels=1,
@@ -205,25 +236,33 @@ def _create_stream(frames: _Frames) -> _RawStream:
 
 
 class _Capture:
-    def __init__(self, mode: AudioMode) -> None:
-        self.frames = _Frames(mode)
+    def __init__(
+        self, mode: AudioMode, options: VoiceOptions, metrics: VoiceMetrics | None
+    ) -> None:
+        self.processor = (
+            CaptureProcessor(options, metrics)
+            if mode is AudioMode.CONVERSATION
+            else None
+        )
+        self.frames = _Frames(mode, options, metrics)
+        self._options = options
         self._stream: _RawStream | None = None
         self._worker = SerialWorker("jarvis-audio")
         self.opening = self._worker.submit(
             self._open,
-            failure="Cannot open the default audio device. Check audio settings and permissions.",
+            failure="Cannot open the audio device. Check audio settings and permissions.",
         )
 
     def _open(self) -> None:
         if self.frames.stopped() is not None:
             return
-        stream = self._stream = _create_stream(self.frames)
+        stream = self._stream = _create_stream(self.frames, self._options)
         if self.frames.stopped() is None:
             try:
                 stream.start()
             except Exception:
                 self.frames.stop(
-                    "Cannot start the default audio device. Check the audio session."
+                    "Cannot start the audio device. Check the audio session."
                 )
 
     def begin_close(self) -> asyncio.Future[None]:
@@ -247,7 +286,14 @@ def _observe_close(future: asyncio.Future[None]) -> None:
 class Audio:
     """One PortAudio capture lifetime with bounded PCM buffers."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        options: VoiceOptions = VoiceOptions(),
+        metrics: VoiceMetrics | None = None,
+    ) -> None:
+        self._options = options
+        self._metrics = metrics
         self._capture: _Capture | None = None
         self._closing: asyncio.Future[None] | None = None
 
@@ -259,7 +305,7 @@ class Audio:
         if self._capture is not None:
             raise RuntimeError("The audio stream is already open.")
 
-        capture = _Capture(mode)
+        capture = _Capture(mode, self._options, self._metrics)
         self._capture = capture
         try:
             async with asyncio.timeout(_DEVICE_TIMEOUT):
@@ -281,7 +327,10 @@ class Audio:
         if capture is None:
             raise RuntimeError(_DEVICE_CLOSED)
         try:
-            return await capture.frames.read()
+            pcm, rendered = await capture.frames.read()
+            if capture.processor is not None:
+                return capture.processor.process(pcm, rendered)
+            return pcm
         except TimeoutError:
             self._begin_close(capture)
             raise RuntimeError(
@@ -306,6 +355,8 @@ class Audio:
             self._closing = capture.begin_close()
             self._capture = None
             self._closing.add_done_callback(_observe_close)
+            if capture.processor is not None:
+                capture.processor.clear()
 
     async def close(self) -> None:
         if self._capture is not None:
@@ -391,8 +442,12 @@ def _load_wake_model(model_dir: Path) -> tuple[_WakeModel, str]:
 class WakeDetector:
     """Local wake detection for one standby lifetime, with serial calls off the event loop."""
 
-    def __init__(self, model_dir: Path) -> None:
+    def __init__(
+        self, model_dir: Path, *, threshold: float = VoiceOptions().wake_threshold
+    ) -> None:
         self._model, self._model_key = _load_wake_model(model_dir)
+        self._threshold = threshold
+        self.last_score = 0.0
         signal = import_module("scipy.signal")
         self._filter = cast(
             NDArray[np.float64], signal.firwin(_FILTER_TAPS, 1 / _DOWNSAMPLE)
@@ -403,6 +458,7 @@ class WakeDetector:
 
     def clear(self) -> None:
         """Clear standby audio and reset the model after outstanding inference finishes."""
+        self.last_score = 0.0
         self._window.clear()
         self._filter_state.fill(0)
         try:
@@ -431,26 +487,42 @@ class WakeDetector:
             raise RuntimeError("Local wake inference failed.") from None
         if not isinstance(score, (float, np.floating)) or not 0 <= score <= 1:
             raise RuntimeError("The local wake model returned an invalid score.")
-        return bool(score >= _WAKE_THRESHOLD)
+        self.last_score = float(score)
+        return self.last_score >= self._threshold
 
 
-def diagnose(model_dir: Path | None) -> str:
+def diagnose(model_dir: Path | None, *, options: VoiceOptions = VoiceOptions()) -> str:
     device = _sounddevice()
+    input_device, output_device = options.input_device, options.output_device
+    microphone = (
+        "default microphone" if input_device is None else f"microphone {input_device}"
+    )
+    speaker = "default speaker" if output_device is None else f"speaker {output_device}"
     try:
-        device.check_input_settings(channels=1, dtype="int16", samplerate=SAMPLE_RATE)
+        device.check_input_settings(
+            device=input_device, channels=1, dtype="int16", samplerate=SAMPLE_RATE
+        )
     except Exception:
         raise RuntimeError(
-            "The default microphone does not support 48 kHz mono PCM16."
+            f"The {microphone} does not support 48 kHz mono PCM16."
         ) from None
     try:
-        device.check_output_settings(channels=1, dtype="int16", samplerate=SAMPLE_RATE)
+        device.check_output_settings(
+            device=output_device, channels=1, dtype="int16", samplerate=SAMPLE_RATE
+        )
     except Exception:
         raise RuntimeError(
-            "The default speaker does not support 48 kHz mono PCM16."
+            f"The {speaker} does not support 48 kHz mono PCM16."
         ) from None
 
+    devices = (
+        "Default microphone and speaker"
+        if input_device is None and output_device is None
+        else f"{microphone.capitalize()} and {speaker}"
+    )
+    supported = f"{devices} support 48 kHz mono PCM16."
     if model_dir is None:
-        return "Default microphone and speaker support 48 kHz mono PCM16. Wake detection is disabled."
+        return f"{supported} Wake detection is disabled."
     for filename in _MODEL_HASHES:
         _verified_model(model_dir, filename)
-    return "Default microphone and speaker support 48 kHz mono PCM16. Wake model files verified."
+    return f"{supported} Wake model files verified."
