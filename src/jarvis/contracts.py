@@ -43,6 +43,10 @@ class VoiceSession(Protocol):
 
     def events(self) -> AsyncIterator[Playback | UserSpeech]: ...
 
+    def begin_close(self) -> None:
+        """Revoke queued and future capture before acknowledging a local stop."""
+        ...
+
     async def close(self) -> None: ...
 
 
