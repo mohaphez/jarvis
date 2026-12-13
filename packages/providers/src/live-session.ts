@@ -1,0 +1,408 @@
+import {
+  AUDIO_FORMAT,
+  type CloseOutcome,
+  type MonotonicClock,
+  type ProviderEvent,
+  type ProviderFailure,
+  SESSION_BOUNDS,
+  type Timer,
+  type VoiceConnection,
+  type VoiceConnectRequest,
+} from "@jarvis/core";
+
+import { NO_ACTION_COMMENTARY } from "./instructions.js";
+import { ReplyInterruption } from "./interruption.js";
+import type { PeerProcess } from "./peer-process.js";
+import { decodeServerEvent, encodeClose, encodeCommentary, type ServerEvent } from "./wire.js";
+
+/** Client delegations one session records. Full means the session fails; nothing is evicted. */
+export const DELEGATION_LEDGER_SIZE = 64;
+/**
+ * How long the peer has to confirm that outbound media stopped: a quarter frame. A running
+ * peer answers in about a millisecond (it checks for revocation before every send and handles
+ * it before any other input). A peer that cannot answer that fast is stalled or frozen, and
+ * may resume in the middle of a send it began before stop; it is killed before it can, and the
+ * provider then gets no `session.close` (unconfirmed close). Privacy outranks confirmation.
+ */
+const MEDIA_REVOKE_MS = AUDIO_FORMAT.frameMs / 4;
+
+/** Numeric session diagnostics. No text, identifiers, descriptions or credentials. */
+export interface LiveSessionCounters {
+  outboundFramesSent: number;
+  outboundFramesDropped: number;
+  outboundFramesInvalid: number;
+  inboundFrames: number;
+  inboundFramesEarlyOrLate: number;
+  playbackDropped: number;
+  /** Playback flushes because timed user speech interrupted the open reply (see interruption.ts). */
+  interruptionFlushes: number;
+  /** Interruptions found while no assistant audio was queued, so nothing was flushed. */
+  interruptionsWithoutAudio: number;
+  /** User fragments without timing, which never count as new speech. */
+  untimedUserFragments: number;
+  /** Close paths where the peer did not confirm media revocation in time and was killed. */
+  mediaRevokeKills: number;
+  /** Close paths where the peer confirmed revocation but reported a send at or after it. */
+  mediaSentAfterRevoke: number;
+  transcriptFragments: number;
+  delegationsDeclined: number;
+  delegationReplays: number;
+  commandsRejected: number;
+  uncorrelatedErrors: number;
+  unknownEvents: number;
+  staleEvents: number;
+}
+
+export type DiagnosticsSink = (counters: Readonly<LiveSessionCounters>) => void;
+
+type Phase = "connecting" | "active" | "closing" | "ended";
+
+/**
+ * Wire-level state of one GPT-Live session. Owns identity checks, the delegation ledger,
+ * error correlation, outbound gating and the close handshake. Everything it reports goes to
+ * the engine as typed events; nothing here can start an action.
+ *
+ * - Before `session.started` the only event that advances the session is `session.started`
+ *   naming the session the answer created; anything else ends the attempt.
+ * - No capture frame is read or sent before `started`, and none after close begins.
+ * - Remote audio is played only while active; earlier or later frames are dropped.
+ * - Interruption is decided from transcript timing by {@link ReplyInterruption}; queued
+ *   assistant audio is flushed only then. Untimed fragments never flush; local speech
+ *   handling (V1) owns what transcript timing cannot show.
+ */
+export class LiveSession implements VoiceConnection {
+  readonly counters: LiveSessionCounters = {
+    outboundFramesSent: 0,
+    outboundFramesDropped: 0,
+    outboundFramesInvalid: 0,
+    inboundFrames: 0,
+    inboundFramesEarlyOrLate: 0,
+    playbackDropped: 0,
+    interruptionFlushes: 0,
+    interruptionsWithoutAudio: 0,
+    untimedUserFragments: 0,
+    mediaRevokeKills: 0,
+    mediaSentAfterRevoke: 0,
+    transcriptFragments: 0,
+    delegationsDeclined: 0,
+    delegationReplays: 0,
+    commandsRejected: 0,
+    uncorrelatedErrors: 0,
+    unknownEvents: 0,
+    staleEvents: 0,
+  };
+  readonly #request: VoiceConnectRequest;
+  readonly #clock: MonotonicClock;
+  readonly #onFailure: () => void;
+  readonly #delegations = new Set<string>();
+  /** Client events sent and not yet answered, by event ID, for error correlation. */
+  readonly #pendingCommands = new Set<string>();
+  readonly #diagnostics: DiagnosticsSink | undefined;
+  #peer: PeerProcess | undefined;
+  #sessionId: string | undefined;
+  #phase: Phase = "connecting";
+  #channelOpen = false;
+  /** Set once the session failed or the provider closed it: later input is stale. */
+  #halted = false;
+  #confirmed = false;
+  #assistantAudioQueued = false;
+  readonly #interruption = new ReplyInterruption();
+  #nextEventId = 0;
+  #acknowledged: (() => void) | undefined;
+  #closing: Promise<CloseOutcome> | undefined;
+
+  constructor(
+    request: VoiceConnectRequest,
+    clock: MonotonicClock,
+    diagnostics: DiagnosticsSink | undefined,
+    onFailure: () => void,
+  ) {
+    this.#request = request;
+    this.#clock = clock;
+    this.#diagnostics = diagnostics;
+    this.#onFailure = onFailure;
+  }
+
+  /** Bind the peer and the session identity the provider's answer named. */
+  attach(peer: PeerProcess, sessionId: string): void {
+    this.#peer = peer;
+    this.#sessionId = sessionId;
+  }
+
+  get ended(): boolean {
+    return this.#halted || this.#phase === "closing" || this.#phase === "ended";
+  }
+
+  onChannelOpen(): void {
+    this.#channelOpen = true;
+  }
+
+  onMessage(text: string): void {
+    if (this.#phase === "ended" || (this.#halted && this.#phase !== "closing")) {
+      this.counters.staleEvents++;
+      return;
+    }
+    const event = decodeServerEvent(text);
+    if (event === undefined) {
+      this.fail("protocol");
+      return;
+    }
+    if (this.#phase === "closing") {
+      this.#whileClosing(event);
+      return;
+    }
+    if (this.#phase === "connecting") {
+      this.#beforeStart(event);
+      return;
+    }
+    this.#whileActive(event);
+  }
+
+  onAudio(samples: Int16Array): void {
+    if (this.#phase !== "active" || this.#halted) {
+      this.counters.inboundFramesEarlyOrLate++;
+      return;
+    }
+    this.counters.inboundFrames++;
+    if (this.#request.playback.enqueue({ samples })) {
+      this.#assistantAudioQueued = true;
+    } else {
+      this.counters.playbackDropped++;
+    }
+  }
+
+  /** End the session with `failure`. The engine then closes the connection. */
+  fail(failure: ProviderFailure): void {
+    if (this.ended) {
+      return;
+    }
+    this.#halted = true;
+    this.#emit({ type: "failed", failure });
+    this.#onFailure();
+  }
+
+  close(signal: AbortSignal): Promise<CloseOutcome> {
+    this.#closing ??= this.#close(signal);
+    return this.#closing;
+  }
+
+  #beforeStart(event: ServerEvent): void {
+    switch (event.kind) {
+      case "started":
+        if (this.#sessionId === undefined || event.sessionId !== this.#sessionId) {
+          this.fail("protocol");
+          return;
+        }
+        this.#phase = "active";
+        this.#emit({ type: "started" });
+        void this.#pumpCapture();
+        return;
+      case "fatal":
+        this.fail(event.failure);
+        return;
+      case "error":
+        this.fail("unavailable");
+        return;
+      case "closed":
+        this.#confirmed = true;
+        this.#halted = true;
+        this.#emit({ type: "closed" });
+        this.#onFailure();
+        return;
+      case "transcript":
+      case "delegation":
+      case "responses":
+      case "informational":
+      case "unknown":
+        // Nothing but `session.started` may advance a session that has not started.
+        this.fail("protocol");
+        return;
+    }
+  }
+
+  #whileActive(event: ServerEvent): void {
+    switch (event.kind) {
+      case "started":
+        this.fail("protocol");
+        return;
+      case "transcript":
+        this.counters.transcriptFragments++;
+        this.#trackSpeech(event.speaker, event.startMs);
+        this.#emit({ type: "transcript", speaker: event.speaker, text: event.text });
+        return;
+      case "delegation":
+        this.#onDelegation(event.id, event.target);
+        return;
+      case "closed":
+        this.#confirmed = true;
+        this.#halted = true;
+        this.#emit({ type: "closed" });
+        return;
+      case "fatal":
+        this.fail(event.failure);
+        return;
+      case "error":
+        this.#onError(event.clientEventId);
+        return;
+      case "responses":
+        // Responses delegation was never requested; its events are never run or forwarded.
+        this.fail("protocol");
+        return;
+      case "informational":
+        return;
+      case "unknown":
+        this.counters.unknownEvents++;
+        return;
+    }
+  }
+
+  #trackSpeech(speaker: "user" | "assistant", startMs: number | undefined): void {
+    if (startMs === undefined) {
+      if (speaker === "user") {
+        this.counters.untimedUserFragments++;
+      }
+      return;
+    }
+    if (!this.#interruption.observe(speaker, startMs)) {
+      return;
+    }
+    if (!this.#assistantAudioQueued) {
+      this.counters.interruptionsWithoutAudio++;
+      return;
+    }
+    // User speech over the open reply: drop its queued audio rather than play it stale.
+    this.#assistantAudioQueued = false;
+    this.counters.interruptionFlushes++;
+    this.#request.playback.flush();
+  }
+
+  #whileClosing(event: ServerEvent): void {
+    if (event.kind === "closed") {
+      this.#confirmed = true;
+      this.#acknowledged?.();
+    } else if (event.kind === "fatal") {
+      this.#acknowledged?.();
+    } else {
+      this.counters.staleEvents++;
+    }
+  }
+
+  /**
+   * Zero-module sessions have no capability to delegate to. Each new delegation is recorded
+   * once and answered with a spoken note that no action is available; a replayed ID is
+   * ignored. The transcript that led to it is never read as an instruction.
+   */
+  #onDelegation(id: string, target: string): void {
+    if (target !== "client") {
+      this.fail("protocol");
+      return;
+    }
+    if (this.#delegations.has(id)) {
+      this.counters.delegationReplays++;
+      return;
+    }
+    if (this.#delegations.size >= DELEGATION_LEDGER_SIZE) {
+      this.fail("identity_ledger_full");
+      return;
+    }
+    this.#delegations.add(id);
+    this.counters.delegationsDeclined++;
+    this.#send((eventId) => encodeCommentary(eventId, id, NO_ACTION_COMMENTARY));
+  }
+
+  #onError(clientEventId: string | undefined): void {
+    if (clientEventId !== undefined && this.#pendingCommands.delete(clientEventId)) {
+      this.counters.commandsRejected++;
+    } else {
+      this.counters.uncorrelatedErrors++;
+    }
+  }
+
+  #send(encode: (eventId: string) => string): void {
+    if (!this.#channelOpen || this.#peer === undefined) {
+      return;
+    }
+    const eventId = `jarvis_${String(++this.#nextEventId)}`;
+    // Bounded by the ledger: one command per recorded delegation plus the close.
+    this.#pendingCommands.add(eventId);
+    this.#peer.sendText(encode(eventId));
+  }
+
+  async #pumpCapture(): Promise<void> {
+    const peer = this.#peer;
+    if (peer === undefined) {
+      return;
+    }
+    try {
+      for await (const frame of this.#request.capture.frames) {
+        if (this.#phase !== "active" || this.#halted) {
+          break;
+        }
+        const samples: unknown = frame.samples;
+        if (!(samples instanceof Int16Array) || samples.length !== AUDIO_FORMAT.samplesPerFrame) {
+          this.counters.outboundFramesInvalid++;
+          continue;
+        }
+        peer.sendAudio(samples);
+      }
+    } catch {
+      // Capture failing ends outbound audio; the engine owns the device and its lifecycle.
+    }
+  }
+
+  async #close(signal: AbortSignal): Promise<CloseOutcome> {
+    const wasActive = this.#phase === "active";
+    this.#phase = "closing";
+    // Media first: nothing captured before this point may be sent once close begins.
+    const revoked = this.#peer === undefined ? "killed" : await this.#peer.revokeMedia(MEDIA_REVOKE_MS);
+    if (this.#peer !== undefined && revoked === "killed") {
+      this.counters.mediaRevokeKills++;
+    } else if (revoked === "sent_after_revoke") {
+      this.counters.mediaSentAfterRevoke++;
+    }
+    const peerAlive = revoked !== "killed";
+    if (peerAlive && wasActive && !this.#confirmed && this.#channelOpen && !signal.aborted) {
+      this.#send(encodeClose);
+      await this.#waitForAcknowledgment(signal);
+    }
+    await this.#peer?.close(SESSION_BOUNDS.peerCloseMs, signal);
+    this.#phase = "ended";
+    this.#report();
+    return { confirmed: this.#confirmed };
+  }
+
+  #waitForAcknowledgment(signal: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      const done = (): void => {
+        timer.cancel();
+        signal.removeEventListener("abort", done);
+        this.#acknowledged = undefined;
+        resolve();
+      };
+      this.#acknowledged = done;
+      const timer: Timer = this.#clock.setTimer(SESSION_BOUNDS.closeAcknowledgeMs, done);
+      signal.addEventListener("abort", done, { once: true });
+    });
+  }
+
+  #report(): void {
+    const peer = this.#peer;
+    if (peer !== undefined) {
+      this.counters.outboundFramesSent = peer.counters.outboundFramesSent;
+      this.counters.outboundFramesDropped = peer.counters.outboundFramesDropped;
+    }
+    try {
+      this.#diagnostics?.(Object.freeze({ ...this.counters }));
+    } catch {
+      // Diagnostics are optional and never affect the session.
+    }
+  }
+
+  #emit(event: ProviderEvent): void {
+    try {
+      this.#request.events(event);
+    } catch {
+      // The engine's sink contains its own faults.
+    }
+  }
+}
