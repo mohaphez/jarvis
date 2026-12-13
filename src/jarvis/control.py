@@ -35,6 +35,8 @@ class Command(StrEnum):
     WAKE = "wake"
     SLEEP = "sleep"
     STOP = "stop"
+    JOB_STATUS = "job-status"
+    JOB_CANCEL = "job-cancel"
 
 
 class ControlError(RuntimeError):
@@ -73,13 +75,19 @@ def _try_lock(fd: int, mode: int) -> bool:
 
 
 @contextmanager
-def claim_owner(profile: Profile) -> Iterator[Path]:
+def claim_profile(profile: Profile) -> Iterator[Path]:
     directory = ensure_config_dir(profile)
     with _owner_file(directory, os.O_RDWR | os.O_CREAT) as fd:
         if not _try_lock(fd, fcntl.LOCK_EX):
             raise ControlError(
                 "Jarvis is already running or being configured. Run `jarvis status`."
             )
+        yield directory
+
+
+@contextmanager
+def claim_owner(profile: Profile) -> Iterator[Path]:
+    with claim_profile(profile):
         yield open_runtime_dir(profile)
 
 
@@ -245,7 +253,7 @@ async def request_command(profile: Profile, command: Command) -> str:
                 "Jarvis is running or being configured, but its control socket is unavailable here. "
                 "Use the XDG_RUNTIME_DIR of the foreground process and try again."
             ) from None
-        if command in (Command.STATUS, Command.STOP):
+        if command in (Command.STATUS, Command.STOP, Command.JOB_STATUS):
             return "Jarvis is stopped."
         raise ControlError("Jarvis is stopped. Run `jarvis start` first.") from None
     except (

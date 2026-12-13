@@ -1,10 +1,8 @@
 import asyncio
 import struct
 import sys
-import unicodedata
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
-from enum import Enum, auto
 from functools import partial
 from pathlib import Path
 from queue import Queue
@@ -13,6 +11,7 @@ from threading import Event, Thread
 from . import audio, provider
 from ._terminal import write_notice
 from ._worker import SerialWorker
+from .coach import CONTEXT_LIMIT
 from .config import VoiceOptions
 from .contracts import (
     FRAME_BYTES,
@@ -25,7 +24,19 @@ from .contracts import (
     UserSpeech,
     VoiceSession,
 )
+from .control import Command
+from .jobs import NO_JOB, JobNotice, Jobs
 from .metrics import VoiceMetrics
+from .skills import (
+    COACH_NAME,
+    PHRASE_LIMIT,
+    SPOKEN_CONTROLS,
+    SessionContext,
+    SkillError,
+    SkillRegistry,
+    SpokenControl,
+    normalize_phrase,
+)
 
 _CONNECT_TIMEOUT = 20.0
 _DEVICE_TIMEOUT = 5.0
@@ -43,45 +54,10 @@ _REPLY_NOTICE_DELAY = 2.0
 _REPLY_NOTICE = "Jarvis is still waiting for a voice reply."
 _MAX_TIMING_MS = 3_600_000
 _CONTROL_GAP = 0.4
-_CONTROL_LIMIT = 96
+_SPEECH_EVIDENCE_SECONDS = 3.0
 _SAMPLES = struct.Struct(f"<{FRAME_SAMPLES}h")
-_PERSIAN_LETTERS = str.maketrans({"ي": "ی", "ك": "ک", "\u200c": " "})
 _DETECTOR_FAILURE = "Local wake detection failed."
-
-
-class _SpokenCommand(Enum):
-    SLEEP = auto()
-    STOP_TALKING = auto()
-
-
-_SPOKEN_COMMANDS = {
-    "sleep": _SpokenCommand.SLEEP,
-    "go to sleep": _SpokenCommand.SLEEP,
-    "بخواب": _SpokenCommand.SLEEP,
-    "برو بخواب": _SpokenCommand.SLEEP,
-    "برو به خواب": _SpokenCommand.SLEEP,
-    "برو به حالت خواب": _SpokenCommand.SLEEP,
-    "stop talking": _SpokenCommand.STOP_TALKING,
-    "حرف نزن": _SpokenCommand.STOP_TALKING,
-    "دیگه حرف نزن": _SpokenCommand.STOP_TALKING,
-    "صحبت نکن": _SpokenCommand.STOP_TALKING,
-    "دیگه صحبت نکن": _SpokenCommand.STOP_TALKING,
-    "ساکت شو": _SpokenCommand.STOP_TALKING,
-}
-
-
-def _spoken_command(text: str) -> _SpokenCommand | None:
-    text = unicodedata.normalize("NFKC", text).casefold().translate(_PERSIAN_LETTERS)
-    words = "".join(
-        " " if unicodedata.category(letter).startswith("P") else letter
-        for letter in text
-        if not unicodedata.combining(letter)
-    ).split()
-    while words and words[0] in {"jarvis", "جارویس", "please", "لطفا"}:
-        words.pop(0)
-    while words and words[-1] in {"jarvis", "جارویس", "please", "لطفا"}:
-        words.pop()
-    return _SPOKEN_COMMANDS.get(" ".join(words))
+_Notice = str | Event | JobNotice
 
 
 def _frame_energy(pcm: bytes) -> int:
@@ -93,12 +69,45 @@ def _duration_ms(start: float, now: float) -> int:
     return min(_MAX_TIMING_MS, max(0, round((now - start) * 1000)))
 
 
-def _indicate(messages: Queue[str | Event | None]) -> None:
+def _indicate(messages: Queue[_Notice | None]) -> None:
     while (message := messages.get()) is not None:
         if isinstance(message, str):
             write_notice(sys.stderr, message)
+        elif isinstance(message, JobNotice):
+            if message.is_current():
+                write_notice(sys.stderr, message.message)
         elif not message.is_set():
             write_notice(sys.stderr, _REPLY_NOTICE)
+
+
+@dataclass(slots=True)
+class _SpeechBuffer:
+    limit: int
+    text: str | None = ""
+    until: float = 0.0
+
+    @property
+    def pending(self) -> bool:
+        return self.text != ""
+
+    def ready(self, now: float) -> bool:
+        return self.pending and now >= self.until
+
+    def add(self, delta: str, now: float) -> None:
+        if self.text is not None:
+            if len(self.text) + len(delta) <= self.limit:
+                self.text += delta
+            else:
+                self.text = None
+        self.until = now + _CONTROL_GAP
+
+    def take(self) -> str | None:
+        text, self.text = self.text, ""
+        return text
+
+
+def _speech_phrase(text: str | None) -> str:
+    return normalize_phrase(text) if text and len(text) <= PHRASE_LIMIT else ""
 
 
 @dataclass(slots=True)
@@ -192,6 +201,9 @@ class _Conversation:
         options: VoiceOptions = VoiceOptions(),
         metrics: VoiceMetrics | None = None,
         report_wait: Callable[[Event], None] | None = None,
+        skills: SkillRegistry | None = None,
+        report_job: Callable[[JobNotice], None] | None = None,
+        session_context: bool = False,
         clock: Callable[[], float] | None = None,
     ) -> None:
         self._metrics = metrics
@@ -215,48 +227,82 @@ class _Conversation:
         self._voiced_frames = 0
         self._last_voiced_at: float | None = None
         self._wait_notice: Event | None = None
-        self._speech: str | None = ""
-        self._speech_until = 0.0
+        self._control_speech = _SpeechBuffer(PHRASE_LIMIT)
+        self._speech_activity: float | None = None
+        self._last_utterance: str | None = None
+        self._has_context = (
+            session_context and skills is not None and skills.coach_enabled
+        )
+        self._skills = skills
+        self.jobs = (
+            Jobs(skills, report_job) if skills is not None and report_job else None
+        )
+        self._skill_speech = (
+            _SpeechBuffer(CONTEXT_LIMIT if self._has_context else PHRASE_LIMIT)
+            if self.jobs is not None
+            else None
+        )
+        self._skill_grounded = False
+        self._ended = False
 
     async def run(self) -> None:
         try:
             async with asyncio.TaskGroup() as group:
                 capture = group.create_task(self._capture())
                 playback = group.create_task(self._receive())
-                await asyncio.wait(
-                    (capture, playback), return_when=asyncio.FIRST_COMPLETED
-                )
-                capture.cancel()
-                playback.cancel()
+                try:
+                    await asyncio.wait(
+                        (capture, playback), return_when=asyncio.FIRST_COMPLETED
+                    )
+                finally:
+                    self.end()
+                    capture.cancel()
+                    playback.cancel()
         finally:
             self.end()
+            if self.jobs is not None:
+                await self.jobs.wait()
 
     def end(self) -> None:
+        if self._ended:
+            return
+        self._ended = True
+        if self.jobs is not None:
+            self.jobs.revoke()
         self._clear_reply_wait()
         self._playback_hold = None
         self._onset.clear()
-        self._speech = ""
+        self._control_speech.take()
+        if self._skill_speech is not None:
+            self._skill_speech.take()
+        self._skill_grounded = False
+        self._speech_activity = None
+        self._last_utterance = None
         if self._metrics is not None:
             self._metrics.reply_latency_ms = -1
             self._metrics.playback_hold_ms = -1
 
     async def _capture(self) -> None:
-        while self._is_active():
+        while not self._ended and self._is_active():
             async with asyncio.timeout(_DEVICE_TIMEOUT):
                 pcm = await self._device.read()
-            if not self._is_active():
+            if self._ended or not self._is_active():
                 return
             now = self._clock()
-            command = self._take_spoken_command(now)
-            if command is _SpokenCommand.SLEEP:
+            control = self._take_spoken_control(now)
+            if control is SpokenControl.SLEEP:
                 self._sleep(None)
                 return
             if now - self._last_activity >= self._idle_timeout:
                 self._sleep("Jarvis ended the session after inactivity.")
                 return
-            if command is _SpokenCommand.STOP_TALKING:
+            if control is SpokenControl.STOP_TALKING:
                 self._interrupt(now)
+                if self._skill_speech is not None and self._skill_speech.pending:
+                    self._skill_speech.text = None
+                    self._skill_grounded = False
             self._send_audio(pcm, now)
+            await self._finish_skill_speech(now)
 
     def _send_audio(self, pcm: bytes, now: float) -> None:
         energy = _frame_energy(pcm)
@@ -277,6 +323,10 @@ class _Conversation:
             self._onset.clear()
             return
         self._onset.append(pcm)
+        if self._skill_speech is not None and self._skill_speech.pending:
+            # Provisional onset can extend a pending segment, but only submitted
+            # speech can authorize the first delta of a segment.
+            self._speech_activity = now
         if len(self._onset) == _ONSET_FRAMES:
             self._interrupt(now)
             self._last_activity = now
@@ -299,6 +349,12 @@ class _Conversation:
             self._voiced_frames = min(self._voiced_frames + 1, _ONSET_FRAMES)
             if self._voiced_frames == _ONSET_FRAMES or self._last_voiced_at is not None:
                 self._last_voiced_at = now
+            speech = self._skill_speech
+            if speech is not None and (
+                self._voiced_frames == _ONSET_FRAMES or speech.pending
+            ):
+                # Speech onset extends the quiet gap without changing eligibility.
+                self._speech_activity = now
             return
         self._voiced_frames = 0
         self._local_quiet = min(self._local_quiet + 1, _LOCAL_QUIET_FRAMES)
@@ -333,8 +389,14 @@ class _Conversation:
             self._metrics.reply_wait_ms = -1
 
     async def _receive(self) -> None:
+        try:
+            await self._process_events()
+        finally:
+            self.end()
+
+    async def _process_events(self) -> None:
         async for event in self._session.events():
-            if not self._is_active():
+            if self._ended or not self._is_active():
                 return
             now = self._clock()
             match event:
@@ -380,20 +442,67 @@ class _Conversation:
     def _add_speech(self, delta: str, now: float) -> None:
         if not delta:
             return
-        if now >= self._speech_until:
-            self._speech = ""
-        if self._speech is not None:
-            if len(self._speech) + len(delta) <= _CONTROL_LIMIT:
-                self._speech += delta
-            else:
-                self._speech = None
-        self._speech_until = now + _CONTROL_GAP
+        if self._control_speech.ready(now):
+            self._control_speech.take()
+        self._control_speech.add(delta, now)
 
-    def _take_spoken_command(self, now: float) -> _SpokenCommand | None:
-        if now < self._speech_until or not self._speech:
-            return None
-        speech, self._speech = self._speech, ""
-        return _spoken_command(speech)
+        speech = self._skill_speech
+        if speech is None:
+            return
+        if not speech.pending:
+            activity = self._speech_activity
+            self._skill_grounded = (
+                activity is not None and now - activity <= _SPEECH_EVIDENCE_SECONDS
+            )
+            if not self._skill_grounded:
+                # Keep the segment closed to skills through the final quiet gap.
+                speech.text = None
+        speech.add(delta, now)
+
+    def _take_spoken_control(self, now: float) -> SpokenControl | None:
+        if self._control_speech.ready(now):
+            phrase = _speech_phrase(self._control_speech.take())
+            return SPOKEN_CONTROLS.get(phrase)
+        return None
+
+    async def _finish_skill_speech(self, now: float) -> None:
+        speech = self._skill_speech
+        jobs = self.jobs
+        if (
+            speech is None
+            or jobs is None
+            or self._skills is None
+            or not speech.ready(now)
+        ):
+            return
+        activity = self._speech_activity
+        if activity is not None and now - activity < _CONTROL_GAP:
+            return
+        # A ready receiver can extend this segment or revoke it on disconnect.
+        await asyncio.sleep(0)
+        if self._ended or not speech.ready(now):
+            return
+        text = speech.take()
+        self._speech_activity = None
+        if not self._skill_grounded:
+            return
+        self._skill_grounded = False
+        phrase = _speech_phrase(text)
+        control = SPOKEN_CONTROLS.get(phrase)
+        if control is not None:
+            if control is SpokenControl.CANCEL_JOB:
+                jobs.cancel()
+            return
+        if (name := self._skills.match(phrase)) is not None:
+            context = None
+            if self._has_context and name == COACH_NAME:
+                context = SessionContext(self._last_utterance)
+            try:
+                jobs.start(name, context)
+            except SkillError as error:
+                jobs.reject(error)
+        elif self._has_context:
+            self._last_utterance = text
 
 
 class Runtime:
@@ -404,11 +513,17 @@ class Runtime:
         *,
         options: VoiceOptions = VoiceOptions(),
         metrics: VoiceMetrics | None = None,
+        skills: SkillRegistry | None = None,
+        session_context: bool = False,
     ) -> None:
         self._options = options
         self._metrics = metrics
         self._api_key = api_key
         self._model_dir = model_dir
+        self._skills = (
+            skills if skills is not None and skills.has_voice_skills else None
+        )
+        self._session_context = session_context
         self._state = self._resting_state
         self._notice = ""
         self._changed = asyncio.Event()
@@ -418,12 +533,12 @@ class Runtime:
         self._device: AudioDevice | None = None
         self._session: VoiceSession | None = None
         self._conversation: _Conversation | None = None
-        self._messages: Queue[str | Event | None] = Queue(maxsize=8)
+        self._messages: Queue[_Notice | None] = Queue(maxsize=8)
 
     def _report(self, message: str) -> None:
         self._enqueue_notice(message)
 
-    def _enqueue_notice(self, message: str | Event) -> None:
+    def _enqueue_notice(self, message: _Notice) -> None:
         """The event loop is the only producer. Reserve one slot for shutdown."""
         if self._messages.qsize() < self._messages.maxsize - 1:
             self._messages.put_nowait(message)
@@ -469,6 +584,13 @@ class Runtime:
 
     async def command(self, command: str) -> str:
         match command:
+            case Command.JOB_STATUS | Command.JOB_CANCEL:
+                jobs = (
+                    self._conversation.jobs if self._conversation is not None else None
+                )
+                if jobs is None:
+                    return NO_JOB
+                return jobs.status() if command == Command.JOB_STATUS else jobs.cancel()
             case "status":
                 pass
             case "mute":
@@ -584,6 +706,9 @@ class Runtime:
                 options=self._options,
                 metrics=self._metrics,
                 report_wait=self._enqueue_notice,
+                skills=self._skills,
+                report_job=self._enqueue_notice,
+                session_context=self._session_context,
             )
             self._conversation = conversation
             limit = self._options.max_duration_seconds

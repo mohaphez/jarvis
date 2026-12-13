@@ -60,6 +60,7 @@ _CLOSE_MESSAGE = '{"type":"session.close"}'
 _DISCONNECTED = "Voice provider disconnected."
 _INVALID_EVENT = "Voice provider sent an invalid session event."
 _INVALID_ANSWER = "Voice provider sent an invalid WebRTC answer."
+_TRANSCRIPT_BACKLOG = "Voice provider transcript backlog exceeded the local limit."
 
 
 async def connect(api_key: str, *, metrics: VoiceMetrics | None = None) -> VoiceSession:
@@ -291,7 +292,7 @@ class _LiveSession:
         self._started = asyncio.Event()
         self._remote_closed = asyncio.Event()
         self._turn = 0
-        self._events: deque[Playback | UserSpeech] = deque(maxlen=_SESSION_EVENTS)
+        self._events: deque[Playback | UserSpeech] = deque()
         self._event_available = asyncio.Event()
         self._failure: str | None = None
 
@@ -325,8 +326,7 @@ class _LiveSession:
         if self._shutdown is None and turn > self._turn:
             self._turn = turn
             self._events = deque(
-                (event for event in self._events if isinstance(event, UserSpeech)),
-                maxlen=_SESSION_EVENTS,
+                event for event in self._events if isinstance(event, UserSpeech)
             )
 
     async def events(self) -> AsyncIterator[Playback | UserSpeech]:
@@ -346,8 +346,49 @@ class _LiveSession:
         await asyncio.shield(self._finish())
 
     def _emit(self, event: Playback | UserSpeech) -> None:
+        if self._shutdown is not None:
+            return
+        if isinstance(event, UserSpeech) and self._events:
+            last = self._events[-1]
+            if (
+                isinstance(last, UserSpeech)
+                and len(last.delta) + len(event.delta) <= _MAX_DELTA_CHARS
+            ):
+                self._events[-1] = UserSpeech(last.delta + event.delta)
+                return
+        if len(self._events) == _SESSION_EVENTS:
+            for index, queued in enumerate(self._events):
+                if isinstance(queued, Playback):
+                    del self._events[index]
+                    break
+            else:
+                # Playback is expendable. Losing a transcript prefix would make
+                # the remaining text unsafe to deliver.
+                if isinstance(event, UserSpeech):
+                    self._compact_transcript(event)
+                return
         self._events.append(event)
         self._event_available.set()
+
+    def _compact_transcript(self, event: UserSpeech) -> None:
+        # The full queue contains only transcript entries. Pack the exact text
+        # into the same bounded number of slots before declaring overload.
+        transcript = (
+            "".join(
+                queued.delta
+                for queued in self._events
+                if isinstance(queued, UserSpeech)
+            )
+            + event.delta
+        )
+        if len(transcript) > _SESSION_EVENTS * _MAX_DELTA_CHARS:
+            self._finish(_TRANSCRIPT_BACKLOG)
+            return
+        self._events.clear()
+        self._events.extend(
+            UserSpeech(transcript[start : start + _MAX_DELTA_CHARS])
+            for start in range(0, len(transcript), _MAX_DELTA_CHARS)
+        )
 
     def _message_received(self, message: str | bytes) -> None:
         try:

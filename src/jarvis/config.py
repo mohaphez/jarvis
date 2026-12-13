@@ -68,7 +68,7 @@ def _directory_info(path: Path) -> os.stat_result:
     return info
 
 
-def _require_directory(path: Path) -> os.stat_result:
+def require_safe_directory(path: Path) -> os.stat_result:
     _check_path(path)
     for parent in reversed(path.parents):
         _directory_info(parent)
@@ -93,7 +93,7 @@ def _require_private_directory(info: os.stat_result) -> None:
 
 
 def require_config_dir(profile: Profile) -> Path:
-    _require_private_directory(_require_directory(profile.config_dir))
+    _require_private_directory(require_safe_directory(profile.config_dir))
     return profile.config_dir
 
 
@@ -111,7 +111,7 @@ def ensure_config_dir(profile: Profile) -> Path:
 
 def open_runtime_dir(profile: Profile) -> Path:
     try:
-        _require_private_directory(_require_directory(profile.runtime_root))
+        _require_private_directory(require_safe_directory(profile.runtime_root))
         directory = profile.runtime_dir
         directory.mkdir(mode=0o700, exist_ok=True)
         _require_private_directory(_directory_info(directory))
@@ -140,7 +140,7 @@ def wake_models_at(value: str | None) -> Path | None:
     path = Path(value)
     try:
         value.encode("utf-8")
-        _require_directory(path)
+        require_safe_directory(path)
     except UnicodeEncodeError:
         raise ConfigError(
             "The wake model directory must be a valid Unicode path. Run `jarvis setup` to replace it."
@@ -159,21 +159,35 @@ def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return fields
 
 
-def _read_private(profile: Profile, name: str) -> bytes:
+def decode_unique_json(content: str | bytes) -> object:
+    return json.loads(content, object_pairs_hook=_unique_fields)
+
+
+def read_private_file(path: Path, limit: int) -> bytes:
     try:
-        directory = require_config_dir(profile)
         fd = os.open(
-            directory / name,
+            path,
             os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
         )
         with os.fdopen(fd, "rb") as file:
             require_private_file(os.fstat(file.fileno()))
-            return file.read(MAX_SETTINGS_BYTES + 1)
+            return file.read(limit + 1)
     except FileNotFoundError:
         raise
     except OSError:
         raise ConfigError(
-            "Cannot read Jarvis settings safely. Check the profile path and mode."
+            "Cannot read the file safely. Check its path and mode."
+        ) from None
+
+
+def _read_private(profile: Profile, name: str) -> bytes:
+    try:
+        return read_private_file(require_config_dir(profile) / name, MAX_SETTINGS_BYTES)
+    except FileNotFoundError:
+        raise
+    except OSError:
+        raise ConfigError(
+            "Cannot read Jarvis settings safely. Check the profile path."
         ) from None
 
 
@@ -254,7 +268,7 @@ def load_settings(profile: Profile) -> Settings:
     try:
         if len(content) > MAX_SETTINGS_BYTES:
             raise ValueError("Settings exceed the size limit")
-        value: object = json.loads(content, object_pairs_hook=_unique_fields)
+        value = decode_unique_json(content)
         if not isinstance(value, dict) or set(value) != {
             "allow_opencode_audio",
             "wake_model_dir",
@@ -275,30 +289,41 @@ def load_settings(profile: Profile) -> Settings:
 
 @contextmanager
 def stage_settings(profile: Profile, settings: Settings) -> Iterator[None]:
-    temporary: Path | None = None
+    model_dir = settings.wake_model_dir
+    content = json.dumps(
+        {
+            "allow_opencode_audio": settings.allow_opencode_audio,
+            "wake_model_dir": str(model_dir) if model_dir else None,
+        }
+    )
+    encoded = (content + "\n").encode("utf-8")
+    if len(encoded) > MAX_SETTINGS_BYTES:
+        raise ConfigError(
+            "The Jarvis settings exceed the size limit. Choose a shorter model path."
+        )
     try:
         directory = require_config_dir(profile)
-        destination = directory / SETTINGS_NAME
+    except OSError:
+        raise ConfigError(
+            "Cannot open the private Jarvis configuration directory."
+        ) from None
+    with stage_private_file(directory / SETTINGS_NAME, encoded):
+        yield
+
+
+@contextmanager
+def stage_private_file(destination: Path, content: bytes) -> Iterator[None]:
+    temporary: Path | None = None
+    try:
+        directory = destination.parent
         try:
             require_private_file(destination.lstat())
         except FileNotFoundError:
             pass
-        model_dir = settings.wake_model_dir
-        content = json.dumps(
-            {
-                "allow_opencode_audio": settings.allow_opencode_audio,
-                "wake_model_dir": str(model_dir) if model_dir else None,
-            }
-        )
-        encoded = (content + "\n").encode("utf-8")
-        if len(encoded) > MAX_SETTINGS_BYTES:
-            raise ConfigError(
-                "The Jarvis settings exceed the size limit. Choose a shorter model path."
-            )
         with tempfile.NamedTemporaryFile(dir=directory, delete=False) as file:
             temporary = Path(file.name)
             os.fchmod(file.fileno(), 0o600)
-            file.write(encoded)
+            file.write(content)
             file.flush()
             os.fsync(file.fileno())
         yield
@@ -311,7 +336,7 @@ def stage_settings(profile: Profile, settings: Settings) -> Iterator[None]:
             os.close(fd)
     except OSError:
         raise ConfigError(
-            "Cannot save Jarvis settings safely. Check the profile path and mode."
+            "Cannot save the private file safely. Check the profile path and mode."
         ) from None
     finally:
         if temporary is not None:

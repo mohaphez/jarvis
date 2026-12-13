@@ -25,6 +25,8 @@ from .credentials import (
     read_api_key,
 )
 from .metrics import VoiceMetrics
+from .skill_cli import add_skill_commands, run_skill_command
+from .skill_store import load_registry
 
 CONTROL_HELP = {
     Command.STATUS: "Show the state of the foreground process",
@@ -78,6 +80,12 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print periodic audio and transport statistics to stderr",
     )
+    start.add_argument(
+        "--session-context",
+        action="store_true",
+        help="Let enabled English Coach check the previous utterance in this session",
+    )
+    add_skill_commands(commands.add_parser("skill", help="Manage and run local skills"))
     commands.add_parser("doctor", help="Check the settings, keyring and audio devices")
     audio = commands.add_parser("audio", help="Inspect or test local audio devices")
     audio_commands = audio.add_subparsers(dest="audio_command", required=True)
@@ -182,7 +190,9 @@ def _list_devices() -> str:
     return list_devices()
 
 
-def _start(profile: Profile, metrics: VoiceMetrics | None) -> None:
+def _start(
+    profile: Profile, metrics: VoiceMetrics | None, *, session_context: bool
+) -> None:
     with claim_owner(profile) as directory, ExitStack() as stack:
         settings = load_settings(profile)
         options = load_voice_options(profile)
@@ -190,6 +200,7 @@ def _start(profile: Profile, metrics: VoiceMetrics | None) -> None:
             raise ConfigError(
                 "OpenCode audio is disabled. Run `jarvis setup --opencode` before starting."
             )
+        registry = load_registry(profile)
         key = read_api_key(profile)
         try:
             from .runtime import Runtime
@@ -199,6 +210,8 @@ def _start(profile: Profile, metrics: VoiceMetrics | None) -> None:
                 model_dir=settings.wake_model_dir,
                 options=options,
                 metrics=metrics,
+                skills=registry,
+                session_context=session_context,
             )
             del key
             if metrics is not None:
@@ -227,7 +240,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             case "doctor":
                 print(_doctor(profile))
             case "start":
-                _start(profile, VoiceMetrics() if args.diagnostics else None)
+                _start(
+                    profile,
+                    VoiceMetrics() if args.diagnostics else None,
+                    session_context=args.session_context,
+                )
+            case "skill":
+                return run_skill_command(profile, args)
             case "audio":
                 if args.audio_command == "devices":
                     print(_list_devices())
