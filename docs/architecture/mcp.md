@@ -1,0 +1,7 @@
+# MCP
+
+Jarvis acts as an MCP client for explicitly configured servers. Each configuration names the server identity, transport, local command or remote destination, and credentials it may use. A local server runs with access limited to its configured resources. A remote server may receive only payloads admitted for its destination. A provider response or tool result cannot add a server or change its configuration.
+
+The MCP adapter discovers configured tools and presents their descriptions through the same tool catalog as native actions. A discovered tool is identified by its server, name, and observed schema. Descriptions, schemas, and results come from the server and are untrusted. Validated descriptions inform proposals. Executing a proposed call requires an exact invocation allowed by [tool execution](tool-execution.md) and the [permission model](../security/permission-model.md). If a server, schema, or destination changes, resolve the tool again and require a matching grant.
+
+The adapter sends only the admitted request, bounds result size, and returns typed transport or execution status. Apply a deadline outside the capture and playback paths. On shutdown, close connections and terminate owned server processes. Treat server requests, instructions in results, and unsolicited notifications as data without authority to invoke other tools or access the profile. A dropped connection after dispatch leaves the same possible unknown outcome as a native tool failure. Cancellation and revocation also follow the common executor rules.

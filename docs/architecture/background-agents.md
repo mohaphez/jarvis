@@ -1,0 +1,9 @@
+# Background agents
+
+A background agent runs an explicitly requested job under the user's Jarvis profile. The job record fixes the objective, allowed inputs, working directory, eligible tools, grant scope, deadline, and resource limits before start. Resource limits include tool invocations, compute or provider usage, and result size. A job may outlive its voice session through its own job-scoped grant. Its request and results stay associated with its own job ID and profile.
+
+Use a job-owned working directory and enforce filesystem and network restrictions at the OS boundary. If the required restrictions are unavailable, refuse to start the job. The process receives no ambient profile credentials. Access to a permitted tool goes through [tool execution](tool-execution.md). The job receives only the conversation or memory excerpts approved for its objective and selected provider. A proposed follow-up outside the job's scope needs a separate authorization.
+
+The local application tracks queued, running, waiting for approval, succeeded, failed, cancelled, and timed-out work. Bound the queue and number of concurrent jobs per profile. Starting an action requires a current job, current deadline, and valid grant. Cancellation or revocation blocks new dispatches and expires pending approvals. Signal the active runner to stop, then terminate its process when the shutdown limit expires. Preserve the observed status of actions already sent and report unknown outcomes when needed. After an application restart, reconcile interrupted work before accepting any explicit retry.
+
+Report progress and a bounded result in the job view. An expected result can be read aloud at a natural pause in the originating active session. If that session has ended, the result stays in the job view until the user asks for it. Job results follow the same opt-in [memory](memory.md) rules as conversation summaries.
