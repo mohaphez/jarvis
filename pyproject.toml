@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jarvis"
+version = "0.1.0"
+description = "A local Linux voice assistant"
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+license = "Apache-2.0"
+classifiers = ["Operating System :: POSIX :: Linux"]
+dependencies = [
+    "aiohttp>=3.12,<4",
+    "aiortc>=1.13,<2",
+    "numpy>=1.24,<2",
+    "onnxruntime>=1.21,<2",
+    "openwakeword==0.6.0",
+    "scipy>=1.15,<2",
+    "secretstorage>=3.3,<4",
+    "sounddevice>=0.5,<1",
+]
+
+[project.scripts]
+jarvis = "jarvis.cli:main"
+
+[dependency-groups]
+dev = ["mypy>=1.15,<2", "ruff>=0.11,<1"]
+
+[tool.uv]
+environments = ["sys_platform == 'linux'"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jarvis"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP"]
+
+[tool.mypy]
+strict = true
