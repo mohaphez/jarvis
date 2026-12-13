@@ -25,3 +25,5 @@ storage-state.json
 recordings/
 transcripts/
 credentials.json
+node_modules/
+*.tsbuildinfo
