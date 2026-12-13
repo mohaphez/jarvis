@@ -1,0 +1,447 @@
+import asyncio
+import os
+import sys
+from collections import deque
+from collections.abc import Callable, Mapping
+from contextlib import ExitStack
+from dataclasses import dataclass
+from hashlib import sha256
+from importlib import import_module
+from pathlib import Path
+from stat import S_ISREG
+from tempfile import TemporaryFile
+from threading import Lock
+from types import ModuleType
+from typing import Protocol, cast
+
+import numpy as np
+from numpy.typing import NDArray
+
+from .contracts import FRAME_BYTES, FRAME_MS, FRAME_SAMPLES, SAMPLE_RATE, AudioMode
+
+_CAPTURE_FRAMES = 5
+_PLAYBACK_BYTES = 10 * FRAME_BYTES
+_SILENCE = bytes(FRAME_BYTES)
+_CALLBACK_TIMEOUT = 0.5
+_DEVICE_TIMEOUT = 3.0
+_DEVICE_STOPPED = "The audio stream stopped. Check the default audio devices."
+_DEVICE_CLOSED = "The audio stream is closed."
+_WAKE_RATE = 16_000
+_WAKE_FRAME_COUNT = 80 // FRAME_MS
+_WAKE_THRESHOLD = 0.5
+_DOWNSAMPLE = SAMPLE_RATE // _WAKE_RATE
+_FILTER_TAPS = 61
+_WAKE_MODEL = "hey_jarvis_v0.1.onnx"
+_MEL_MODEL = "melspectrogram.onnx"
+_EMBEDDING_MODEL = "embedding_model.onnx"
+_MODEL_HASHES = {
+    _WAKE_MODEL: "94a13cfe60075b132f6a472e7e462e8123ee70861bc3fb58434a73712ee0d2cb",
+    _MEL_MODEL: "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f",
+    _EMBEDDING_MODEL: "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f",
+}
+_MODEL_SIZE_LIMIT = 2 * 1024 * 1024
+
+
+class _RawStream(Protocol):
+    def start(self) -> None: ...
+
+    def close(self, *, ignore_errors: bool) -> None: ...
+
+
+class _Frames:
+    def __init__(self, mode: AudioMode) -> None:
+        self.mode = mode
+        self._loop = asyncio.get_running_loop()
+        self._lock = Lock()
+        self._ready = asyncio.Event()
+        self._notifying = False
+        self._stopped: str | None = None
+        self._input: deque[bytes] = deque(maxlen=_CAPTURE_FRAMES)
+        self._output = bytearray()
+
+    def _notify(self) -> None:
+        with self._lock:
+            self._notifying = False
+            self._ready.set()
+
+    def _signal_locked(self) -> None:
+        if not self._notifying and not self._loop.is_closed():
+            self._notifying = True
+            try:
+                self._loop.call_soon_threadsafe(self._notify)
+            except RuntimeError:
+                self._notifying = False
+
+    def stop(self, reason: str) -> None:
+        with self._lock:
+            self._stop_locked(reason)
+
+    def _stop_locked(self, reason: str) -> None:
+        if self._stopped is None:
+            self._stopped = reason
+            self._input.clear()
+            self._output.clear()
+            self._signal_locked()
+
+    def stopped(self) -> str | None:
+        with self._lock:
+            return self._stopped
+
+    def finished(self) -> None:
+        self.stop(_DEVICE_STOPPED)
+
+    def capture(
+        self, indata: memoryview, frames: int, _time: object, _status: object
+    ) -> None:
+        self._exchange(indata, frames, None)
+
+    def duplex(
+        self,
+        indata: memoryview,
+        outdata: memoryview,
+        frames: int,
+        _time: object,
+        _status: object,
+    ) -> None:
+        outdata[:] = _SILENCE if len(outdata) == FRAME_BYTES else bytes(len(outdata))
+        self._exchange(indata, frames, outdata)
+
+    def _exchange(
+        self, indata: memoryview, frames: int, outdata: memoryview | None
+    ) -> None:
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
+            if self._stopped is not None:
+                return
+            if (
+                frames != FRAME_SAMPLES
+                or len(indata) != FRAME_BYTES
+                or (outdata is not None and len(outdata) != FRAME_BYTES)
+            ):
+                self._stop_locked("The audio device returned an unexpected frame size.")
+                return
+            was_empty = not self._input
+            self._input.append(bytes(indata))
+            if was_empty:
+                self._signal_locked()
+            if outdata is not None and self._output:
+                size = min(len(self._output), FRAME_BYTES)
+                outdata[:size] = bytes(self._output[:size])
+                del self._output[:size]
+        finally:
+            self._lock.release()
+
+    async def read(self) -> bytes:
+        async with asyncio.timeout(_CALLBACK_TIMEOUT):
+            while True:
+                with self._lock:
+                    if self._stopped is not None:
+                        raise RuntimeError(self._stopped)
+                    if self._input:
+                        return self._input.popleft()
+                    self._ready.clear()
+                await self._ready.wait()
+
+    def play(self, pcm: bytes) -> None:
+        with self._lock:
+            if self._stopped is not None or self.mode is not AudioMode.CONVERSATION:
+                return
+            pcm = pcm[-_PLAYBACK_BYTES:]
+            excess = len(self._output) + len(pcm) - _PLAYBACK_BYTES
+            if excess > 0:
+                del self._output[:excess]
+            self._output.extend(pcm)
+
+    def silence(self) -> None:
+        with self._lock:
+            self._output.clear()
+
+
+def _sounddevice() -> ModuleType:
+    if sys.byteorder != "little":
+        raise RuntimeError("Audio requires a little-endian Linux system.")
+    try:
+        return import_module("sounddevice")
+    except Exception:
+        raise RuntimeError(
+            "Audio is unavailable. Install PortAudio and check the audio session."
+        ) from None
+
+
+def _open_stream(frames: _Frames) -> _RawStream:
+    device = _sounddevice()
+    reason = frames.stopped()
+    if reason is not None:
+        raise RuntimeError(reason)
+    callback: Callable[..., None]
+    if frames.mode is AudioMode.DETECTION:
+        stream_type = device.RawInputStream
+        callback = frames.capture
+    else:
+        stream_type = device.RawStream
+        callback = frames.duplex
+
+    try:
+        stream = cast(
+            _RawStream,
+            stream_type(
+                samplerate=SAMPLE_RATE,
+                blocksize=FRAME_SAMPLES,
+                channels=1,
+                dtype="int16",
+                latency="low",
+                callback=callback,
+                finished_callback=frames.finished,
+            ),
+        )
+    except Exception:
+        raise RuntimeError(
+            "Cannot open the default audio device. Check audio settings and permissions."
+        ) from None
+
+    if frames.stopped() is None:
+        try:
+            stream.start()
+        except Exception:
+            frames.stop(
+                "Cannot start the default audio device. Check the audio session."
+            )
+    return stream
+
+
+@dataclass(frozen=True, slots=True)
+class _Capture:
+    frames: _Frames
+    opening: asyncio.Task[_RawStream]
+
+
+async def _close_stream(opening: asyncio.Task[_RawStream]) -> None:
+    try:
+        stream = await opening
+    except RuntimeError:
+        return
+
+    try:
+        await asyncio.to_thread(stream.close, ignore_errors=False)
+    except Exception:
+        raise RuntimeError(
+            "Cannot close the audio device. Restart Jarvis before using audio again."
+        ) from None
+
+
+def _observe_close(task: asyncio.Task[None]) -> None:
+    if not task.cancelled():
+        task.exception()
+
+
+class Audio:
+    """One PortAudio capture lifetime with bounded PCM buffers."""
+
+    def __init__(self) -> None:
+        self._capture: _Capture | None = None
+        self._closing: asyncio.Task[None] | None = None
+
+    async def open(self, mode: AudioMode) -> None:
+        if mode is not AudioMode.DETECTION and mode is not AudioMode.CONVERSATION:
+            raise ValueError("Invalid audio mode.")
+        while self._closing is not None:
+            await self.close()
+        if self._capture is not None:
+            raise RuntimeError("The audio stream is already open.")
+
+        frames = _Frames(mode)
+        capture = _Capture(
+            frames, asyncio.create_task(asyncio.to_thread(_open_stream, frames))
+        )
+        self._capture = capture
+        try:
+            async with asyncio.timeout(_DEVICE_TIMEOUT):
+                await asyncio.shield(capture.opening)
+            reason = frames.stopped()
+            if reason is not None:
+                raise RuntimeError(reason)
+        except TimeoutError:
+            self._begin_close(capture)
+            raise RuntimeError(
+                "The audio device did not open in time. Check the audio session."
+            ) from None
+        except BaseException:
+            self._begin_close(capture)
+            raise
+
+    async def read(self) -> bytes:
+        capture = self._capture
+        if capture is None:
+            raise RuntimeError(_DEVICE_CLOSED)
+        try:
+            return await capture.frames.read()
+        except TimeoutError:
+            self._begin_close(capture)
+            raise RuntimeError(
+                "The audio device stopped delivering frames. Check the audio connection."
+            ) from None
+        except RuntimeError:
+            self._begin_close(capture)
+            raise
+
+    def play(self, pcm: bytes) -> None:
+        if len(pcm) % 2:
+            raise ValueError("Playback must contain whole PCM16 samples.")
+        if self._capture is not None:
+            self._capture.frames.play(pcm)
+
+    def silence(self) -> None:
+        if self._capture is not None:
+            self._capture.frames.silence()
+
+    def _begin_close(self, capture: _Capture) -> None:
+        if self._capture is capture:
+            capture.frames.stop(_DEVICE_CLOSED)
+            self._capture = None
+            self._closing = asyncio.create_task(_close_stream(capture.opening))
+            self._closing.add_done_callback(_observe_close)
+
+    async def close(self) -> None:
+        if self._capture is not None:
+            self._begin_close(self._capture)
+        closing = self._closing
+        if closing is None:
+            return
+        try:
+            async with asyncio.timeout(_DEVICE_TIMEOUT):
+                await asyncio.shield(closing)
+        except TimeoutError:
+            raise RuntimeError(
+                "The audio device did not close in time. Check the audio session."
+            ) from None
+        if self._closing is closing:
+            self._closing = None
+
+
+def _verified_model(model_dir: Path, filename: str) -> bytes:
+    try:
+        descriptor = os.open(model_dir / filename, os.O_PATH)
+        try:
+            if not S_ISREG(os.fstat(descriptor).st_mode):
+                raise OSError
+            with open(f"/proc/self/fd/{descriptor}", "rb") as asset:
+                content = asset.read(_MODEL_SIZE_LIMIT + 1)
+        finally:
+            os.close(descriptor)
+    except OSError:
+        raise RuntimeError(
+            f"Wake model {filename} is unavailable. Check the model directory."
+        ) from None
+    if (
+        len(content) > _MODEL_SIZE_LIMIT
+        or sha256(content).hexdigest() != _MODEL_HASHES[filename]
+    ):
+        raise RuntimeError(
+            f"Wake model {filename} failed SHA256 verification. Install the approved model files."
+        )
+    return content
+
+
+class _WakeModel(Protocol):
+    def predict(self, pcm: NDArray[np.int16]) -> Mapping[str, object]: ...
+
+    def reset(self) -> None: ...
+
+
+def _load_wake_model(model_dir: Path) -> tuple[_WakeModel, str]:
+    with ExitStack() as assets:
+        paths: dict[str, Path] = {}
+        for filename in _MODEL_HASHES:
+            content = _verified_model(model_dir, filename)
+            try:
+                asset = assets.enter_context(TemporaryFile())
+                asset.write(content)
+                asset.flush()
+            except OSError:
+                raise RuntimeError(
+                    "Cannot prepare the wake model for local inference."
+                ) from None
+            paths[filename] = Path(f"/proc/self/fd/{asset.fileno()}")
+
+        wake_path = paths[_WAKE_MODEL]
+        try:
+            model = import_module("openwakeword.model").Model(
+                wakeword_models=[str(wake_path)],
+                inference_framework="onnx",
+                melspec_model_path=str(paths[_MEL_MODEL]),
+                embedding_model_path=str(paths[_EMBEDDING_MODEL]),
+            )
+        except Exception:
+            raise RuntimeError(
+                "Cannot load the approved wake model. Check the local ONNX installation."
+            ) from None
+        return cast(_WakeModel, model), wake_path.name
+
+
+class WakeDetector:
+    """Local wake detection for one standby lifetime, with serial calls off the event loop."""
+
+    def __init__(self, model_dir: Path) -> None:
+        self._model, self._model_key = _load_wake_model(model_dir)
+        signal = import_module("scipy.signal")
+        self._filter = cast(
+            NDArray[np.float64], signal.firwin(_FILTER_TAPS, 1 / _DOWNSAMPLE)
+        )
+        self._filter_state = np.zeros(_FILTER_TAPS - 1, dtype=np.float64)
+        self._lfilter = signal.lfilter
+        self._window = bytearray()
+
+    def clear(self) -> None:
+        """Clear standby audio and reset the model after outstanding inference finishes."""
+        self._window.clear()
+        self._filter_state.fill(0)
+        try:
+            self._model.reset()
+        except Exception:
+            raise RuntimeError("Cannot reset local wake detection.") from None
+
+    def detect(self, pcm: bytes) -> bool:
+        if len(pcm) != FRAME_BYTES:
+            raise ValueError("Wake detection requires a complete PCM16 audio frame.")
+        self._window.extend(pcm)
+        if len(self._window) < _WAKE_FRAME_COUNT * FRAME_BYTES:
+            return False
+
+        audio = np.frombuffer(bytes(self._window), dtype="<i2")
+        self._window.clear()
+        filtered, next_state = cast(
+            tuple[NDArray[np.float64], NDArray[np.float64]],
+            self._lfilter(self._filter, [1.0], audio, zi=self._filter_state),
+        )
+        np.copyto(self._filter_state, next_state)
+        samples = np.rint(filtered[::_DOWNSAMPLE]).clip(-32768, 32767).astype(np.int16)
+        try:
+            score = self._model.predict(samples).get(self._model_key)
+        except Exception:
+            raise RuntimeError("Local wake inference failed.") from None
+        if not isinstance(score, (float, np.floating)) or not 0 <= score <= 1:
+            raise RuntimeError("The local wake model returned an invalid score.")
+        return bool(score >= _WAKE_THRESHOLD)
+
+
+def diagnose(model_dir: Path | None) -> str:
+    device = _sounddevice()
+    try:
+        device.check_input_settings(channels=1, dtype="int16", samplerate=SAMPLE_RATE)
+    except Exception:
+        raise RuntimeError(
+            "The default microphone does not support 48 kHz mono PCM16."
+        ) from None
+    try:
+        device.check_output_settings(channels=1, dtype="int16", samplerate=SAMPLE_RATE)
+    except Exception:
+        raise RuntimeError(
+            "The default speaker does not support 48 kHz mono PCM16."
+        ) from None
+
+    if model_dir is None:
+        return "Default microphone and speaker support 48 kHz mono PCM16. Wake detection is disabled."
+    for filename in _MODEL_HASHES:
+        _verified_model(model_dir, filename)
+    return "Default microphone and speaker support 48 kHz mono PCM16. Wake model files verified."
