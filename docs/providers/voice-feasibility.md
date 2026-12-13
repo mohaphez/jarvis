@@ -35,6 +35,12 @@ One authenticated POST for `gpt-live-1.1` with client delegation returned HTTP 2
 
 The receiver counted 331 frames with peak absolute sample value above 350. This verifies incoming audio and transcript language switching, not pronunciation or exact interruption latency. The final example sentence was incomplete when the trial ended. At the listed rate, 15 seconds prorates to $0.0125. This is **not** a billing receipt.
 
+## Integrated Linux voice check
+
+A separate run used the Jarvis runtime and OpenCode driver with a synthetic audio device. It sent English and Persian clips instead of microphone input. The first voiced playback arrived about 3.32 seconds after capture started, excluding connection setup. Jarvis cleared local playback three 20 ms frames after the Persian clip began. It received 311 voiced frames after that clip ended, then stopped and closed the device.
+
+This verifies a live connection, playback and a local interruption in one run. The counters cannot establish which response the later audio belonged to, whether the answer was in Persian or how it sounded. No reply audio was saved. The run did not measure billing or physical speaker latency.
+
 ## Linux wake experiment
 
 Linux x86-64, Core i5-12450H, Python 3.11.14, openwakeword 0.6.0, ONNX Runtime 1.32.0, espeakng-loader 0.2.4. Use the [v0.5.1 assets](https://github.com/dscripka/openWakeWord/releases/tag/v0.5.1) `hey_jarvis_v0.1.onnx`, `embedding_model.onnx` and `melspectrogram.onnx`. No assets are included here.

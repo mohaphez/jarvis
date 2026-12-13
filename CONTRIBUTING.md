@@ -2,7 +2,17 @@
 
 Clone `mohaphez/jarvis`, open [the roadmap](docs/ROADMAP.md) and pick a journey you know well. No Python installation, credentials or paid accounts are needed for documentation.
 
-For code changes, run `uv sync --locked --python 3.11`, then `uv run ruff check src`, `uv run ruff format --check src` and `uv run mypy src`. Verify the affected journey in a disposable profile. A real voice call can incur charges. Never use another person's credentials or record bystanders to demonstrate a change.
+For code changes, install the locked dependencies and run the offline checks from the repository root:
+
+```sh
+uv sync --locked --python 3.11
+uv run python -m unittest discover
+uv run ruff check src tests
+uv run ruff format --check src tests
+uv run mypy src
+```
+
+The regression suite uses synthetic inputs. It does not need an API key, wake model downloads or a microphone. Verify the affected journey in a disposable profile. A real voice call can incur charges. Never use another person's credentials or record bystanders to demonstrate a change.
 
 Discuss behavior changes in an issue before coding. Describe the user request, observable outcome, permissions, failure cases and what stays unchanged. For security concerns use [private reporting guidance](SECURITY.md). Follow the [code of conduct](CODE_OF_CONDUCT.md).
 

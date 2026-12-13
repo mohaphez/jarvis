@@ -6,4 +6,4 @@ Documentation needs link, consistency and whitespace checks, not test cases. For
 
 Exercise visual behavior in a real desktop or browser, including Persian RTL, mixed text, keyboard controls, denial and disconnect. No screenshot assertions. Capture redacted evidence at each step. For APIs capture sanitized request and response sequences. Parallel checks require proven isolation of every writable resource.
 
-At integration, review deferred items and run the complete configured suite once per supported runtime plus static checks. No application runner exists at the design stage. Use [release evidence statuses](../DEFINITION_OF_DONE.md) and never infer compatibility from a model listing.
+At integration, review deferred items and run `uv run python -m unittest discover` once per supported runtime plus the [static checks](../../CONTRIBUTING.md). Use [release evidence statuses](../DEFINITION_OF_DONE.md) and never infer compatibility from a model listing.
