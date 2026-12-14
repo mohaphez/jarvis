@@ -1,4 +1,4 @@
-import type { PermissionsFileError, ProfileFileError } from "@jarvis/configuration/files";
+import type { InputPreferencesFileError, PermissionsFileError, ProfileFileError } from "@jarvis/configuration/files";
 import type { EndReason, EngineState, Finalization, ProviderFailure, StartRejection } from "@jarvis/core";
 import type { AttemptOutcome, AttemptStage, ConversationEvidence } from "@jarvis/providers";
 import type { CredentialErrorCode, LocalPathError, OwnershipError } from "@jarvis/security";
@@ -216,6 +216,20 @@ export const PERMISSIONS_ERROR_TEXT: Readonly<Record<PermissionsFileError["code"
   invalid_utf8: "The permissions file is not valid UTF-8.",
   invalid_permissions: "Saved permissions are invalid. Fix or remove the permissions file; Jarvis will not replace it automatically.",
   io_error: "Saved permissions could not be read or written.",
+};
+
+export const INPUT_PREFERENCES_ERROR_TEXT: Readonly<Record<InputPreferencesFileError["code"], string>> = {
+  relative_path: "The input-preferences path is not absolute. Set HOME or XDG_CONFIG_HOME to an absolute directory.",
+  symlink: "The input-preferences path goes through a symbolic link Jarvis does not trust.",
+  untrusted_ancestor: "A directory above the input preferences can be changed by another user.",
+  not_regular_file: "The input preferences are not a regular file.",
+  not_directory: "The input-preferences directory is not a directory.",
+  wrong_owner: "The input preferences belong to another user.",
+  insecure_permissions: "Other users can read or change the input preferences. Make them owner-only (chmod 600).",
+  too_large: "The input-preferences file is too large.",
+  invalid_utf8: "The input preferences are not valid UTF-8.",
+  invalid_input_preferences: "Saved input preferences are invalid. Jarvis will not replace them automatically.",
+  io_error: "Input preferences could not be read or written.",
 };
 
 export const PATH_ERROR_TEXT: Readonly<Record<LocalPathError["code"] | OwnershipError["code"], string>> = {

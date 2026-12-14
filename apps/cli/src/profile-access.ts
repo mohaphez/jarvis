@@ -1,5 +1,5 @@
 import type { Profile } from "@jarvis/configuration";
-import { loadProfile, permissionsPath, profilePath, saveProfile } from "@jarvis/configuration/files";
+import { inputPreferencesPath, loadProfile, permissionsPath, profilePath, saveProfile } from "@jarvis/configuration/files";
 import { acquireProfileOwnership, privateRuntimeDirectory } from "@jarvis/security";
 
 import { PATH_ERROR_TEXT, PROFILE_ERROR_TEXT } from "./copy.js";
@@ -16,6 +16,8 @@ export interface ProfileLocation {
   readonly file: string;
   /** Separate saved permissions, under the same ownership lock. */
   readonly permissions: string;
+  /** Separate per-input levels and automation opt-in. */
+  readonly inputPreferences: string;
   /** The private runtime directory for the ownership lock and control socket. */
   readonly runtime: string;
 }
@@ -26,14 +28,15 @@ export async function locateProfile(
 ): Promise<ProfileLocation | Refused> {
   const file = profilePath(environment);
   const permissions = permissionsPath(environment);
-  if (file === null || permissions === null) {
+  const inputPreferences = inputPreferencesPath(environment);
+  if (file === null || permissions === null || inputPreferences === null) {
     return refused(PROFILE_ERROR_TEXT.relative_path);
   }
   const runtime = await privateRuntimeDirectory(environment);
   if (!runtime.ok) {
     return refused(PATH_ERROR_TEXT[runtime.error.code]);
   }
-  return { ok: true, file, permissions, runtime: runtime.path };
+  return { ok: true, file, permissions, inputPreferences, runtime: runtime.path };
 }
 
 export async function readProfile(file: string): Promise<{ readonly ok: true; readonly profile: Profile } | Refused> {

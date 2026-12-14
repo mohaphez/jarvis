@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 
 import { audioCheck } from "./audio-check.js";
+import { audioCalibrate, audioProfiles, audioReset, audioSaveCurrent } from "./audio-commands.js";
 import { sendCommand } from "./client.js";
 import { commandNamed, SESSION_COMMANDS } from "./contract.js";
 import { run } from "./owner.js";
@@ -16,7 +17,7 @@ const EXIT_USAGE = 2;
 /** A terminal output could not be opened nonblocking, so an interactive command was refused. */
 const EXIT_UNSAFE_TERMINAL = 4;
 /** Commands that show trusted prompts or run Jarvis: they need every terminal output writable without blocking. */
-const INTERACTIVE = new Set(["setup", "key set", "run", "audio check"]);
+const INTERACTIVE = new Set(["setup", "key set", "run", "audio check", "audio save-current", "audio calibrate"]);
 
 const HELP = [
   "Jarvis: a voice assistant for the Linux terminal. Plain conversation in English and Persian.",
@@ -42,6 +43,10 @@ const HELP = [
   "Check the microphone (no setup or key needed; no audio is sent or saved):",
   "  audio check [--playback]  Measure background noise, speech level and clipping on this computer.",
   "                            --playback plays the speech part back once from memory.",
+  "  audio save-current        Read and optionally save the current input level; separately choose automation.",
+  "  audio calibrate           Guide local quiet/speech measurements and bounded input-volume steps.",
+  "  audio profiles            Show saved per-input levels and whether automatic volume is on (no device access).",
+  "  audio reset               Forget saved levels and disable automation (current system volume is unchanged).",
   "",
   "Control a running Jarvis from another terminal:",
   ...Object.entries(SESSION_COMMANDS).map(([name, text]) => `  ${name.padEnd(26)}${text}`),
@@ -51,7 +56,7 @@ const HELP = [
   "  “stop talking” / «حرف نزن»       stops the reply.",
   "",
   "Exit status: 0 success, 1 refused or failed, 2 usage error, 3 Jarvis is not running,",
-  "4 the terminal cannot be written without blocking (setup, key set, run and audio check refuse to start).",
+  "4 the terminal cannot be written without blocking (setup, key set, run and interactive audio commands refuse to start).",
 ];
 
 /**
@@ -120,9 +125,24 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
     case "permissions":
       return permissionSettings(ports, rest);
     case "audio":
-      return rest.length === 1 && rest[0] === "check"
-        ? audioCheck(ports, { playback: values.playback === true })
-        : usage(ports, "Usage: jarvis audio check [--playback]");
+      if (rest.length === 1) {
+        switch (rest[0]) {
+          case "check":
+            return audioCheck(ports, { playback: values.playback === true });
+          case "save-current":
+            return audioSaveCurrent(ports);
+          case "calibrate":
+            return audioCalibrate(ports);
+          case "profiles":
+            return audioProfiles(ports);
+          case "reset":
+            return audioReset(ports);
+          case undefined:
+          default:
+            break;
+        }
+      }
+      return usage(ports, "Usage: jarvis audio check [--playback] | save-current | calibrate | profiles | reset");
     case "diagnostics":
       if (rest.length === 1 && (rest[0] === "on" || rest[0] === "off")) {
         return setDiagnostics(ports, rest[0] === "on");

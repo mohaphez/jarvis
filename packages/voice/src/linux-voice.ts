@@ -5,6 +5,11 @@ import { isAbsolute, normalize } from "node:path";
 import type { ActivitySink, AudioCapture, AudioPlayback, LocalVoice, Releasable } from "@jarvis/core";
 
 import { VoiceError, type VoiceFault, type VoiceFaultHandler } from "./errors.js";
+import {
+  InputVolumeAutomation,
+  type InputVolumeAutomationOptions,
+  type InputVolumeProfile,
+} from "./input-volume.js";
 import { emptyMetrics, type VoiceMetrics } from "./metrics.js";
 import { childEnvironment, type PwCatSpec, type SourceEnvironment } from "./pw-cat.js";
 import { type ReplayOutcome, startReplay } from "./replay.js";
@@ -45,6 +50,10 @@ export interface LinuxVoiceOptions {
    * `PIPEWIRE_RUNTIME_DIR` and `PIPEWIRE_REMOTE` are read. Defaults to `process.env`.
    */
   readonly environment?: SourceEnvironment;
+  /** Explicitly opted-in per-input levels. Omission performs no wpctl or device work. */
+  readonly inputVolume?: Omit<InputVolumeAutomationOptions, "onStatus" | "environment" | "inputTarget"> & {
+    readonly onStatus?: InputVolumeAutomationOptions["onStatus"];
+  };
 }
 
 /** `LocalVoice` for the session engine, plus measurements and shutdown for the host. */
@@ -104,7 +113,17 @@ export function createLinuxVoice(options: LinuxVoiceOptions): LinuxVoice {
   const capture = spec(options.inputTarget, "inputTarget");
   const playback = spec(options.outputTarget, "outputTarget");
   const wake = validWake(options.wake);
-  return new LinuxVoiceAdapter(capture, playback, wake, options.onFault);
+  const inputVolume = validInputVolume(options.inputVolume);
+  const automation =
+    inputVolume === undefined || inputVolume.profiles.length === 0
+      ? undefined
+      : new InputVolumeAutomation({
+          ...inputVolume,
+          ...(capture.target === undefined ? {} : { inputTarget: capture.target }),
+          environment,
+          onStatus: inputVolume.onStatus ?? (() => undefined),
+        });
+  return new LinuxVoiceAdapter(capture, playback, wake, options.onFault, automation);
 }
 
 function validTarget(target: unknown, name: string): string | undefined {
@@ -122,6 +141,35 @@ function validTarget(target: unknown, name: string): string | undefined {
     throw new VoiceError("invalid_option", name);
   }
   return target;
+}
+
+function validInputVolume(input: LinuxVoiceOptions["inputVolume"]): LinuxVoiceOptions["inputVolume"] {
+  if (input === undefined) {
+    return undefined;
+  }
+  if (typeof input !== "object" || !Array.isArray(input.profiles) || input.profiles.length > 16) {
+    throw new VoiceError("invalid_option", "inputVolume");
+  }
+  const profiles = input.profiles as readonly InputVolumeProfile[];
+  for (const profile of profiles) {
+    if (
+      typeof profile.identity !== "string" ||
+      !/^[a-f0-9]{64}$/.test(profile.identity) ||
+      !Number.isFinite(profile.volume) ||
+      profile.volume <= 0 ||
+      profile.volume > 1
+    ) {
+      throw new VoiceError("invalid_option", "inputVolume.profiles");
+    }
+  }
+  if (input.onStatus !== undefined && typeof input.onStatus !== "function") {
+    throw new VoiceError("invalid_option", "inputVolume.onStatus");
+  }
+  const wpCtl = input.wpCtl ?? "/usr/bin/wpctl";
+  if (typeof wpCtl !== "string" || !isAbsolute(wpCtl) || normalize(wpCtl) !== wpCtl) {
+    throw new VoiceError("invalid_option", "inputVolume.wpCtl");
+  }
+  return input;
 }
 
 interface WakeConfiguration {
@@ -163,6 +211,7 @@ class LinuxVoiceAdapter implements LinuxVoice {
   readonly #playback: PwCatSpec;
   readonly #wake: WakeConfiguration | undefined;
   readonly #onFault: VoiceFaultHandler;
+  readonly #inputVolume: InputVolumeAutomation | undefined;
   readonly #metrics = emptyMetrics();
   readonly #listeners = new Set<WakeListener>();
   readonly #exits = new Set<Promise<void>>();
@@ -172,11 +221,18 @@ class LinuxVoiceAdapter implements LinuxVoice {
   readonly #closing = new AbortController();
   #closed = false;
 
-  constructor(capture: PwCatSpec, playback: PwCatSpec, wake: WakeConfiguration | undefined, onFault: VoiceFaultHandler) {
+  constructor(
+    capture: PwCatSpec,
+    playback: PwCatSpec,
+    wake: WakeConfiguration | undefined,
+    onFault: VoiceFaultHandler,
+    inputVolume: InputVolumeAutomation | undefined,
+  ) {
     this.#capture = capture;
     this.#playback = playback;
     this.#wake = wake;
     this.#onFault = onFault;
+    this.#inputVolume = inputVolume;
   }
 
   armWake(onWake: () => void): Releasable {
@@ -186,8 +242,9 @@ class LinuxVoiceAdapter implements LinuxVoice {
       // Manual start: standby keeps the microphone closed.
       return INERT;
     }
+    const volume = this.#inputVolume?.bind(this.#capture);
     const listener = new WakeListener({
-      recorder: this.#capture,
+      recorder: volume?.spec ?? this.#capture,
       models: wake.models,
       threshold: wake.threshold,
       metrics: this.#metrics,
@@ -207,7 +264,12 @@ class LinuxVoiceAdapter implements LinuxVoice {
     });
     this.#listeners.add(listener);
     this.#track(listener.exited());
-    return listener;
+    return {
+      release: () => {
+        listener.release();
+        volume?.release();
+      },
+    };
   }
 
   openCapture(activity: ActivitySink): AudioCapture {
@@ -215,9 +277,10 @@ class LinuxVoiceAdapter implements LinuxVoice {
     if (this.#session?.captureOpen === true || this.#replaying) {
       throw new VoiceError("capture_busy");
     }
+    const volume = this.#inputVolume?.bind(this.#capture);
     const session = new SessionAudio(
       {
-        capture: this.#capture,
+        capture: volume?.spec ?? this.#capture,
         playback: this.#playback,
         metrics: this.#metrics,
         fault: (source, code) => {
@@ -235,7 +298,13 @@ class LinuxVoiceAdapter implements LinuxVoice {
     for (const exit of session.exited()) {
       this.#track(exit);
     }
-    return session.capture;
+    return {
+      frames: session.capture.frames,
+      release: () => {
+        session.capture.release();
+        volume?.release();
+      },
+    };
   }
 
   openPlayback(activity: ActivitySink): AudioPlayback {
@@ -284,7 +353,7 @@ class LinuxVoiceAdapter implements LinuxVoice {
       listener.release();
     }
     this.#session?.release();
-    await this.#settled([...this.#exits]);
+    await Promise.all([this.#settled([...this.#exits]), this.#inputVolume?.close()]);
   }
 
   /** `true` once every `exit` settled; `false` at the 3 s close deadline or when `signal` aborts. */

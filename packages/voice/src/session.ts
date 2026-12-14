@@ -5,7 +5,7 @@ import { VoiceError, type VoiceFaultCode } from "./errors.js";
 import type { VoiceMetrics } from "./metrics.js";
 import { FRAME_SAMPLES, SILENCE, isSilent } from "./pcm.js";
 import { PLAYOUT, PlayoutBuffer } from "./playout.js";
-import { PwCatPlayer, PwCatRecorder, type PwCatSpec } from "./pw-cat.js";
+import { type CaptureRecorder, createRecorder, PwCatPlayer, type PwCatSpec, type RecorderSpec } from "./pw-cat.js";
 import { SpeechDetector } from "./speech.js";
 
 /** Captured frames waiting for the consumer: 100 ms. Older frames are dropped first. */
@@ -35,7 +35,7 @@ type FrameResult = IteratorResult<AudioFrame, undefined>;
 const DONE: IteratorReturnResult<undefined> = Object.freeze({ done: true, value: undefined });
 
 export interface SessionDevices {
-  readonly capture: PwCatSpec;
+  readonly capture: RecorderSpec;
   readonly playback: PwCatSpec;
   readonly metrics: VoiceMetrics;
   /** Reports a device fault to the host once. */
@@ -54,7 +54,7 @@ export class SessionAudio {
   readonly capture: AudioCapture;
   readonly #devices: SessionDevices;
   readonly #activity: ActivitySink;
-  readonly #recorder: PwCatRecorder;
+  readonly #recorder: CaptureRecorder;
   readonly #echo = new EchoCanceller();
   readonly #speech = new SpeechDetector();
   readonly #queue: Int16Array[] = [];
@@ -70,7 +70,7 @@ export class SessionAudio {
   constructor(devices: SessionDevices, activity: ActivitySink) {
     this.#devices = devices;
     this.#activity = activity;
-    this.#recorder = new PwCatRecorder(
+    this.#recorder = createRecorder(
       devices.capture,
       (frame) => {
         this.#tick(frame);

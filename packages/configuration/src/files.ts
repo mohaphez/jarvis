@@ -6,6 +6,13 @@ import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import type { ValidationIssue } from "@jarvis/sdk";
 
 import {
+  emptyInputPreferences,
+  INPUT_PREFERENCES_MAX_BYTES,
+  parseInputPreferences,
+  parseInputPreferencesJson,
+  type SavedInputPreferences,
+} from "./input-preferences.js";
+import {
   emptyPermissions,
   parsePermissions,
   parsePermissionsJson,
@@ -51,6 +58,14 @@ export type LoadPermissionsResult =
 
 export type SavePermissionsResult = { readonly ok: true } | { readonly ok: false; readonly error: PermissionsFileError };
 
+export type InputPreferencesFileError =
+  | PrivateFileError
+  | { readonly code: "invalid_input_preferences"; readonly issues: readonly ValidationIssue[] };
+export type LoadInputPreferencesResult =
+  | { readonly ok: true; readonly preferences: SavedInputPreferences; readonly source: "file" | "absent" }
+  | { readonly ok: false; readonly error: InputPreferencesFileError };
+export type SaveInputPreferencesResult = { readonly ok: true } | { readonly ok: false; readonly error: InputPreferencesFileError };
+
 /** A file's text, `null` when it does not exist. */
 type ReadResult = { readonly ok: true; readonly text: string | null } | { readonly ok: false; readonly error: PrivateFileError };
 type WriteResult = { readonly ok: true } | { readonly ok: false; readonly error: PrivateFileError };
@@ -58,6 +73,7 @@ type WriteResult = { readonly ok: true } | { readonly ok: false; readonly error:
 const PROFILE_DIRECTORY = "jarvis";
 const PROFILE_FILE = "profile.json";
 const PERMISSIONS_FILE = "permissions.json";
+const INPUT_PREFERENCES_FILE = "input-profiles.json";
 const FILE_MODE = 0o600;
 const DIRECTORY_MODE = 0o700;
 const GROUP_OR_OTHER = 0o077;
@@ -83,6 +99,12 @@ export function profilePath(environment: Readonly<Record<string, string | undefi
 export function permissionsPath(environment: Readonly<Record<string, string | undefined>> = process.env): string | null {
   const directory = configurationDirectory(environment);
   return directory === null ? null : join(directory, PERMISSIONS_FILE);
+}
+
+/** Per-input levels and their separate automatic-application choice, beside the profile. */
+export function inputPreferencesPath(environment: Readonly<Record<string, string | undefined>> = process.env): string | null {
+  const directory = configurationDirectory(environment);
+  return directory === null ? null : join(directory, INPUT_PREFERENCES_FILE);
 }
 
 function configurationDirectory(environment: Readonly<Record<string, string | undefined>>): string | null {
@@ -203,6 +225,124 @@ export async function savePermissions(
   // No directory sync after unlink: if a crash resurrects the marker, recovery conservatively
   // restores `previous`. A reported failure can therefore never leave a new grant loadable.
   return removePendingPermissions(pending);
+}
+
+/** Load per-input choices only after restoring the last complete snapshot after an uncertain write. */
+export async function loadInputPreferences(file: string): Promise<LoadInputPreferencesResult> {
+  const recovered = await recoverInputPreferences(file);
+  if (!recovered.ok) {
+    return recovered;
+  }
+  const read = await readPrivateFile(file, INPUT_PREFERENCES_MAX_BYTES);
+  if (!read.ok) {
+    return failure(read.error);
+  }
+  if (read.text === null) {
+    return { ok: true, preferences: emptyInputPreferences(), source: "absent" };
+  }
+  const parsed = parseInputPreferencesJson(read.text);
+  return parsed.ok
+    ? { ok: true, preferences: parsed.value, source: "file" }
+    : failure({ code: "invalid_input_preferences", issues: parsed.issues });
+}
+
+/**
+ * Validate the complete serialized file, then use the same write-ahead recovery rule as saved
+ * permissions. A post-rename error leaves a marker that restores the prior choices on next load.
+ */
+export async function saveInputPreferences(
+  file: string,
+  preferences: SavedInputPreferences,
+  options: { readonly recovery?: SavedInputPreferences } = {},
+): Promise<SaveInputPreferencesResult> {
+  const validated = parseInputPreferences(preferences);
+  if (!validated.ok) {
+    return failure({ code: "invalid_input_preferences", issues: validated.issues });
+  }
+  const text = `${JSON.stringify(validated.value, null, 2)}\n`;
+  if (Buffer.byteLength(text, "utf8") > INPUT_PREFERENCES_MAX_BYTES) {
+    return failure({ code: "too_large" });
+  }
+  const recovered = await recoverInputPreferences(file);
+  if (!recovered.ok) {
+    return recovered;
+  }
+  let previous = options.recovery;
+  if (previous !== undefined) {
+    const validRecovery = parseInputPreferences(previous);
+    if (!validRecovery.ok) {
+      return failure({ code: "invalid_input_preferences", issues: validRecovery.issues });
+    }
+    previous = validRecovery.value;
+  } else {
+    const current = await readPrivateFile(file, INPUT_PREFERENCES_MAX_BYTES);
+    if (!current.ok) {
+      return failure(current.error);
+    }
+    if (current.text === null) {
+      previous = emptyInputPreferences();
+    } else {
+      const parsed = parseInputPreferencesJson(current.text);
+      if (!parsed.ok) {
+        return failure({ code: "invalid_input_preferences", issues: parsed.issues });
+      }
+      previous = parsed.value;
+    }
+  }
+  const pending = pendingInputPreferencesPath(file);
+  const marked = await writePrivateFile(pending, `${JSON.stringify(previous, null, 2)}\n`);
+  if (!marked.ok) {
+    return marked;
+  }
+  const written = await writePrivateFile(file, text);
+  if (!written.ok) {
+    return written;
+  }
+  return removePendingInputPreferences(pending);
+}
+
+function pendingInputPreferencesPath(file: string): string {
+  return `${file}.pending`;
+}
+
+async function recoverInputPreferences(file: string): Promise<SaveInputPreferencesResult> {
+  const pending = pendingInputPreferencesPath(file);
+  const marker = await readPrivateFile(pending, INPUT_PREFERENCES_MAX_BYTES);
+  if (!marker.ok) {
+    return failure(marker.error);
+  }
+  if (marker.text === null) {
+    return { ok: true };
+  }
+  const parsed = parseInputPreferencesJson(marker.text);
+  if (!parsed.ok) {
+    return failure({ code: "invalid_input_preferences", issues: parsed.issues });
+  }
+  const restored = await writePrivateFile(file, `${JSON.stringify(parsed.value, null, 2)}\n`);
+  if (!restored.ok) {
+    return restored;
+  }
+  return removePendingInputPreferences(pending);
+}
+
+async function removePendingInputPreferences(file: string): Promise<SaveInputPreferencesResult> {
+  const location = splitProfilePath(file);
+  if (location === null) {
+    return failure({ code: "relative_path" });
+  }
+  const directory = await trustedDirectory(location.directory, "inspect");
+  if (directory === "absent") {
+    return { ok: true };
+  }
+  if (!("path" in directory)) {
+    return failure(directory);
+  }
+  try {
+    await unlink(join(directory.path, location.name));
+    return { ok: true };
+  } catch (error) {
+    return errnoOf(error) === "ENOENT" ? { ok: true } : failure({ code: "io_error", errno: errnoOf(error) });
+  }
 }
 
 type PermissionRecoveryResult = { readonly ok: true } | { readonly ok: false; readonly error: PermissionsFileError };

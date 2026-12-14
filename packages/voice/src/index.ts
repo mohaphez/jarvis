@@ -13,6 +13,18 @@ export {
   type LinuxVoiceOptions,
   type WakeOption,
 } from "./linux-voice.js";
+export {
+  readInputVolume,
+  restoreInputVolume,
+  setInputVolume,
+  type InputIdentity,
+  type InputVolumeErrorCode,
+  type InputVolumeOptions,
+  type InputVolumeProfile,
+  type InputVolumeResult,
+  type InputVolumeSnapshot,
+  type InputVolumeStatus,
+} from "./input-volume.js";
 export type { VoiceMetrics } from "./metrics.js";
 export {
   AUDIO_CHECK,

@@ -15,7 +15,7 @@
 
 - Linux on a little-endian computer, in a normal login session (`XDG_RUNTIME_DIR` set, owner-only).
 - Node.js 22.13 or newer and pnpm 12.28.
-- PipeWire's `pw-cat` at `/usr/bin/pw-cat` for the microphone and speaker. Jarvis uses the desktop's default devices.
+- PipeWire's `pw-cat` at `/usr/bin/pw-cat` for the microphone and speaker. Jarvis uses the desktop's default devices. Saving or applying input levels also needs WirePlumber's `wpctl` at `/usr/bin/wpctl`; ordinary conversation without automatic volume does not.
 - A Secret Service keyring (GNOME Keyring, KWallet or compatible) and libsecret's `secret-tool` at `/usr/bin/secret-tool`, in a session with `DBUS_SESSION_BUS_ADDRESS`. Without them Jarvis cannot store or read a key. There is no plaintext fallback.
 - An API key for the provider you select: OpenCode for the `opencode / hosted` routes, or OpenAI for the `openai / direct` routes. Conversations may be billed by that provider. Jarvis shows no cost and sets no budget.
 - Optional, for "Hey Jarvis" standby: the three approved openWakeWord model files in one directory you own. See [Wake model files](../packages/voice/README.md#wake-model-files) for names, digests and licenses. Jarvis does not download them.
@@ -82,6 +82,24 @@ It also reports silence, clipping, missing or dropped audio and a microphone or 
 What it does not prove: recognition accuracy, how a provider hears you, echo from your speaker, delay, or how Jarvis behaves during a conversation. The check uses the same microphone path as a conversation but plays nothing while it listens, so speaker echo cannot show up in it. `--playback` lets you hear what Jarvis captured. It is not a recording: nothing is written to disk.
 
 The check exits with `0` when it completed (even with advice), and `1` when it was refused, declined, cancelled, or a device failed.
+
+## Calibrate and save an input level
+
+```sh
+jarvis audio save-current
+jarvis audio calibrate
+jarvis audio profiles
+jarvis audio reset
+```
+
+- `save-current` reads the selected capture source's actual system volume without opening microphone audio or contacting a provider. After a fresh terminal confirmation it saves that level under an opaque SHA-256 identity derived from stable PipeWire node and parent-device metadata. Raw names, including embedded serials, are neither displayed nor persisted. A second, independent choice enables or disables automatic application. It never changes the current level, mute, speaker or routing.
+- `calibrate` asks separately for local microphone capture and system-wide input adjustment. Other applications using that input may hear its level change. Fresh quiet and speech measurements use the audio-check meters; no audio is uploaded, recorded or retained. Clipping can lower the level in 5 percentage-point steps, and detected but quiet speech can raise it, with at most four measurements and readback after each step. Silence, noise, missing/dropped frames, ambiguous speech, an unsafe value or stalled progress stops adjustment. It never increases on silence or exceeds 100%, and dBFS measurements are not volume percentages.
+- A level is offered for saving only after a verified healthy measurement. Declining, cancellation, failure or a storage error conditionally restores the original level. Restoration occurs only on the same input and only while its current level still equals Jarvis's last applied value, so a manual change is preserved.
+- `profiles` lists shortened opaque identities, saved levels and the independent automation switch without querying a device. `reset` forgets every level and disables automation without changing current system volume. `permissions revoke all` also disables automation but keeps the saved levels for a later explicit opt-in.
+
+With automation on, `jarvis run` resolves and validates one source, pins `pw-cat` to that node for the capture lifetime, and applies only its matching saved level while Jarvis holds capture, including wake standby. Matching uses an opaque identity derived from the stable node and parent-device names, never a transient ID, description alone or a fresh default-alias lookup. Monitor/output sources are rejected. Before each write Jarvis revalidates that same identity and current gain, then verifies readback. The last capture release conditionally restores the original on stop, mute, fault, shutdown or cancellation. A missing tool, ambiguous identity, device swap, unsafe level or failed verification skips automation and leaves ordinary voice available. No `wpctl` or device work occurs on the normal unconfigured path.
+
+These changes are system-wide and can race another mixer or application. Jarvis deliberately leaves a manual change alone rather than fighting it. Forced process exit, `SIGKILL`, power loss or an operating-system failure can prevent restoration; a second signal that forces CLI exit has the same limit.
 
 ## Talk
 
@@ -152,11 +170,11 @@ The microphone line comes from Jarvis's state, not from measuring the device:
 
 Settings commands are refused while Jarvis is running for the same profile: stop it first. The profile is `$XDG_CONFIG_HOME/jarvis/profile.json` (or `~/.config/jarvis/profile.json`), owner-only. It holds the selection, session limits and the diagnostics switch, never a key, approval or conversation text.
 
-Saved permissions live separately in `permissions.json` beside the profile, also owner-only and bounded. They contain only the three local booleans and exact voice provider/environment/model destinations: no prompt text, transcript, audio, credential or device serial. Missing permissions mean ask. Malformed, oversized, unsafe or unwritable storage fails closed: Jarvis can ask for temporary use but does not claim an always choice was saved. A permissions-only pending marker preserves the prior complete decisions through interrupted or uncertain writes; the next load restores them before any grant can be used. Ordinary profile writes are unchanged. All reads and changes use the same exclusive profile lock as `run`; stop Jarvis before editing or revoking settings. Capture stops immediately on shutdown, while profile ownership is retained for a bounded permission-finalization period.
+Saved permissions live separately in `permissions.json` beside the profile, also owner-only and bounded. They contain only the three local booleans and exact voice provider/environment/model destinations: no prompt text, transcript, audio, credential or device serial. Per-input levels live independently in `input-profiles.json`: a bounded owner-only list of opaque identities and safe linear levels plus the separate automation boolean. Saving a level does not grant microphone use or hosted access. Missing preferences mean no profiles and automation off; invalid or unsafe preferences disable automation and are not replaced automatically. Missing permissions mean ask. Malformed, oversized, unsafe or unwritable storage fails closed: Jarvis can ask for temporary use but does not claim an always choice was saved. Both permissions and input preferences use private pending markers to preserve the prior complete decisions through interrupted or uncertain writes; the next load restores them before any grant or automation choice can be used. Revoking existing permissions does not depend on readable volume preferences. Ordinary profile writes are unchanged. All reads and changes use the same exclusive profile lock as `run`; stop Jarvis before editing or revoking settings. Capture stops immediately on shutdown, while profile ownership is retained for a bounded permission-finalization period.
 
 ## Exit status
 
-`0` success, `1` refused or failed, `2` usage error, `3` Jarvis is not running (control commands), `4` the terminal cannot be written without blocking (`setup`, `key set`, `run` and `audio check` refuse to start), `70` Jarvis stopped after an internal error, `130` forced exit on a second signal.
+`0` success, `1` refused or failed, `2` usage error, `3` Jarvis is not running (control commands), `4` the terminal cannot be written without blocking (`setup`, `key set`, `run`, `audio check`, `audio save-current` and `audio calibrate` refuse to start), `70` Jarvis stopped after an internal error, `130` forced exit on a second signal.
 
 ## When something goes wrong
 

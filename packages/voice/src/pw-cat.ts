@@ -172,6 +172,48 @@ function start(spec: PwCatSpec, mode: "record" | "playback"): ChildHandle {
   return { child, exited };
 }
 
+export type RecorderSpec = PwCatSpec | Promise<PwCatSpec>;
+
+export interface CaptureRecorder {
+  readonly exited: Promise<void>;
+  release(): void;
+}
+
+/** Start immediately, or bind and validate one actual target before spawning the recorder. */
+export function createRecorder(
+  spec: RecorderSpec,
+  onFrame: (frame: Int16Array) => void,
+  onFault: (code: VoiceFaultCode) => void,
+): CaptureRecorder {
+  return spec instanceof Promise ? new DeferredRecorder(spec, onFrame, onFault) : new PwCatRecorder(spec, onFrame, onFault);
+}
+
+class DeferredRecorder implements CaptureRecorder {
+  readonly exited: Promise<void>;
+  #recorder: PwCatRecorder | undefined;
+  #released = false;
+
+  constructor(spec: Promise<PwCatSpec>, onFrame: (frame: Int16Array) => void, onFault: (code: VoiceFaultCode) => void) {
+    this.exited = spec.then(
+      async (resolved) => {
+        if (this.#released) {
+          return;
+        }
+        this.#recorder = new PwCatRecorder(resolved, onFrame, onFault);
+        await this.#recorder.exited;
+      },
+      () => {
+        onFault("spawn_failed");
+      },
+    );
+  }
+
+  release(): void {
+    this.#released = true;
+    this.#recorder?.release();
+  }
+}
+
 /** pw-cat recording: delivers whole 20 ms frames in device order. */
 export class PwCatRecorder extends PwCatChild {
   readonly #startedAt = performance.now();
