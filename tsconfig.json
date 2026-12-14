@@ -8,6 +8,7 @@
     { "path": "packages/security" },
     { "path": "packages/providers" },
     { "path": "packages/conversation" },
-    { "path": "packages/mcp" }
+    { "path": "packages/mcp" },
+    { "path": "packages/agents" }
   ]
 }
