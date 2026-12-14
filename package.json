@@ -9,8 +9,8 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "lint": "eslint packages",
-    "check": "tsc -b && eslint packages"
+    "lint": "eslint packages apps",
+    "check": "tsc -b && pnpm run lint"
   },
   "devDependencies": {
     "@types/node": "22.20.7",

@@ -9,6 +9,7 @@
     { "path": "packages/providers" },
     { "path": "packages/conversation" },
     { "path": "packages/mcp" },
-    { "path": "packages/agents" }
+    { "path": "packages/agents" },
+    { "path": "apps/cli" }
   ]
 }

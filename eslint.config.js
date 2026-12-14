@@ -7,7 +7,7 @@ const builtinModuleMessage =
 export default defineConfig(
   globalIgnores(["**/dist/**", "**/node_modules/**"]),
   {
-    files: ["packages/*/src/**/*.ts"],
+    files: ["packages/*/src/**/*.ts", "apps/*/src/**/*.ts"],
     extends: [tseslint.configs.strictTypeChecked, tseslint.configs.stylisticTypeChecked],
     languageOptions: {
       parserOptions: {
