@@ -71,6 +71,8 @@ abstract class PwCatChild {
   protected readonly child: ChildProcess;
   #released = false;
   #faulted = false;
+  /** Input was ended on purpose, so a clean exit is the expected finish, not a fault. */
+  #ending = false;
   readonly #onFault: (code: VoiceFaultCode) => void;
   #watchdog: NodeJS.Timeout | undefined;
 
@@ -82,8 +84,12 @@ abstract class PwCatChild {
     this.child.once("error", () => {
       this.fault("spawn_failed");
     });
-    this.child.once("exit", () => {
-      this.fault("device_exited");
+    this.child.once("exit", (code) => {
+      if (this.#ending && code === 0) {
+        this.release();
+      } else {
+        this.fault("device_exited");
+      }
     });
     this.#watchdog = setInterval(() => {
       this.check(performance.now());
@@ -106,6 +112,18 @@ abstract class PwCatChild {
     this.#faulted = true;
     this.release();
     this.#onFault(code);
+  }
+
+  /**
+   * Close the child's input so it finishes what it already received and exits by itself. A
+   * zero exit after this releases the child without a fault; any other exit still faults.
+   */
+  protected endInput(): void {
+    if (this.#released || this.#ending) {
+      return;
+    }
+    this.#ending = true;
+    this.child.stdin?.end();
   }
 
   release(): void {
@@ -202,6 +220,11 @@ export class PwCatPlayer extends PwCatChild {
     this.#backedUpSince = undefined;
     stdin.write(Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength));
     return true;
+  }
+
+  /** No more frames: pw-cat plays what it holds, then exits (see `endInput`). */
+  finish(): void {
+    this.endInput();
   }
 
   protected check(now: number): void {

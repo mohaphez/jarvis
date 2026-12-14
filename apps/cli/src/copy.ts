@@ -2,7 +2,7 @@ import type { ProfileFileError } from "@jarvis/configuration/files";
 import type { EndReason, EngineState, Finalization, ProviderFailure, StartRejection } from "@jarvis/core";
 import type { AttemptOutcome, AttemptStage, ConversationEvidence } from "@jarvis/providers";
 import type { CredentialErrorCode, LocalPathError, OwnershipError } from "@jarvis/security";
-import type { VoiceErrorCode, VoiceFaultSource } from "@jarvis/voice";
+import type { CheckFinding, VoiceErrorCode, VoiceFaultCode, VoiceFaultSource } from "@jarvis/voice";
 
 /**
  * Every fixed sentence the CLI shows for an engine, provider or security code. Each table is
@@ -144,6 +144,34 @@ export const VOICE_ERROR_TEXT: Readonly<Record<VoiceErrorCode, string>> = {
   closed: "Audio is already closed.",
 };
 
+/** Device faults during `jarvis audio check`, which has both directions to explain. */
+export const AUDIO_CHECK_FAULT_TEXT: Readonly<Record<VoiceFaultCode, string>> = {
+  spawn_failed: "pw-cat could not start.",
+  device_exited: "The audio device closed unexpectedly (device unplugged, access revoked or PipeWire stopped).",
+  device_stalled: "The audio device stopped delivering or accepting audio in time.",
+  wake_failed: "Wake word detection failed.",
+  invalid_score: "Wake word detection returned an invalid score.",
+};
+
+/** Advice for each audio check finding, judged by Jarvis's own speech detection rules. */
+export const AUDIO_CHECK_FINDING_TEXT: Readonly<Record<CheckFinding | "none", string>> = {
+  none: "Levels look usable: speech is above Jarvis's speech threshold and clearly above the background, without clipping.",
+  insufficient_audio:
+    "The microphone delivered less audio than expected. Check that it is connected and not used exclusively by another program, then try again.",
+  dropped_audio: "Some audio was dropped because this computer was busy. Close heavy programs and try again.",
+  no_signal:
+    "No sound reached Jarvis. Check that the microphone is not muted, that its input volume is up and that it is the system default input.",
+  clipping: "Some samples hit the maximum level (clipping), which distorts speech. Lower the microphone input volume.",
+  quiet_speech:
+    "Speech was below the level Jarvis counts as speech. Move closer to the microphone or raise its input volume.",
+  noisy_background:
+    "The background alone was loud enough to count as speech. Reduce noise nearby (fans, music, other voices) or use a closer microphone.",
+  low_margin:
+    "Speech was less than 6 dB above the background, so Jarvis may not tell them apart. Move closer or reduce background noise.",
+  no_speech_detected:
+    "Jarvis's speech detector confirmed no speech. Speak continuously for a few seconds, a little louder or closer.",
+};
+
 export const CREDENTIAL_TEXT: Readonly<Record<CredentialErrorCode, string>> = {
   unavailable:
     "The system keyring is not available. Jarvis needs a Secret Service keyring (GNOME Keyring, KWallet) " +
@@ -182,7 +210,7 @@ export const PATH_ERROR_TEXT: Readonly<Record<LocalPathError["code"] | Ownership
   insecure_permissions: "The runtime directory is readable by other users.",
   path_too_long: "The runtime directory path is too long for a local socket.",
   io_error: "The runtime directory could not be used.",
-  contended: "Jarvis is already running with this profile. Stop it first: jarvis shutdown",
+  contended: "Jarvis is already running or checking audio with this profile. Stop it first: jarvis shutdown, or end the audio check.",
   not_running: "Jarvis is not running. Start it with: jarvis run",
 };
 

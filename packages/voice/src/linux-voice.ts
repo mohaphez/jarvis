@@ -7,6 +7,7 @@ import type { ActivitySink, AudioCapture, AudioPlayback, LocalVoice, Releasable 
 import { VoiceError, type VoiceFault, type VoiceFaultHandler } from "./errors.js";
 import { emptyMetrics, type VoiceMetrics } from "./metrics.js";
 import { childEnvironment, type PwCatSpec, type SourceEnvironment } from "./pw-cat.js";
+import { type ReplayOutcome, startReplay } from "./replay.js";
 import { SessionAudio } from "./session.js";
 import { WakeListener, readWakeModels } from "./wake.js";
 import type { WakeModelBytes } from "./wake-protocol.js";
@@ -50,6 +51,17 @@ export interface LinuxVoiceOptions {
 export interface LinuxVoice extends LocalVoice {
   /** A copy of the current measurements. */
   metrics(): VoiceMetrics;
+  /**
+   * Play `frames` (20 ms each) once on the output, for the local audio check. Starts only when
+   * no session audio or wake listener is open and after every earlier child has exited (at most 3 s),
+   * so the microphone is closed before the speaker opens. Bounded by the frames' length plus
+   * 2 s; `close` cancels it. Faults are reported through the outcome only, not `onFault`. The
+   * frames are read, never kept; the caller clears them.
+   *
+   * @throws VoiceError `closed`, `capture_busy` (session audio is open) or `playback_busy`
+   *   (another replay is running).
+   */
+  replay(frames: readonly Int16Array[], signal: AbortSignal): Promise<ReplayOutcome>;
   /**
    * Release every open resource and wait, at most 3 s, until every child process and worker
    * has exited. Further opens throw `closed`.
@@ -155,6 +167,9 @@ class LinuxVoiceAdapter implements LinuxVoice {
   readonly #listeners = new Set<WakeListener>();
   readonly #exits = new Set<Promise<void>>();
   #session: SessionAudio | undefined;
+  #replaying = false;
+  /** Aborted by `close`, which ends a running replay. */
+  readonly #closing = new AbortController();
   #closed = false;
 
   constructor(capture: PwCatSpec, playback: PwCatSpec, wake: WakeConfiguration | undefined, onFault: VoiceFaultHandler) {
@@ -197,7 +212,7 @@ class LinuxVoiceAdapter implements LinuxVoice {
 
   openCapture(activity: ActivitySink): AudioCapture {
     this.#assertOpen();
-    if (this.#session?.captureOpen === true) {
+    if (this.#session?.captureOpen === true || this.#replaying) {
       throw new VoiceError("capture_busy");
     }
     const session = new SessionAudio(
@@ -240,21 +255,61 @@ class LinuxVoiceAdapter implements LinuxVoice {
     return { ...this.#metrics };
   }
 
+  async replay(frames: readonly Int16Array[], signal: AbortSignal): Promise<ReplayOutcome> {
+    this.#assertOpen();
+    if (this.#session !== undefined || this.#listeners.size > 0) {
+      throw new VoiceError("capture_busy");
+    }
+    if (this.#replaying) {
+      throw new VoiceError("playback_busy");
+    }
+    this.#replaying = true;
+    const stop = AbortSignal.any([signal, this.#closing.signal]);
+    try {
+      if (!(await this.#settled([...this.#exits], stop))) {
+        return stop.aborted ? { kind: "cancelled" } : { kind: "failed", code: "device_stalled" };
+      }
+      const replay = startReplay(this.#playback, frames, stop);
+      this.#track(replay.exited);
+      return await replay.outcome;
+    } finally {
+      this.#replaying = false;
+    }
+  }
+
   async close(): Promise<void> {
     this.#closed = true;
+    this.#closing.abort();
     for (const listener of [...this.#listeners]) {
       listener.release();
     }
     this.#session?.release();
-    const pending = [...this.#exits];
+    await this.#settled([...this.#exits]);
+  }
+
+  /** `true` once every `exit` settled; `false` at the 3 s close deadline or when `signal` aborts. */
+  async #settled(exits: readonly Promise<void>[], signal?: AbortSignal): Promise<boolean> {
     let timer: NodeJS.Timeout | undefined;
-    const deadline = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, CLOSE_DEADLINE_MS);
+    let onAbort: (() => void) | undefined;
+    const stopped = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => {
+        resolve(false);
+      }, CLOSE_DEADLINE_MS);
+      onAbort = () => {
+        resolve(false);
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted === true) {
+        resolve(false);
+      }
     });
     try {
-      await Promise.race([Promise.all(pending), deadline]);
+      return await Promise.race([Promise.all(exits).then(() => true), stopped]);
     } finally {
       clearTimeout(timer);
+      if (onAbort !== undefined) {
+        signal?.removeEventListener("abort", onAbort);
+      }
     }
   }
 
