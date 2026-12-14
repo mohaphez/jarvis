@@ -44,6 +44,40 @@ Answering anything but `y` skips the key, and setup still succeeds. If you asked
 
 Without a terminal, select a model with `jarvis select` and add the key later from a terminal with `jarvis key set`. Keys are never accepted as arguments, files or environment variables.
 
+## Check the microphone
+
+```sh
+jarvis audio check
+jarvis audio check --playback
+```
+
+The audio check measures the microphone on this computer. It needs no setup, voice model, key or network: it reads no profile, never touches the keyring and contacts no provider. It needs a terminal, PipeWire's `pw-cat` and a normal login session. Like `jarvis run`, it takes this profile's lock, so it refuses while Jarvis is running, and Jarvis, `setup`, `select`, `key` and `diagnostics` are refused until it ends.
+
+1. Jarvis says which microphone it opens (the system default) and for how long, and asks `Open the microphone? Type yes to allow`. Anything else, no answer within 60 seconds, Ctrl-D or Ctrl-C leaves the microphone closed. Text typed before the question appears never answers it.
+2. **Part 1, 3 seconds:** stay quiet. Jarvis measures the background.
+3. **Part 2, 5 seconds:** speak normally, for example count from one to ten.
+4. The microphone closes, then Jarvis shows the results and what to change.
+5. With `--playback` only, the speech part plays once on the system default speaker after the microphone has closed. Then it is erased from memory.
+
+Ctrl-C, Ctrl-D, `SIGTERM` or `SIGHUP` cancel at any point. The microphone and speaker close and nothing is kept. A second signal exits at once.
+
+What it shows, all measured on this computer:
+
+| Line | Meaning |
+| --- | --- |
+| Background | Average and peak level during the quiet part, in dBFS (0 is the loudest possible, -96 is digital silence). |
+| Speech | Level of the loudest quarter of the speech part, and its peak. |
+| Speech above background | The difference between the two, in dB. |
+| Clipped samples | Samples at the maximum level, which distort speech. |
+| Audio received | Frames of 20 ms that arrived out of the 400 expected, and frames dropped because the computer fell behind. |
+| Speech frames confirmed | Frames of the speech part that Jarvis's own speech detector counted as speech. |
+
+The advice compares these numbers with the rules Jarvis's speech detection already uses: speech must reach about -40 dBFS and be at least 6 dB above the background. It also reports silence, clipping, missing or dropped audio and a microphone or speaker that fails or stops.
+
+What it does not prove: recognition accuracy, how a provider hears you, echo from your speaker, delay, or how Jarvis behaves during a conversation. The check uses the same microphone path as a conversation but plays nothing while it listens, so speaker echo cannot show up in it. `--playback` lets you hear what Jarvis captured. It is not a recording: nothing is written to disk.
+
+The check exits with `0` when it completed (even with advice), and `1` when it was refused, declined, cancelled, or a device failed.
+
 ## Talk
 
 ```sh
@@ -111,7 +145,7 @@ Settings commands are refused while Jarvis is running for the same profile: stop
 
 ## Exit status
 
-`0` success, `1` refused or failed, `2` usage error, `3` Jarvis is not running (control commands), `4` the terminal cannot be written without blocking (`setup`, `key set` and `run` refuse to start), `70` Jarvis stopped after an internal error, `130` forced exit on a second signal.
+`0` success, `1` refused or failed, `2` usage error, `3` Jarvis is not running (control commands), `4` the terminal cannot be written without blocking (`setup`, `key set`, `run` and `audio check` refuse to start), `70` Jarvis stopped after an internal error, `130` forced exit on a second signal.
 
 ## When something goes wrong
 
@@ -121,9 +155,9 @@ Messages name the problem without quoting keys, file contents or provider text.
 - **"Conversation ended: the connection could not be opened"**: check that a key is stored (`jarvis key set`) and that the network is reachable.
 - **"Conversation ended: the provider reported a failure"**: turn diagnostics on and try once more (see below). `jarvis diagnostics` then shows where startup stopped.
 - **"The provider did not confirm the close in time"**: the provider did not acknowledge the end of the session within its deadline. Jarvis closed the connection on this computer anyway.
-- **"Jarvis is already running with this profile"**: another `jarvis run` owns it. Use `jarvis shutdown` or its terminal.
+- **"Jarvis is already running or checking audio with this profile"**: another `jarvis run` or `jarvis audio check` owns it. Use `jarvis shutdown` or the terminal it runs in (Ctrl-C ends an audio check).
 - **Paused terminal**: if the Jarvis terminal is paused with Ctrl-S, Jarvis keeps working, holds at most 64 KiB of output and still stops within its shutdown limits. Output written while paused may be lost.
-- **Exit status 4, "Jarvis cannot write to this terminal without risking a hang"**: Jarvis writes to a terminal through its own nonblocking connection to it (`/proc/self/fd`). When that cannot be opened, `setup`, `key set` and `run` stop before reading input, touching the profile or keyring, or opening audio or a connection, because their questions might never be seen. The notice appears on whichever output is still safe; when neither is, only the exit status reports it. Control commands such as `jarvis status` and `jarvis shutdown` still work, but their text is not shown on such a terminal.
+- **Exit status 4, "Jarvis cannot write to this terminal without risking a hang"**: Jarvis writes to a terminal through its own nonblocking connection to it (`/proc/self/fd`). When that cannot be opened, `setup`, `key set`, `run` and `audio check` stop before reading input, touching the profile or keyring, or opening audio or a connection, because their questions might never be seen. The notice appears on whichever output is still safe; when neither is, only the exit status reports it. Control commands such as `jarvis status` and `jarvis shutdown` still work, but their text is not shown on such a terminal.
 
 ## Retry after a startup failure
 
@@ -143,7 +177,7 @@ Each try connects to the provider once and may be billed. Jarvis never retries b
 
 ## Limits
 
-- No live provider, microphone, speaker or keyring has been exercised with this client.
+- No live provider, microphone, speaker or keyring has been exercised with this client. The audio check was verified with synthetic audio only; its numbers on real hardware are not yet confirmed.
 - The approval question shows provider, endpoint environment and model, not the endpoint URL.
 - Device selection is the desktop default; there is no option to choose a microphone or speaker.
 - The terminal text is English. Conversation itself follows the language you speak, English or Persian.

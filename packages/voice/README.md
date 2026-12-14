@@ -34,6 +34,16 @@ code. Other options:
 `voice.metrics()` returns numeric counters: drops, underruns, interruptions, first audible
 output and reply delay. The adapter never logs them or any audio.
 
+### Local audio check
+
+`AUDIO_CHECK`, `LevelMeter`, `assessCheck` and `speechMarginDb` measure a quiet phase and a
+speech phase of session capture: level, peak, clipped samples and audible frames, plus findings
+judged by the speech detector's own minimum level and 6 dB margin. They keep one number per
+frame, never samples. `voice.replay(frames, signal)` plays frames once through a fresh pw-cat
+player, only when no session audio or wake listener is open and after earlier children have
+exited, so the microphone is closed first. It is paced in real time, bounded by its length plus
+2 s and cancelled by the signal or `close`. The caller owns and clears the frames.
+
 ## Behavior
 
 - **Standby:** a dedicated pw-cat recorder feeds an inference worker in 80 ms chunks.

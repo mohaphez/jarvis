@@ -2,11 +2,11 @@ import type { EchoResult } from "./echo.js";
 import { FRAME_SAMPLES, energy } from "./pcm.js";
 
 /** Below about -40 dBFS RMS a frame is never speech. */
-const MIN_SPEECH_ENERGY = FRAME_SAMPLES * 300 * 300;
+export const MIN_SPEECH_ENERGY = FRAME_SAMPLES * 300 * 300;
 /** Initial and lowest noise floor (about -66 dBFS RMS). */
 const MIN_NOISE_ENERGY = FRAME_SAMPLES * 16 * 16;
 /** A frame must exceed the noise floor by 6 dB. */
-const NOISE_RATIO = 4;
+export const NOISE_RATIO = 4;
 /** Residual after echo removal must exceed the reference by -10 dB to count. */
 const CANCELLED_REFERENCE_RATIO = 0.1;
 /** Consecutive loud frames that confirm an onset (60 ms). */

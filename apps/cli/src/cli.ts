@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
 
+import { audioCheck } from "./audio-check.js";
 import { sendCommand } from "./client.js";
 import { commandNamed, SESSION_COMMANDS } from "./contract.js";
 import { run } from "./owner.js";
@@ -14,7 +15,7 @@ const EXIT_USAGE = 2;
 /** A terminal output could not be opened nonblocking, so an interactive command was refused. */
 const EXIT_UNSAFE_TERMINAL = 4;
 /** Commands that show trusted prompts or run Jarvis: they need every terminal output writable without blocking. */
-const INTERACTIVE = new Set(["setup", "key set", "run"]);
+const INTERACTIVE = new Set(["setup", "key set", "run", "audio check"]);
 
 const HELP = [
   "Jarvis: a voice assistant for the Linux terminal. Plain conversation in English and Persian.",
@@ -34,6 +35,10 @@ const HELP = [
   "  run [--standby --wake-models <directory>]",
   "                            Start Jarvis in this terminal. Press Enter to talk.",
   "",
+  "Check the microphone (no setup or key needed; nothing is sent or saved):",
+  "  audio check [--playback]  Measure background noise, speech level and clipping on this computer.",
+  "                            --playback plays the speech part back once from memory.",
+  "",
   "Control a running Jarvis from another terminal:",
   ...Object.entries(SESSION_COMMANDS).map(([name, text]) => `  ${name.padEnd(26)}${text}`),
   "",
@@ -42,7 +47,7 @@ const HELP = [
   "  “stop talking” / «حرف نزن»       stops the reply.",
   "",
   "Exit status: 0 success, 1 refused or failed, 2 usage error, 3 Jarvis is not running,",
-  "4 the terminal cannot be written without blocking (setup, key set and run refuse to start).",
+  "4 the terminal cannot be written without blocking (setup, key set, run and audio check refuse to start).",
 ];
 
 /**
@@ -58,6 +63,7 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
         help: { type: "boolean", short: "h" },
         standby: { type: "boolean" },
         "wake-models": { type: "string" },
+        playback: { type: "boolean" },
       },
       allowPositionals: true,
       strict: true,
@@ -78,7 +84,10 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
     return usage(ports, "--standby and --wake-models apply to jarvis run only.");
   }
 
-  const invocation = command === "key" ? `key ${rest[0] ?? ""}` : command;
+  const invocation = command === "key" || command === "audio" ? `${command} ${rest[0] ?? ""}` : command;
+  if (values.playback === true && invocation !== "audio check") {
+    return usage(ports, "--playback applies to jarvis audio check only.");
+  }
   if (INTERACTIVE.has(invocation) && !(ports.stdout.available && ports.stderr.available)) {
     return refuseUnsafeTerminal(ports);
   }
@@ -104,6 +113,10 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
       return rest.length === 0
         ? run(ports, { standby: values.standby === true, wakeModels: values["wake-models"] })
         : usage(ports, "jarvis run takes no arguments besides its options.");
+    case "audio":
+      return rest.length === 1 && rest[0] === "check"
+        ? audioCheck(ports, { playback: values.playback === true })
+        : usage(ports, "Usage: jarvis audio check [--playback]");
     case "diagnostics":
       if (rest.length === 1 && (rest[0] === "on" || rest[0] === "off")) {
         return setDiagnostics(ports, rest[0] === "on");

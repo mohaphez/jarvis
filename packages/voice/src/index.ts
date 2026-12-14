@@ -14,4 +14,14 @@ export {
   type WakeOption,
 } from "./linux-voice.js";
 export type { VoiceMetrics } from "./metrics.js";
+export {
+  AUDIO_CHECK,
+  LevelMeter,
+  assessCheck,
+  speechMarginDb,
+  type CheckFinding,
+  type CheckMeasurements,
+  type PhaseLevels,
+} from "./audio-check.js";
+export type { ReplayOutcome } from "./replay.js";
 export { APPROVED_WAKE_MODELS } from "./wake.js";
