@@ -1,0 +1,156 @@
+# @jarvis/mcp
+
+The MCP client for installed Jarvis modules. It runs a module's declared stdio server in the
+`@jarvis/security` sandbox, discovers only the tools the manifest declares, and connects them
+to the one `ToolExecutor`. It grants nothing and approves nothing. Every call goes through the
+executor's proposal, grant, confirmation and claim.
+
+Nothing starts when the package is imported, when a manifest is parsed or listed, or during
+ordinary chat. `McpHost.start` is the only way a process begins. Call it only from the
+trusted flow that enabled the module for the current session.
+
+## Use
+
+```ts
+import { McpHost } from "@jarvis/mcp";
+import { ModuleLauncher, ToolExecutor } from "@jarvis/security";
+
+const executor = new ToolExecutor({ confirmer });
+const host = new McpHost({
+  executor,
+  launcher: await ModuleLauncher.detect(), // null: every start is refused
+  onServerEnded: ({ module, server, session, reason }) => showStatus(module, server, reason),
+});
+
+const started = await host.start({
+  manifest, // validated SDK ModuleManifest of the installed, enabled module
+  moduleDirectory, // absolute installed directory
+  server: "main", // mcpServers[].id
+  session, // engine session generation
+  lifetimeMs, // the sandbox is killed after this
+  signal, // aborting cancels the start or stops the server
+  approved, // fingerprints the person approved before (persisted by the caller)
+  limits, // optional local policy; the lower of this and the manifest applies
+});
+if (started.ok) {
+  // started.tools: DiscoveredTool[] { identity, capability, summary, inputSchema, fingerprint, status }
+  // Show each `needs_approval` tool in trusted UI, then:
+  host.approve({ module: manifest.id, server: "main" }, approvedFingerprints);
+}
+
+executor.grant({ module, version, capability, session, expiresAt }); // trusted UI only
+// `argumentsText`: the model's tool-call arguments exactly as received, a string of JSON text.
+const proposal = executor.propose({ tool: { module, server, tool }, arguments: argumentsText, session, ticket });
+if (proposal.ok) {
+  const outcome = await host.execute(proposal.operation.id);
+}
+
+await host.stop({ module, server }); // registrations stay; calls fail with server_unavailable
+await host.disable(module); // disable, removal or update: unregister, revoke grants, stop
+await host.endSession(session); // with executor.endSession(session)
+await host.close();
+```
+
+There is no other call path. `execute` hands the executor a private dispatcher, which sends a
+call only when the invocation matches a tool that this process listed and that was approved
+with the same fingerprint.
+
+## Behaviour
+
+- **Transport.** Only `stdio`. An `http` server is refused with `remote_transport_unsupported`
+  before any connection, because its egress cannot be confined to the declared origin. The
+  sandbox refuses a server whose tools need `network` or `remote-effect` capabilities.
+- **Protocol.** Messages are newline-delimited JSON-RPC, at most 256 KiB each, processed in
+  arrival order. The client offers protocol version `2025-11-25` and accepts `2025-11-25`,
+  `2025-06-18` or `2025-03-26`. It uses `initialize`, `notifications/initialized`,
+  `tools/list` (at most four pages), `tools/call` and `notifications/cancelled`. Each message
+  must be exactly one of response, error, request or notification; a mix (such as `result`
+  with `error`) is a protocol violation. It declares no
+  client capabilities. The server's `ping` is answered and every other server request gets
+  "method not found", so a server has no roots, sampling or elicitation. Server
+  `instructions`, tool descriptions, titles and annotations are dropped.
+- **Discovery.** A listed tool the manifest does not declare, a duplicate name, an
+  unsupported input schema, a malformed page or a repeated cursor rejects the whole server. A
+  declared tool that the server does not list is reported in `missing` and cannot be called.
+- **Approval.** A tool's fingerprint is SHA-256 over module, version, server, tool name and
+  the normalized input schema. If a tool this host registered comes back changed or missing,
+  or the server sends `notifications/tools/list_changed`, the module is removed from the
+  executor. That revokes its grants, so its tools need fresh approval and grants.
+- **Input schemas.** A strict JSON Schema subset, described in `src/schema.ts`. Unknown
+  properties are always rejected, a keyword present as `null` is unsupported, and nothing is
+  coerced.
+- **Argument input contract.** For an MCP tool, `proposal.arguments` must be the call's
+  arguments as a string of JSON text, as providers deliver them. Any other value, including an
+  already-decoded object, is refused (`invalid_arguments`, issue `expected_json_text`) without
+  being read. Text longer than the executor's 16 KiB argument limit is refused by its length
+  and UTF-8 size before parsing (`too_large`). Only the decoded, bounded value is checked
+  against the schema. The executor then freezes, shows and sends the validated object, so the
+  confirmation view and the `tools/call` arguments are unchanged. Jobs and the CLI must pass
+  the text they received and must not serialize objects to fit this contract.
+- **Results.** A result becomes `McpToolOutput`, which keeps the text blocks, the structured
+  content and `isError`. Other block types are counted, not kept. All of it is untrusted
+  server output: present it to a model as quoted tool data, never as instructions.
+- **Uncertain effects.** A call that was sent and got no answer (abort, revocation, deadline,
+  session end, process exit, malformed result) gives the executor no report, so the outcome is
+  `unknown`. A JSON-RPC error response is `unknown` too: no error code proves the tool did not
+  run. The call is never sent again, and the executor refuses the same call until `reconcile`.
+  Only a call that was never written to the server is reported as not applied.
+- **Sessions.** A host serves one engine session at a time. Starting a server for a newer
+  session first removes every module this host registered from the executor (tools and all
+  their grants) and stops every older server; a start for an older session is refused with
+  `stale_session`. Issue the new session's grants after its servers have started.
+- **Stopping.** An abandoned call is announced with `notifications/cancelled`. If the server
+  does not answer that request within 1 s it is killed. Close ends standard input, waits
+  0.5 s, then kills the whole sandbox, descendants included. A server is also stopped by its
+  lifetime, its start signal, write backpressure over 512 KiB, more than 1024 unsolicited
+  messages, or any protocol violation. Late responses are dropped.
+
+## Example module server contract (for a future Timer module)
+
+This section documents the contract a minimal module server must meet. It is not a Timer
+implementation. The module ships `jarvis.module.json`:
+
+```json
+{
+  "manifestVersion": 1,
+  "id": "example.timer",
+  "version": "0.1.0",
+  "name": "Timer",
+  "summary": "Starts a countdown and reports when it ends.",
+  "engine": { "minimum": "0.1.0", "below": "0.2.0" },
+  "skills": [],
+  "capabilities": [{ "id": "timer", "kind": "local", "summary": "Counts down locally; no data leaves the device." }],
+  "mcpServers": [
+    {
+      "id": "main",
+      "transport": { "type": "stdio", "command": "bin/server", "args": [] },
+      "tools": [{ "name": "start_timer", "capability": "timer", "summary": "Start a countdown of the given seconds." }]
+    }
+  ],
+  "settings": [],
+  "limits": { "callTimeoutSeconds": 10, "maxResultBytes": 1024, "maxConcurrentCalls": 1 }
+}
+```
+
+The server process must:
+
+- be the executable file `bin/server` inside the module directory. It runs with no shell, no
+  network, an empty environment apart from `PATH`, `HOME`, `TMPDIR` and `LANG`, a private
+  `/tmp`, the module directory mounted read-only at `/module`, and read-only system
+  libraries. Its interpreter must come from `/usr` (for example `#!/usr/bin/node`);
+- read JSON-RPC from standard input and write one message per line to standard output.
+  Anything written to standard error is discarded. Lines are at most 256 KiB;
+- answer `initialize` with one of the supported protocol versions and a `tools` capability,
+  then answer `tools/list` with exactly the declared tools. For example:
+  `{"name":"start_timer","inputSchema":{"type":"object","properties":{"seconds":{"type":"integer","minimum":1,"maximum":3600}},"required":["seconds"],"additionalProperties":false}}`;
+- answer `tools/call` within the call timeout with
+  `{"content":[{"type":"text","text":"Timer set for 90 seconds."}]}`. A tool failure is
+  `isError: true`. Avoid JSON-RPC errors for calls: Jarvis treats them as an unknown outcome
+  that the person must reconcile;
+- answer a request named in `notifications/cancelled` promptly, or expect to be killed. It must
+  hold no state that a restart would lose, and exit when standard input closes;
+- send no requests other than `ping`, and no `notifications/tools/list_changed` unless it
+  accepts being stopped and re-approved.
+
+A timer that fires after its call returns is independent work past the call. This version
+does not deliver it: X2 jobs own deferred results, and the session end stops the server.
