@@ -1,0 +1,36 @@
+{
+  "name": "@jarvis/agents",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Bounded, cancellable session jobs for Jarvis: deadlines, progress, duplicate suppression, one terminal outcome, MCP tool work through the local executor and gated model work.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "dist/**/*.map"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src",
+    "check": "tsc -b && eslint src"
+  },
+  "dependencies": {
+    "@jarvis/configuration": "workspace:*",
+    "@jarvis/core": "workspace:*",
+    "@jarvis/sdk": "workspace:*",
+    "@jarvis/security": "workspace:*"
+  }
+}
