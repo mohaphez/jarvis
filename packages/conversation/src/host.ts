@@ -19,6 +19,7 @@ import { createVoiceProviderResolver, type Fetch, type LiveAttemptDiagnostics, t
 import { type ConsentPrompt, ConsentPolicy } from "@jarvis/security";
 import {
   createLinuxVoice,
+  type LinuxVoice,
   type LinuxVoiceOptions,
   type VoiceFault,
   type VoiceFaultSource,
@@ -28,6 +29,8 @@ import {
 import { type ControlCounters, emptyControlCounters, PhraseControls, type SpokenControl } from "./controls.js";
 import { EventFeed } from "./feed.js";
 import { ReplyWait, type WaitCounters, type WaitOutcome } from "./reply-wait.js";
+
+type ConversationVoiceMetrics = NonNullable<ReturnType<LinuxVoice["conversationMetrics"]>>;
 
 /**
  * Source of local audio.
@@ -42,6 +45,7 @@ export type VoiceSource =
       readonly voice: LocalVoice;
       readonly close?: () => Promise<void>;
       readonly metrics?: () => VoiceMetrics;
+      readonly conversationMetrics?: () => ConversationVoiceMetrics | null;
     };
 
 /**
@@ -136,6 +140,8 @@ export interface ConversationDiagnostics {
   readonly provider: Readonly<LiveAttemptDiagnostics> | null;
   readonly host: {
     readonly controls: Readonly<ControlCounters>;
+    /** Conversation-only voice metrics: scope 0 none, 1 active, 2 latest completed. */
+    readonly voiceConversation: { readonly scope: 0 } | ({ readonly scope: 1 | 2 } & VoiceMetrics);
     readonly waitNotices: number;
     readonly eventsDropped: number;
     readonly sessionEndHookFaults: number;
@@ -180,6 +186,7 @@ export class ConversationHost {
   readonly #diagnosticsEnabled: boolean;
   readonly #closeVoice: (() => Promise<void>) | undefined;
   readonly #voiceMetrics: (() => VoiceMetrics) | undefined;
+  readonly #voiceConversationMetrics: (() => ConversationVoiceMetrics | null) | undefined;
   readonly #listeners = new Set<ConversationListener>();
   readonly #hooks = new Set<SessionEndHook>();
   readonly #feed = new EventFeed<ConversationEvent>();
@@ -218,10 +225,12 @@ export class ConversationHost {
       voice = linux;
       this.#closeVoice = () => linux.close();
       this.#voiceMetrics = () => linux.metrics();
+      this.#voiceConversationMetrics = () => linux.conversationMetrics();
     } else {
       voice = options.voice.voice;
       this.#closeVoice = options.voice.close;
       this.#voiceMetrics = options.voice.metrics;
+      this.#voiceConversationMetrics = options.voice.conversationMetrics;
     }
 
     let providers: VoiceProviderResolver;
@@ -317,10 +326,19 @@ export class ConversationHost {
     }
     const snapshot = this.#engine.snapshot();
     let voice: VoiceMetrics | null = null;
+    let voiceConversation: ConversationDiagnostics["host"]["voiceConversation"] = { scope: 0 };
     try {
       voice = this.#voiceMetrics === undefined ? null : { ...this.#voiceMetrics() };
     } catch {
       voice = null;
+    }
+    try {
+      const conversation = this.#voiceConversationMetrics?.() ?? null;
+      if (conversation !== null) {
+        voiceConversation = { scope: conversation.scope === "active" ? 1 : 2, ...conversation.metrics };
+      }
+    } catch {
+      voiceConversation = { scope: 0 };
     }
     return Object.freeze({
       engine: Object.freeze({
@@ -336,6 +354,7 @@ export class ConversationHost {
       provider: this.#providerAttempt,
       host: Object.freeze({
         controls: Object.freeze({ ...this.#controlCounters }),
+        voiceConversation: Object.freeze(voiceConversation),
         waitNotices: this.#waitCounters.notices,
         eventsDropped: this.#feed.dropped,
         sessionEndHookFaults: this.#hookFaults,

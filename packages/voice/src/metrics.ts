@@ -23,6 +23,18 @@ export interface VoiceMetrics {
   interruptions: number;
   /** Playback frames discarded by the interruption or "stop talking" hold until it reopened (see session.ts). */
   interruptedDrops: number;
+  /** Held audible frames rejected while a local speech segment was open. */
+  interruptedAudibleDuringSpeech: number;
+  /** Held silent frames rejected while a local speech segment was open. */
+  interruptedSilentDuringSpeech: number;
+  /** Held audible frames rejected after the local speech segment ended. */
+  interruptedAudibleAfterSpeech: number;
+  /** Held silent frames rejected after the local speech segment ended. */
+  interruptedSilentAfterSpeech: number;
+  /** Closed interruption or stop gates that admitted a new frame. */
+  gateRecoveries: number;
+  /** Non-silent rendered frames accepted by the output pipe. */
+  playbackAudibleFrames: number;
   /** Queued playback at the last render, in milliseconds. */
   bufferedMs: number;
   /** Current playback reserve target, in milliseconds. */
@@ -51,6 +63,12 @@ export function emptyMetrics(): VoiceMetrics {
     underruns: 0,
     interruptions: 0,
     interruptedDrops: 0,
+    interruptedAudibleDuringSpeech: 0,
+    interruptedSilentDuringSpeech: 0,
+    interruptedAudibleAfterSpeech: 0,
+    interruptedSilentAfterSpeech: 0,
+    gateRecoveries: 0,
+    playbackAudibleFrames: 0,
     bufferedMs: 0,
     targetMs: 0,
     firstAudibleMs: -1,
@@ -59,4 +77,31 @@ export function emptyMetrics(): VoiceMetrics {
     wakeDrops: 0,
     faults: 0,
   };
+}
+
+/** Update the per-conversation and lifetime views together; neither can drift from the other. */
+export function incrementVoiceMetric(
+  conversation: VoiceMetrics,
+  lifetime: VoiceMetrics,
+  key: keyof VoiceMetrics,
+): void {
+  conversation[key]++;
+  lifetime[key]++;
+}
+
+/** Add a non-unit delta to both metric scopes. */
+export function addVoiceMetric(conversation: VoiceMetrics, lifetime: VoiceMetrics, key: keyof VoiceMetrics, amount: number): void {
+  conversation[key] += amount;
+  lifetime[key] += amount;
+}
+
+/** Set a timing or gauge in both metric scopes. */
+export function setVoiceMetric(
+  conversation: VoiceMetrics,
+  lifetime: VoiceMetrics,
+  key: keyof VoiceMetrics,
+  value: number,
+): void {
+  conversation[key] = value;
+  lifetime[key] = value;
 }

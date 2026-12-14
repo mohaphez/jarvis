@@ -56,10 +56,18 @@ export interface LinuxVoiceOptions {
   };
 }
 
+/** Numeric metrics for the active conversation, or a frozen copy of the latest completed one. */
+export interface ConversationVoiceMetrics {
+  readonly scope: "active" | "latest-completed";
+  readonly metrics: VoiceMetrics;
+}
+
 /** `LocalVoice` for the session engine, plus measurements and shutdown for the host. */
 export interface LinuxVoice extends LocalVoice {
-  /** A copy of the current measurements. */
+  /** A copy of the cumulative measurements. Timing and gauge fields describe the latest session. */
   metrics(): VoiceMetrics;
+  /** A copy of the active or latest completed conversation's measurements, or `null` before the first. */
+  conversationMetrics(): ConversationVoiceMetrics | null;
   /**
    * Play `frames` (20 ms each) once on the output, for the local audio check. Starts only when
    * no session audio or wake listener is open and after every earlier child has exited (at most 3 s),
@@ -213,6 +221,7 @@ class LinuxVoiceAdapter implements LinuxVoice {
   readonly #onFault: VoiceFaultHandler;
   readonly #inputVolume: InputVolumeAutomation | undefined;
   readonly #metrics = emptyMetrics();
+  #conversation: { readonly metrics: VoiceMetrics; active: boolean } | undefined;
   readonly #listeners = new Set<WakeListener>();
   readonly #exits = new Set<Promise<void>>();
   #session: SessionAudio | undefined;
@@ -278,22 +287,32 @@ class LinuxVoiceAdapter implements LinuxVoice {
       throw new VoiceError("capture_busy");
     }
     const volume = this.#inputVolume?.bind(this.#capture);
+    const metrics = emptyMetrics();
+    this.#metrics.bufferedMs = 0;
+    this.#metrics.targetMs = 0;
+    this.#metrics.firstAudibleMs = -1;
+    this.#metrics.lastResponseDelayMs = -1;
     const session = new SessionAudio(
       {
         capture: volume?.spec ?? this.#capture,
         playback: this.#playback,
-        metrics: this.#metrics,
+        metrics,
+        lifetimeMetrics: this.#metrics,
         fault: (source, code) => {
-          this.#report({ source, code });
+          this.#report({ source, code }, metrics);
         },
         onClosed: (closed) => {
           if (this.#session === closed) {
+            // Freeze the scoped view before releasing its owner. A late device callback can never
+            // mutate the latest-completed snapshot or a replacement conversation.
+            this.#conversation = { metrics: { ...metrics }, active: false };
             this.#session = undefined;
           }
         },
       },
       activity,
     );
+    this.#conversation = { metrics, active: true };
     this.#session = session;
     for (const exit of session.exited()) {
       this.#track(exit);
@@ -322,6 +341,13 @@ class LinuxVoiceAdapter implements LinuxVoice {
 
   metrics(): VoiceMetrics {
     return { ...this.#metrics };
+  }
+
+  conversationMetrics(): ConversationVoiceMetrics | null {
+    const conversation = this.#conversation;
+    return conversation === undefined
+      ? null
+      : { scope: conversation.active ? "active" : "latest-completed", metrics: { ...conversation.metrics } };
   }
 
   async replay(frames: readonly Int16Array[], signal: AbortSignal): Promise<ReplayOutcome> {
@@ -398,8 +424,13 @@ class LinuxVoiceAdapter implements LinuxVoice {
     });
   }
 
-  #report(fault: VoiceFault): void {
+  #report(fault: VoiceFault, origin?: VoiceMetrics): void {
     this.#metrics.faults++;
+    // Session faults belong to the resource that created them, even if a replacement is active.
+    // Completed snapshots are copies, so a late fault cannot mutate one.
+    if (origin !== undefined) {
+      origin.faults++;
+    }
     // Faults arrive from child and worker events; the host may stop the engine from here.
     try {
       this.#onFault(fault);

@@ -38,8 +38,14 @@ code. Other options:
   sources are never overwritten, and mute/routing stay untouched. Resolution/tool failure falls
   back to ordinary unadjusted capture. `close` waits for bounded process reaping and restoration.
 
-`voice.metrics()` returns numeric counters: drops, underruns, interruptions, first audible
-output and reply delay. The adapter never logs them or any audio.
+`voice.metrics()` returns cumulative numeric counters: drops, underruns, interruptions, gate
+recoveries, output and reply timing. Its counters keep their lifetime meaning (including audio-check
+capture-drop deltas); timing and gauge fields describe the latest session. `voice.conversationMetrics()`
+separately returns a copy for the `active` conversation or the frozen `latest-completed` one, and `null`
+before the first. Rejected frames are counted as audible or silent, during or after the local speech
+segment. `playbackAudibleFrames` counts non-silent frames accepted by the output pipe, not samples
+proven to reach a physical speaker. Frame counts are not lost-speech durations. The adapter never logs
+these numbers or any audio.
 
 ### Local audio check
 
@@ -94,18 +100,22 @@ exited, so the microphone is closed first. It is paced in real time, bounded by 
     onset does not matter.
   - The 200 ms quiet hangover that ends a speech segment is not voicing, so a reply that starts
     right after the user stops talking plays.
-  - The hold never ends during local speech. After speech ends it ends on the first frame that
-    follows 200 ms without audible input when the interrupted reply had already gone quiet by
-    the end of speech, or 500 ms when that reply was still arriving after speech ended. Silent
-    frames never extend either wait. A provider `flush` empties the queue but does not end the
-    hold.
+  - The hold never ends during local speech. First output that begins during a speech segment
+    after old audio drained may continue at `speech-ended`. After an actual old reply was interrupted,
+    a new burst gets that recovery only after 500 ms of consecutive silent provider frames; an
+    audible frame restarts this count, and elapsed time in a stalled feed does not advance it.
+    Recovered audible frames do not keep refreshing the stale-stream timestamp. Other holds end on
+    the first frame that follows 200 ms without audible input when the interrupted reply had already
+    gone quiet by the end of speech, or 500 ms when that reply was still arriving after speech ended.
+    Silent frames never extend either wait. A provider `flush` empties the queue but does not end the hold.
   - `silence()` (the engine's `silenceReply`, used for a spoken "stop talking") holds the
-    reply that is playing the same way.
+    reply that is playing the same way, but never enables continuous-burst recovery.
   - Each confirmed speech segment's end is reported as `speech-ended`.
   - Residual: raw audio frames carry no reply identity. An interrupted reply that pauses for
-    200 ms or more across the end of local speech and then resumes plays as if it were new.
-    A new reply that starts while the user is still voicing, and then continues without a
-    500 ms pause, stays held.
+    200 ms or more across the end of local speech and then resumes plays as if it were new. After
+    500 ms of actual provider silence during speech, an old reply resuming as a different burst is
+    indistinguishable from a fresh reply and uses the same recovery. Brief pauses, including one
+    silent frame in the detector hangover, stay held. No provider reply boundary is inferred from transcripts.
 - **Faults:** `onFault` is called once per resource for each of these:
   - pw-cat exits;
   - no capture frame arrives within 3 s of start, or within 500 ms after the previous one;

@@ -2,7 +2,7 @@ import { AUDIO_FORMAT, type ActivitySink, type AudioCapture, type AudioFrame, ty
 
 import { EchoCanceller } from "./echo.js";
 import { VoiceError, type VoiceFaultCode } from "./errors.js";
-import type { VoiceMetrics } from "./metrics.js";
+import { addVoiceMetric, incrementVoiceMetric, setVoiceMetric, type VoiceMetrics } from "./metrics.js";
 import { FRAME_SAMPLES, SILENCE, isSilent } from "./pcm.js";
 import { PLAYOUT, PlayoutBuffer } from "./playout.js";
 import { type CaptureRecorder, createRecorder, PwCatPlayer, type PwCatSpec, type RecorderSpec } from "./pw-cat.js";
@@ -24,6 +24,8 @@ const REPLY_END_QUIET_MS = DRAIN_TAIL_TICKS * AUDIO_FORMAT.frameMs;
  * extend it.
  */
 const INTERRUPTION_GAP_MS = 500;
+/** Actual silent provider frames required before an interrupted old stream can yield to a new burst. */
+const INTERRUPTED_REPLY_QUIET_FRAMES = INTERRUPTION_GAP_MS / AUDIO_FORMAT.frameMs;
 /**
  * Local speech counts as the user actually voicing for 60 ms after the latest confirmed speech
  * frame: the onset length, so brief dips inside a word still count. The rest of the detector's
@@ -37,7 +39,10 @@ const DONE: IteratorReturnResult<undefined> = Object.freeze({ done: true, value:
 export interface SessionDevices {
   readonly capture: RecorderSpec;
   readonly playback: PwCatSpec;
+  /** Metrics for this conversation only. */
   readonly metrics: VoiceMetrics;
+  /** Cumulative adapter metrics, updated by the same operations as the conversation metrics. */
+  readonly lifetimeMetrics: VoiceMetrics;
   /** Reports a device fault to the host once. */
   readonly fault: (source: "capture" | "playback", code: VoiceFaultCode) => void;
   /** Called once when both directions are released. */
@@ -107,7 +112,7 @@ export class SessionAudio {
 
   #tick(captured: Int16Array): void {
     const metrics = this.#devices.metrics;
-    metrics.captureFrames++;
+    incrementVoiceMetric(metrics, this.#devices.lifetimeMetrics, "captureFrames");
     const playback = this.#playback?.open === true ? this.#playback : undefined;
     let rendered = SILENCE;
     if (playback !== undefined) {
@@ -120,11 +125,11 @@ export class SessionAudio {
 
     const echo = this.#echo.process(captured, rendered);
     if (echo.cancelled) {
-      metrics.echoFrames++;
+      incrementVoiceMetric(metrics, this.#devices.lifetimeMetrics, "echoFrames");
     }
     const speech = this.#speech.update(echo);
     if (speech.speech) {
-      metrics.speechFrames++;
+      incrementVoiceMetric(metrics, this.#devices.lifetimeMetrics, "speechFrames");
       this.#speechEndedAt = undefined;
       this.#playback?.localVoice(performance.now());
       this.#activity("speech");
@@ -143,7 +148,7 @@ export class SessionAudio {
     }
     if (this.#queue.length === CAPTURE_QUEUE_FRAMES) {
       this.#queue.shift();
-      metrics.captureDrops++;
+      incrementVoiceMetric(metrics, this.#devices.lifetimeMetrics, "captureDrops");
     }
     this.#queue.push(echo.samples);
   }
@@ -250,16 +255,19 @@ export class SessionAudio {
  * arrives while the user is voicing, whichever comes first, so flush/onset order does not
  * matter. Silent frames never close it. While closed, every incoming frame is discarded and
  * each discarded audible frame marks the interrupted stream as still arriving. It never reopens
- * during local speech. After local speech ends it reopens on the first frame that follows
- * enough audible-free time:
+ * during local speech. First output that begins during that speech after old audio drained may
+ * continue as soon as the speech segment ends. An actually interrupted old stream must first
+ * supply 500 ms of consecutive silent provider frames before a new burst gets that recovery;
+ * audible frames restart the count and stalled wall time does not advance it. Recovered audible
+ * frames do not refresh the stale-stream timestamp. Other holds reopen after enough audible-free time:
  * - 200 ms (the playback drain tail) when the interrupted stream had already gone quiet by the
  *   end of local speech. The provider stopped the old reply while the user spoke, so audio that
  *   resumes after the user finished is taken as the new reply.
  * - 500 ms when the interrupted stream was still arriving after local speech ended. That is the
  *   old reply carrying on, and it stays suppressed until it pauses that long.
- * A provider `flush` discards the queue but never reopens the gate. Residual: an old reply
- * that pauses for 200 ms or more across the end of local speech and then resumes is played as
- * if new; raw audio carries no reply identity.
+ * A provider `flush` discards the queue but never reopens the gate. Explicit `silence()` never
+ * enables continuous-burst recovery. Residual: an old reply that pauses for 200 ms or more across
+ * the end of local speech and then resumes is played as if new; raw audio carries no reply identity.
  */
 class SessionPlayback implements AudioPlayback {
   readonly exited: Promise<void>;
@@ -280,6 +288,14 @@ class SessionPlayback implements AudioPlayback {
   readonly interruption = "local-speech";
   #gateClosed = false;
   #lastStaleAudibleAt = 0;
+  /** A distinct held burst started during local speech and may continue after its end. */
+  #continuousReplyHeld = false;
+  /** Consecutive silent provider frames observed while an interrupted old stream is held. */
+  #heldSilentFrames = 0;
+  /** The hold began with old audible output pending, rather than with first output during speech. */
+  #interruptedStreamHeld = false;
+  /** Explicit stop never turns a later held burst into a continuous-reply recovery. */
+  #stopHeld = false;
   /** A confirmed local speech segment is in progress, hangover included. */
   #localSpeech = false;
   #voicedAt = Number.NEGATIVE_INFINITY;
@@ -296,7 +312,12 @@ class SessionPlayback implements AudioPlayback {
       }
     });
     this.exited = this.#player.exited;
-    devices.metrics.targetMs = this.#playout.targetFrames * AUDIO_FORMAT.frameMs;
+    setVoiceMetric(
+      devices.metrics,
+      devices.lifetimeMetrics,
+      "targetMs",
+      this.#playout.targetFrames * AUDIO_FORMAT.frameMs,
+    );
   }
 
   get open(): boolean {
@@ -313,29 +334,61 @@ class SessionPlayback implements AudioPlayback {
       return false;
     }
     const metrics = this.#devices.metrics;
+    const lifetime = this.#devices.lifetimeMetrics;
     const audible = !isSilent(frame.samples);
     if (audible && !this.#gateClosed && this.#localSpeech) {
       const now = performance.now();
       if (this.#voicing(now)) {
-        // Audible output while the user is voicing and nothing audible was queued to interrupt
-        // at the speech frame (for example after a flush): the hold starts here.
+        // A new output burst starts while the user is voicing and no old audio is pending. Hold
+        // it now, but let that same burst continue once the speech segment has ended.
         this.interrupt(now);
+        this.#continuousReplyHeld = true;
       }
     }
     if (this.#gateClosed) {
       const now = performance.now();
+      if (
+        this.#localSpeech &&
+        audible &&
+        this.#interruptedStreamHeld &&
+        this.#heldSilentFrames >= INTERRUPTED_REPLY_QUIET_FRAMES &&
+        !this.#stopHeld
+      ) {
+        // Only sustained provider quiet separates a new burst from an actually interrupted old
+        // stream. One silent frame, including one in the detector hangover, is not a boundary.
+        this.#continuousReplyHeld = true;
+      }
       if (!this.#reopens(now)) {
-        // Still the interrupted reply, or the user is still talking. Silence never extends it.
+        // A continuous fresh burst keeps its original boundary. Other audible rejects prove that
+        // the interrupted stream is still arriving and restart its observed quiet-frame count.
         if (audible) {
-          this.#lastStaleAudibleAt = now;
+          this.#heldSilentFrames = 0;
+          if (!this.#continuousReplyHeld) {
+            this.#lastStaleAudibleAt = now;
+          }
+        } else if (this.#interruptedStreamHeld && !this.#stopHeld) {
+          this.#heldSilentFrames++;
         }
-        metrics.interruptedDrops++;
+        incrementVoiceMetric(metrics, lifetime, "interruptedDrops");
+        const key = this.#localSpeech
+          ? audible
+            ? "interruptedAudibleDuringSpeech"
+            : "interruptedSilentDuringSpeech"
+          : audible
+            ? "interruptedAudibleAfterSpeech"
+            : "interruptedSilentAfterSpeech";
+        incrementVoiceMetric(metrics, lifetime, key);
         return false;
       }
       this.#gateClosed = false;
+      this.#continuousReplyHeld = false;
+      this.#heldSilentFrames = 0;
+      this.#interruptedStreamHeld = false;
+      this.#stopHeld = false;
+      incrementVoiceMetric(metrics, lifetime, "gateRecoveries");
     }
     if (!this.#playout.push(frame.samples)) {
-      metrics.playbackDrops++;
+      incrementVoiceMetric(metrics, lifetime, "playbackDrops");
       return false;
     }
     this.#pushedSamples += frame.samples.length;
@@ -357,6 +410,7 @@ class SessionPlayback implements AudioPlayback {
     this.#voicedAt = now;
     if (!this.#gateClosed && this.#audiblePending) {
       this.interrupt(now);
+      this.#interruptedStreamHeld = true;
     }
   }
 
@@ -376,6 +430,7 @@ class SessionPlayback implements AudioPlayback {
   silence(): void {
     if (this.#open && (this.#audiblePending || this.#gateClosed)) {
       this.#hold(performance.now());
+      this.#stopHeld = true;
     }
   }
 
@@ -391,13 +446,17 @@ class SessionPlayback implements AudioPlayback {
 
   /** Local barge-in: discard queued audio and the rest of the interrupted reply. */
   interrupt(now: number): void {
-    this.#devices.metrics.interruptions++;
+    incrementVoiceMetric(this.#devices.metrics, this.#devices.lifetimeMetrics, "interruptions");
     this.#hold(now);
   }
 
   #hold(now: number): void {
     this.#gateClosed = true;
     this.#lastStaleAudibleAt = now;
+    this.#continuousReplyHeld = false;
+    this.#heldSilentFrames = 0;
+    this.#interruptedStreamHeld = false;
+    this.#stopHeld = false;
     this.#discard();
   }
 
@@ -410,6 +469,9 @@ class SessionPlayback implements AudioPlayback {
     if (this.#localSpeech) {
       return false;
     }
+    if (this.#continuousReplyHeld) {
+      return true;
+    }
     const endedAt = this.#localSpeechEndedAt;
     const staleStoppedFirst = endedAt !== undefined && this.#lastStaleAudibleAt <= endedAt;
     return now - this.#lastStaleAudibleAt >= (staleStoppedFirst ? REPLY_END_QUIET_MS : INTERRUPTION_GAP_MS);
@@ -417,17 +479,24 @@ class SessionPlayback implements AudioPlayback {
 
   render(speechEndedAt: number | undefined, openedAt: number): Int16Array {
     const metrics = this.#devices.metrics;
+    const lifetime = this.#devices.lifetimeMetrics;
     const underrunsBefore = this.#playout.underruns;
     const rendered = this.#playout.render();
-    if (!this.#player.write(rendered.samples)) {
-      metrics.playbackWriteDrops++;
+    const written = this.#player.write(rendered.samples);
+    if (!written) {
+      incrementVoiceMetric(metrics, lifetime, "playbackWriteDrops");
     }
-    metrics.bufferedMs = Math.round((this.#playout.bufferedSamples / FRAME_SAMPLES) * AUDIO_FORMAT.frameMs);
-    metrics.targetMs = this.#playout.targetFrames * AUDIO_FORMAT.frameMs;
-    metrics.underruns += this.#playout.underruns - underrunsBefore;
+    setVoiceMetric(
+      metrics,
+      lifetime,
+      "bufferedMs",
+      Math.round((this.#playout.bufferedSamples / FRAME_SAMPLES) * AUDIO_FORMAT.frameMs),
+    );
+    setVoiceMetric(metrics, lifetime, "targetMs", this.#playout.targetFrames * AUDIO_FORMAT.frameMs);
+    addVoiceMetric(metrics, lifetime, "underruns", this.#playout.underruns - underrunsBefore);
     this.#consumedSamples += rendered.consumed;
     if (rendered.kind === "audio") {
-      metrics.playbackFrames++;
+      incrementVoiceMetric(metrics, lifetime, "playbackFrames");
     }
     if (isSilent(rendered.samples)) {
       this.#silentTicks++;
@@ -437,12 +506,15 @@ class SessionPlayback implements AudioPlayback {
       }
     } else {
       this.#silentTicks = 0;
+      if (written) {
+        incrementVoiceMetric(metrics, lifetime, "playbackAudibleFrames");
+      }
       const now = performance.now();
       if (metrics.firstAudibleMs < 0) {
-        metrics.firstAudibleMs = Math.round(now - openedAt);
+        setVoiceMetric(metrics, lifetime, "firstAudibleMs", Math.round(now - openedAt));
       }
       if (speechEndedAt !== undefined) {
-        metrics.lastResponseDelayMs = Math.round(now - speechEndedAt);
+        setVoiceMetric(metrics, lifetime, "lastResponseDelayMs", Math.round(now - speechEndedAt));
       }
     }
     return rendered.samples;
@@ -451,7 +523,7 @@ class SessionPlayback implements AudioPlayback {
   #discard(): void {
     this.#playout.clear();
     this.#consumedSamples = this.#pushedSamples;
-    this.#devices.metrics.bufferedMs = 0;
+    setVoiceMetric(this.#devices.metrics, this.#devices.lifetimeMetrics, "bufferedMs", 0);
     this.#drained();
   }
 
