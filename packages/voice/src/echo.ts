@@ -47,7 +47,7 @@ export interface EchoResult {
   readonly samples: Int16Array;
   /** Rendered audio from the last 520 ms may be in this capture. */
   readonly referenceActive: boolean;
-  /** An echo path is confirmed and its estimate was removed. */
+  /** A confirmed or newly proposed echo path estimate was removed. */
   readonly cancelled: boolean;
   /** Estimated playback echo energy still in `samples`; 0 when the reference is inactive. */
   readonly echoEnergy: number;
@@ -58,8 +58,9 @@ export interface EchoResult {
  *
  * Removal is single-path (a simplified port of the preview's CaptureProcessor). A delay up to
  * 500 ms is proposed when the capture correlates at least 0.9 with one window of the
- * reference, confirmed when the next frame proposes the same delay, and tracked within two
- * samples. The gain is the least-squares fit, capped at +12 dB, and is updated only while the
+ * reference and removed immediately, so the first echo does not reach speech detection for two
+ * frames. A path is confirmed when the next frame proposes the same delay and tracked within
+ * two samples. The gain is the least-squares fit, capped at +12 dB, and is updated only while the
  * capture is mostly echo (correlation at least 0.9). Below that the frame is treated as double
  * talk: the gain stays frozen, the estimate is still removed, and after 500 ms without
  * correlation above 0.2 the path is dropped and searched again.
@@ -73,8 +74,11 @@ export interface EchoResult {
  * reference on a confirmed path or at the same delay as the previous frame, so independent
  * speech over playback, including chance matches at one of 2,001 lags, is not learned as echo. While a path is
  * removed, the prediction is scaled by the share of energy removal left on such frames,
- * smoothed over about 400 ms and restarted at 1 for each new path. The coefficients are
- * numbers derived from levels, never audio; they last for the session and are reset on `clear`.
+ * smoothed over about 400 ms and restarted at 1 for each new path. During acquisition, the
+ * coherent share of the current residual is also included once its delay repeats; this covers
+ * the first reflected arrival without changing the detector's thresholds or its confirmed-path
+ * double-talk rule. The coefficients are numbers derived from levels, never audio; they last
+ * for the session and are reset on `clear`.
  *
  * Cost per frame is bounded: tracking is five dot products over one frame; acquisition adds a
  * coarse search over 2,001 lags of 80 block sums and a fine search over 25 offsets; the
@@ -128,6 +132,8 @@ export class EchoCanceller {
     // Correlation that counts as echo evidence: a confirmed path's, or an acquisition best that
     // repeats the previous frame's delay. A one-off best over 2,001 lags can be chance.
     let correlation = 0;
+    let acquiring = false;
+    let estimate: Fit | undefined;
     if (this.#path !== undefined) {
       this.#lastBest = undefined;
       const tracked = this.#bestNear(capture, captureEnergy, this.#path);
@@ -143,6 +149,7 @@ export class EchoCanceller {
       }
     }
     if (this.#path === undefined) {
+      acquiring = true;
       const best = this.#acquire(capture, captureEnergy);
       const bestCorrelation = Math.abs(best?.correlation ?? 0);
       const lastBest = this.#lastBest;
@@ -151,6 +158,7 @@ export class EchoCanceller {
         correlation = bestCorrelation;
       }
       const proposed = bestCorrelation >= ACQUIRE_CORRELATION ? best : undefined;
+      estimate = proposed;
       const previous = this.#candidate;
       this.#candidate = proposed?.offset;
       if (proposed !== undefined && previous !== undefined && Math.abs(proposed.offset - previous) <= DELAY_TOLERANCE) {
@@ -163,22 +171,24 @@ export class EchoCanceller {
       }
     }
     this.#learnEcho(captureEnergy, predicted, correlation);
-    if (this.#path === undefined) {
+    if (this.#path === undefined && estimate === undefined) {
       return { samples: capture, referenceActive: true, cancelled: false, echoEnergy: predicted };
     }
 
-    const gain = this.#gain;
+    const gain = this.#path === undefined ? (estimate?.gain ?? 0) : this.#gain;
     const residual = new Int16Array(FRAME_SAMPLES);
-    const start = this.#path;
+    const start = this.#path ?? estimate?.offset ?? 0;
     for (let index = 0; index < FRAME_SAMPLES; index++) {
       residual[index] = toSample((capture[index] ?? 0) - gain * (this.#history[start + index] ?? 0));
     }
+    const residualEnergy = energy(residual);
     if (correlation >= ECHO_DOMINANT_CORRELATION) {
-      this.#residualEnergy += (energy(residual) - this.#residualEnergy) * RESIDUAL_SMOOTHING;
+      this.#residualEnergy += (residualEnergy - this.#residualEnergy) * RESIDUAL_SMOOTHING;
       this.#echoCaptureEnergy += (captureEnergy - this.#echoCaptureEnergy) * RESIDUAL_SMOOTHING;
     }
     const residualShare = this.#echoCaptureEnergy > 0 ? Math.min(1, this.#residualEnergy / this.#echoCaptureEnergy) : 1;
-    return { samples: residual, referenceActive: true, cancelled: true, echoEnergy: predicted * residualShare };
+    const acquisitionEcho = acquiring ? residualEnergy * correlation * correlation : 0;
+    return { samples: residual, referenceActive: true, cancelled: true, echoEnergy: Math.max(predicted * residualShare, acquisitionEcho) };
   }
 
   /** Zero the reference and the path; the learned echo levels stay. */

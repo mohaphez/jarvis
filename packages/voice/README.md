@@ -65,13 +65,15 @@ exited, so the microphone is closed first. It is paced in real time, bounded by 
   speech, then queues the capture for its single reader.
 - **Echo:** the rendered audio is the reference.
   - One echo path with a delay up to 500 ms and a gain up to +12 dB is found by correlation,
-    tracked and subtracted.
+    subtracted from its first highly correlated proposal, then confirmed and tracked.
   - The echo energy the subtraction leaves (reflections, room tail, drift, a path not yet
     found) is estimated from the rendered frame energies at every delay up to 500 ms. Echo not
     learned yet is bounded once for one unknown delay, at the loudest rendered frame (the level
     the previous gate used), and each frame quieter than that lowers the bound for the delays it
     rules out. The learned estimate only rises on frames that correlate with the playback on a
-    confirmed path or at a repeated delay, so speech over playback is not learned as echo.
+    confirmed path or at a repeated delay, so speech over playback is not learned as echo. During
+    acquisition, a repeated delay also contributes the coherent share of the current residual,
+    covering first-arrival reflections without changing the confirmed-path double-talk rule.
   - Local speech must be 6 dB above that estimate, above the adaptive noise floor and above
     about -40 dBFS.
   - The learned levels are numbers, not audio, and are cleared with the session's capture. The queue holds 100 ms; the oldest
