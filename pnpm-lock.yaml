@@ -243,6 +243,18 @@ importers:
         specifier: workspace:*
         version: link:../sdk
 
+  packages/mcp:
+    dependencies:
+      '@jarvis/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+      '@jarvis/security':
+        specifier: workspace:*
+        version: link:../security
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+
   packages/providers:
     dependencies:
       '@jarvis/configuration':
