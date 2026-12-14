@@ -461,7 +461,7 @@ function parseProperties(output: string, id: number): Map<string, string> | null
     if (!line.trim()) {
       continue;
     }
-    const matched = /^\s*(?:\*\s+)?([a-z][a-z0-9._-]+) = ("(?:[^"\\]|\\.)*")\s*$/.exec(line);
+    const matched = /^\s*(?:\*\s+)?([^\s=*"]+) = ("(?:[^"\\]|\\.)*")\s*$/.exec(line);
     if (matched?.[1] === undefined || matched[2] === undefined || properties.has(matched[1])) {
       return null;
     }
