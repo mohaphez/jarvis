@@ -1,0 +1,114 @@
+import type { ProviderSelection } from "@jarvis/configuration";
+import type { EndReason, Finalization, ProviderFailure } from "@jarvis/core";
+
+import type { CommandResponse, Diagnostics, SessionCommand, StatusView } from "./contract.js";
+import { END_TEXT, FAILURE_TEXT, FINALIZATION_TEXT, REFUSAL_TEXT, STATE_TEXT } from "./copy.js";
+
+/** How a route appears everywhere: `provider / environment / model`. */
+export function routeLabel(selection: ProviderSelection): string {
+  return `${selection.provider} / ${selection.environment} / ${selection.model}`;
+}
+
+/** The route identifier `jarvis select` accepts: `provider/environment/model`. */
+export function routeId(selection: ProviderSelection): string {
+  return `${selection.provider}/${selection.environment}/${selection.model}`;
+}
+
+/** One sentence for how a conversation ended, plus the close warning when there is one. */
+export function endLines(end: {
+  readonly reason: EndReason;
+  readonly failure: ProviderFailure | null;
+  readonly finalization: Finalization;
+}): string[] {
+  const failure = end.failure === null ? "" : ` (${FAILURE_TEXT[end.failure]})`;
+  const lines = [`Conversation ended: ${END_TEXT[end.reason]}${failure}.`];
+  if (end.reason === "connect_failed" && end.failure === null) {
+    lines.push("Check that a key is stored (jarvis key set) and that the network is reachable.");
+  }
+  const warning = FINALIZATION_TEXT[end.finalization];
+  if (warning !== null) {
+    lines.push(warning);
+  }
+  return lines;
+}
+
+function statusLines(status: StatusView): string[] {
+  const lines = [
+    status.shutDown ? "Jarvis is shutting down." : "Jarvis is running.",
+    `  Voice model: ${status.voice === null ? "none selected" : routeLabel(status.voice)}`,
+    `  State: ${STATE_TEXT[status.state]}${status.session === null ? "" : ` (conversation ${String(status.session)})`}`,
+    `  Microphone: ${status.muted ? "muted" : "on"}`,
+    `  Standby: ${status.standby ? "on" : "off"}`,
+  ];
+  if (status.waitingForReply) {
+    lines.push("  Waiting for a reply.");
+  }
+  if (status.lastEnd !== null) {
+    lines.push(...endLines(status.lastEnd).map((line) => `  Last: ${line}`));
+  }
+  return lines;
+}
+
+function diagnosticsLines(diagnostics: Diagnostics): string[] {
+  const lines: string[] = [];
+  const section = (name: string, values: Readonly<Record<string, number | Readonly<Record<string, number>>>> | null): void => {
+    lines.push(`${name}:`);
+    if (values === null) {
+      lines.push("  (none yet)");
+      return;
+    }
+    for (const [key, value] of Object.entries(values)) {
+      if (typeof value === "number") {
+        lines.push(`  ${key}: ${String(value)}`);
+      } else {
+        for (const [inner, count] of Object.entries(value)) {
+          lines.push(`  ${key}.${inner}: ${String(count)}`);
+        }
+      }
+    }
+  };
+  section("engine", diagnostics.engine);
+  section("voice", diagnostics.voice);
+  section("provider (last session)", diagnostics.provider);
+  section("host", diagnostics.host);
+  return lines;
+}
+
+/** What a command's answer means, in the words both the running terminal and a client show. */
+export function responseLines(command: SessionCommand, response: CommandResponse): string[] {
+  const { result } = response;
+  switch (result.kind) {
+    case "started":
+      return [`Starting conversation ${String(result.session)}.`];
+    case "refused":
+      return [REFUSAL_TEXT[result.reason]];
+    case "shutting_down":
+      return ["Jarvis is shutting down."];
+    case "diagnostics":
+      return result.diagnostics === null
+        ? ["Diagnostics are off. Turn them on with: jarvis diagnostics on (then restart Jarvis)."]
+        : diagnosticsLines(result.diagnostics);
+    case "done":
+      return command === "status" ? statusLines(response.status) : [doneText(command, response.status)];
+  }
+}
+
+function doneText(command: SessionCommand, status: StatusView): string {
+  switch (command) {
+    case "mute":
+      return "Microphone muted.";
+    case "unmute":
+      return "Microphone on.";
+    case "stop":
+      return "No conversation is open.";
+    case "stop-talking":
+      return "Stopped any reply that was playing.";
+    case "standby":
+      return "Standby on. Say “Hey Jarvis” to talk.";
+    case "start":
+    case "status":
+    case "diagnostics":
+    case "shutdown":
+      return `State: ${STATE_TEXT[status.state]}.`;
+  }
+}
