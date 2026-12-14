@@ -5,7 +5,8 @@ Plain voice conversation for Jarvis with zero modules. The package composes the 
 consent with consent-bound credentials (`@jarvis/security`). No reasoning model, catalog, tool,
 job or tutor takes part. The provider adapter's `CONVERSATION_INSTRUCTIONS` is the single
 conversation identity. It covers a brief introduction on first use or on request, English and
-Persian, follow-ups and plain refusals for browsing, accounts and actions.
+Persian, patience through pauses and self-corrections, no spoken filler or backchannels, follow-ups
+and plain refusals for browsing, accounts and actions.
 
 The client owns the terminal, control sockets, persistent configuration and key setup. In this
 version that client is the CLI (U1).
@@ -103,20 +104,21 @@ The constructor throws a `TypeError` for an invalid profile and lets `VoiceError
 
 ## Behavior
 
-- **Waiting notice:** shown 2 s (`REPLY_NOTICE_MS`) after a user turn ended without any reply.
-  - A turn opens when local speech starts and ends at the typed end of local speech.
+- **Waiting notice:** shown 5 s (`REPLY_NOTICE_MS`) after local speech ends without a reply, or after the last eligible user fragment in text-only fallback.
+  - A turn opens when local speech starts and ends at the typed end of local speech. Thinking
+    pauses and resumed speech cancel or postpone the notice; no timer runs during open speech.
   - Assistant audio or text marks the open turn answered, even when it arrives before the end
     of the turn is known (a quick reply inside the speech detector's quiet hangover, or text that
     lags its audio). An answered turn never starts the notice.
   - While a confirmed local speech segment is open, that segment is the turn. User text,
     including a delayed fragment after an early answer, never changes it; the end of local
     speech decides.
-  - Only when the adapter reports no local speech, the user's text marks the turn. Text that
-    arrives while assistant audio is audible belongs to the turn being answered and never opens
-    an unanswered one.
-  - Assistant output ends the notice as `answered`. The user speaking again, or "stop talking",
-    ends it as `cancelled`. A session end ends it as `muted` or `ended`.
-  - One timer at most. Nothing fires after the session ends.
+  - Only when the adapter reports no local speech, the user's text marks the turn. Each fragment
+    restarts the quiet delay and cancels a visible notice. Text that arrives while assistant
+    audio is audible belongs to the turn being answered and never opens an unanswered one.
+  - Assistant output ends the notice as `answered`. The user speaking or adding text again, or
+    "stop talking", ends it as `cancelled`. A session end ends it as `muted` or `ended`.
+  - One timer at most. Cancelled, replaced and session-ended callbacks cannot publish a notice.
 - **Spoken controls:** user transcript text only, never assistant text.
   - A phrase completes 400 ms after its last fragment, once local speech has ended. Speech that
     resumes first extends the same phrase.

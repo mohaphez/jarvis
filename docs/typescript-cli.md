@@ -109,7 +109,7 @@ jarvis run
 
 Press Enter to talk. First Jarvis asks for local conversation microphone permission. If approved, it shows the exact destination (role, provider, endpoint environment and model) and asks separately for connection permission. For either question choose `once`, `process`, `always` or `deny`; local `yes` means once, while hosted `yes` preserves the old process lifetime. `always` for the microphone never approves an upload, and `always` for a connection never approves local capture, wake, another role or a changed provider, environment or model. Anything else, no answer, cancellation or a failed save sends nothing. A once choice ends with that conversation, including a failed start. Input queued with a command, including a partial line, is not an answer; each question requires fresh terminal input. `mute`, `stop`, `quit`, `exit` and `shutdown` remain commands during a question or pending save and cancel the requested action. Then:
 
-- Speak normally. A notice appears when a reply takes longer than 2 seconds and disappears when the reply starts.
+- Speak normally, including pauses to think. If no reply arrives within 5 seconds after Jarvis detects the end of your speech, it shows a waiting notice. Speaking again or receiving a reply clears it. When Jarvis relies on text instead of speech detection, new user transcript fragments can clear the notice and restart the timer.
 - Say "stop talking" («حرف نزن», «ساکت شو») to stop the reply that is playing. The conversation continues.
 - Say "sleep" («بخواب», «برو بخواب») to end the conversation.
 - A conversation also ends after 60 seconds without activity and after 15 minutes in total. Both limits can be shortened in the profile, never extended. Jarvis never reconnects by itself.
