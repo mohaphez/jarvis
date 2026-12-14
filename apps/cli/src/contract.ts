@@ -17,7 +17,7 @@ export const SESSION_COMMANDS = {
   stop: "End the conversation (the same as saying “sleep”).",
   "stop-talking": "Stop the reply that is playing. The conversation continues.",
   mute: "Close the microphone and end any conversation.",
-  unmute: "Open the microphone again. This never starts a conversation.",
+  unmute: "Allow the microphone again. It opens only for a conversation or standby; this never starts one.",
   standby: "Listen on this computer for “Hey Jarvis” (needs --wake-models).",
   status: "Show the current state.",
   diagnostics: "Show numeric diagnostics, when they are enabled.",

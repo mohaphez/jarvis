@@ -28,7 +28,10 @@ export interface VoiceProviderOptions {
   /** Signaling transport. Defaults to the platform `fetch`; offline journeys inject a synthetic one. */
   readonly fetch?: Fetch;
   readonly clock?: MonotonicClock;
-  /** Receives numeric counters once per session at release. Off unless supplied. */
+  /**
+   * Receives each connection attempt's numeric diagnostics once, including attempts that fail
+   * before a connection exists. Off unless supplied.
+   */
   readonly diagnostics?: DiagnosticsSink;
 }
 
@@ -41,11 +44,13 @@ export function createVoiceProviderResolver(options: VoiceProviderOptions): Voic
   if (typeof options.readSecret !== "function") {
     throw new TypeError("a secret reader is required");
   }
+  let attempts = 0;
   const settings: LiveSettings = {
     readSecret: options.readSecret,
     fetch: options.fetch ?? fetch,
     clock: options.clock ?? systemClock,
     diagnostics: options.diagnostics,
+    nextAttempt: () => ++attempts,
   };
   return (destination) => {
     const resolved = resolveRoute(destination);
@@ -58,6 +63,8 @@ interface LiveSettings {
   readonly fetch: Fetch;
   readonly clock: MonotonicClock;
   readonly diagnostics: DiagnosticsSink | undefined;
+  /** Numbers this resolver's attempts in call order, so a late report never replaces a newer one. */
+  readonly nextAttempt: () => number;
 }
 
 /**
@@ -76,7 +83,8 @@ export class LiveVoiceProvider implements VoiceProvider {
   /**
    * Order: credential, peer offer, signaling, answer. Each step is bounded by one absolute
    * deadline from the call (`SESSION_BOUNDS.startMs`) and by the session's abort signal. A
-   * failure at any step kills the peer and rejects; nothing reconnects.
+   * failure at any step kills the peer and rejects; nothing reconnects. Each step records its
+   * stage and, on failure, its outcome for the attempt's diagnostics.
    */
   async connect(request: VoiceConnectRequest): Promise<VoiceConnection> {
     const { clock } = this.#settings;
@@ -84,15 +92,18 @@ export class LiveVoiceProvider implements VoiceProvider {
     const abort = (): void => {
       attempt.abort();
     };
+    // A function, not a narrowed property: callbacks may abort between any two steps.
+    const aborted = (): boolean => attempt.signal.aborted;
     request.signal.addEventListener("abort", abort, { once: true });
     const deadline = clock.setTimer(SESSION_BOUNDS.startMs, abort);
     if (request.signal.aborted) {
       abort();
     }
-    const session = new LiveSession(request, clock, this.#settings.diagnostics, abort);
+    const session = new LiveSession(request, clock, this.#settings.diagnostics, abort, this.#settings.nextAttempt());
     let peer: PeerProcess | undefined;
     try {
-      const secret = await guard(this.#readSecret(request.destination, attempt.signal), attempt.signal);
+      const secret = await guard(this.#readSecret(request.destination, attempt.signal, session), attempt.signal);
+      session.reached("credential");
       let offered: (sdp: string) => void = () => undefined;
       const offer = new Promise<string>((resolve) => {
         offered = resolve;
@@ -111,11 +122,12 @@ export class LiveVoiceProvider implements VoiceProvider {
           session.onAudio(samples);
         },
         failed: () => {
-          session.fail("transport");
+          session.peerFailed();
           abort();
         },
       });
       const sdp = await guard(offer, attempt.signal);
+      session.reached("offer");
       // Fetch and the bounded body read both observe the attempt signal.
       const result = await createSession(
         this.#settings.fetch,
@@ -124,19 +136,29 @@ export class LiveVoiceProvider implements VoiceProvider {
         sdp,
         secret,
         attempt.signal,
+        (status) => {
+          session.signaled(status, null);
+        },
       );
+      if (aborted()) {
+        // Stopped, timed out or the peer failed meanwhile: that, not the request, ended it.
+        throw new Error("connection abandoned");
+      }
+      session.signaled(result.httpStatus, result.candidates);
       if (!result.ok) {
+        session.settle(result.outcome);
         session.fail(result.failure);
         throw new Error("session was not created");
       }
       session.attach(peer, result.sessionId);
       peer.answer(result.answer);
-      if (attempt.signal.aborted || session.ended) {
+      if (aborted() || session.ended) {
         throw new Error("connection abandoned");
       }
       return session;
     } catch (error) {
       peer?.kill();
+      session.abandon();
       throw error instanceof Error ? error : new Error("connection failed");
     } finally {
       deadline.cancel();
@@ -144,9 +166,17 @@ export class LiveVoiceProvider implements VoiceProvider {
     }
   }
 
-  async #readSecret(destination: ProviderDestination, signal: AbortSignal): Promise<string> {
-    const secret: unknown = await this.#settings.readSecret(destination, signal);
+  async #readSecret(destination: ProviderDestination, signal: AbortSignal, session: LiveSession): Promise<string> {
+    let secret: unknown;
+    try {
+      secret = await this.#settings.readSecret(destination, signal);
+    } catch {
+      secret = undefined;
+    }
     if (!isUsableSecret(secret)) {
+      if (!signal.aborted) {
+        session.settle("credential_unavailable");
+      }
       throw new Error("credential unavailable");
     }
     return secret;

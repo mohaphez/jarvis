@@ -63,7 +63,10 @@ The constructor throws a `TypeError` for an invalid profile and lets `VoiceError
   the profile enables diagnostics:
   - engine: generation, open work, transcript size, stale events, late connections and faults;
   - Linux voice metrics;
-  - the last live provider session's counters;
+  - the newest finished live connection attempt, including one that failed before a connection
+    existed: its startup stage, outcome code, HTTP status, answer candidate counts and session
+    counters (codes in `docs/providers/typescript-live.md`, "Startup diagnostics"). A late
+    report from an older attempt never replaces a newer one;
   - host: control counts, wait notices, dropped events, hook, listener and voice faults.
 - `events(): AsyncIterable<ConversationEvent>` is a bounded feed for a nonblocking terminal.
   - It has one reader and holds 64 events (`FEED_CAPACITY`).

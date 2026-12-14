@@ -10,9 +10,11 @@ import {
   type VoiceConnectRequest,
 } from "@jarvis/core";
 
+import { ATTEMPT_OUTCOMES, ATTEMPT_STAGES, type AttemptOutcome, type AttemptStage } from "./attempt.js";
 import { NO_ACTION_COMMENTARY } from "./instructions.js";
 import { ReplyInterruption } from "./interruption.js";
 import type { PeerProcess } from "./peer-process.js";
+import type { CandidateCounts } from "./sdp.js";
 import { decodeServerEvent, encodeClose, encodeCommentary, type ServerEvent } from "./wire.js";
 
 /** Client delegations one session records. Full means the session fails; nothing is evicted. */
@@ -55,7 +57,26 @@ export interface LiveSessionCounters {
   staleEvents: number;
 }
 
-export type DiagnosticsSink = (counters: Readonly<LiveSessionCounters>) => void;
+/**
+ * One connection attempt's numeric diagnostics, reported exactly once when the attempt ends:
+ * at release for a connection the engine received, or when `connect` rejects. Codes are
+ * documented in attempt.ts and docs/providers/typescript-live.md.
+ */
+export interface LiveAttemptDiagnostics extends LiveSessionCounters {
+  /** Increases with every `connect` call of one resolver; a lower number is an older attempt. */
+  readonly attempt: number;
+  /** {@link ATTEMPT_STAGES} value of the furthest step reached, `0` for none. */
+  readonly stage: number;
+  /** {@link ATTEMPT_OUTCOMES} value. */
+  readonly outcome: number;
+  /** Create-session HTTP status, `0` when no response arrived. */
+  readonly httpStatus: number;
+  /** ICE candidates the answer carried, and how many of them the peer received. */
+  readonly answerCandidates: number;
+  readonly answerCandidatesUsed: number;
+}
+
+export type DiagnosticsSink = (diagnostics: Readonly<LiveAttemptDiagnostics>) => void;
 
 type Phase = "connecting" | "active" | "closing" | "ended";
 
@@ -102,6 +123,12 @@ export class LiveSession implements VoiceConnection {
   /** Client events sent and not yet answered, by event ID, for error correlation. */
   readonly #pendingCommands = new Set<string>();
   readonly #diagnostics: DiagnosticsSink | undefined;
+  readonly #attempt: number;
+  #stage = 0;
+  #outcome: AttemptOutcome | undefined;
+  #httpStatus = 0;
+  #candidates: CandidateCounts | null = null;
+  #reported = false;
   #peer: PeerProcess | undefined;
   #sessionId: string | undefined;
   #phase: Phase = "connecting";
@@ -120,17 +147,50 @@ export class LiveSession implements VoiceConnection {
     clock: MonotonicClock,
     diagnostics: DiagnosticsSink | undefined,
     onFailure: () => void,
+    attempt: number,
   ) {
     this.#request = request;
     this.#clock = clock;
     this.#diagnostics = diagnostics;
     this.#onFailure = onFailure;
+    this.#attempt = attempt;
+  }
+
+  /** Record that startup reached `stage`. Stages only move forward. */
+  reached(stage: AttemptStage): void {
+    this.#stage = Math.max(this.#stage, ATTEMPT_STAGES[stage]);
+  }
+
+  /** Record how the attempt ends. The first outcome wins. */
+  settle(outcome: AttemptOutcome): void {
+    this.#outcome ??= outcome;
+  }
+
+  /** Record what the create-session request returned: status and answer candidate counts. */
+  signaled(httpStatus: number, candidates: CandidateCounts | null): void {
+    this.#httpStatus = httpStatus;
+    this.#candidates = candidates;
+    if (httpStatus !== 0) {
+      this.reached("response");
+    }
+  }
+
+  /** The local peer failed or exited: before start that is the attempt's outcome. */
+  peerFailed(): void {
+    this.settle("peer_failed");
+    this.fail("transport");
   }
 
   /** Bind the peer and the session identity the provider's answer named. */
   attach(peer: PeerProcess, sessionId: string): void {
     this.#peer = peer;
     this.#sessionId = sessionId;
+    this.reached("answer");
+  }
+
+  /** `connect` gave up on this attempt: report it now, since the engine never closes it. */
+  abandon(): void {
+    this.#report();
   }
 
   get ended(): boolean {
@@ -139,6 +199,7 @@ export class LiveSession implements VoiceConnection {
 
   onChannelOpen(): void {
     this.#channelOpen = true;
+    this.reached("channel");
   }
 
   onMessage(text: string): void {
@@ -148,6 +209,7 @@ export class LiveSession implements VoiceConnection {
     }
     const event = decodeServerEvent(text);
     if (event === undefined) {
+      this.settle("start_event_invalid");
       this.fail("protocol");
       return;
     }
@@ -194,20 +256,26 @@ export class LiveSession implements VoiceConnection {
     switch (event.kind) {
       case "started":
         if (this.#sessionId === undefined || event.sessionId !== this.#sessionId) {
+          this.settle("start_identity_mismatch");
           this.fail("protocol");
           return;
         }
         this.#phase = "active";
+        this.reached("started");
+        this.settle("started");
         this.#emit({ type: "started" });
         void this.#pumpCapture();
         return;
       case "fatal":
+        this.settle("start_provider_error");
         this.fail(event.failure);
         return;
       case "error":
+        this.settle("start_provider_error");
         this.fail("unavailable");
         return;
       case "closed":
+        this.settle("start_provider_closed");
         this.#confirmed = true;
         this.#halted = true;
         this.#emit({ type: "closed" });
@@ -219,6 +287,7 @@ export class LiveSession implements VoiceConnection {
       case "informational":
       case "unknown":
         // Nothing but `session.started` may advance a session that has not started.
+        this.settle("start_event_invalid");
         this.fail("protocol");
         return;
     }
@@ -394,14 +463,32 @@ export class LiveSession implements VoiceConnection {
     });
   }
 
+  /** Report this attempt once: at release, or when `connect` abandons it. */
   #report(): void {
+    if (this.#reported) {
+      return;
+    }
+    this.#reported = true;
     const peer = this.#peer;
     if (peer !== undefined) {
       this.counters.outboundFramesSent = peer.counters.outboundFramesSent;
       this.counters.outboundFramesDropped = peer.counters.outboundFramesDropped;
     }
+    if (this.#diagnostics === undefined) {
+      return;
+    }
+    // Attempt fields first: clients list them in this order.
+    const diagnostics: LiveAttemptDiagnostics = {
+      attempt: this.#attempt,
+      stage: this.#stage,
+      outcome: ATTEMPT_OUTCOMES[this.#outcome ?? "ended_before_start"],
+      httpStatus: this.#httpStatus,
+      answerCandidates: this.#candidates?.seen ?? 0,
+      answerCandidatesUsed: this.#candidates?.used ?? 0,
+      ...this.counters,
+    };
     try {
-      this.#diagnostics?.(Object.freeze({ ...this.counters }));
+      this.#diagnostics(Object.freeze(diagnostics));
     } catch {
       // Diagnostics are optional and never affect the session.
     }

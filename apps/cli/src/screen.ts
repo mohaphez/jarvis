@@ -121,7 +121,11 @@ export class Screen {
         this.line("Microphone muted. Type unmute to turn it back on.");
         return;
       case "disarmed":
-        this.line(event.reason === "unmute" ? "Microphone on. Press Enter to talk." : "Ready. Press Enter to talk.");
+        this.line(
+          event.reason === "unmute"
+            ? "Unmuted. The microphone opens when a conversation starts. Press Enter to talk."
+            : "Ready. Press Enter to talk.",
+        );
         return;
       case "revoking":
         return;
