@@ -1,4 +1,4 @@
-import { AUDIO_FORMAT, type AudioCapture, type AudioFrame } from "@jarvis/core";
+import { AUDIO_FORMAT, type AudioCapture, type AudioFrame, type LocalVoice } from "@jarvis/core";
 import {
   AUDIO_CHECK,
   assessCheck,
@@ -15,7 +15,8 @@ import {
 } from "@jarvis/voice";
 
 import { AUDIO_CHECK_FINDING_TEXT, AUDIO_CHECK_FAULT_TEXT, VOICE_ERROR_TEXT } from "./copy.js";
-import { isYes, type TerminalInput } from "./input.js";
+import { type TerminalInput } from "./input.js";
+import { PermissionStorageError, PermissionStore, permissionAnswer } from "./permissions.js";
 import type { CliPorts } from "./ports.js";
 import { locateProfile, whileOwned } from "./profile-access.js";
 
@@ -58,7 +59,8 @@ interface Phase {
  * microphone meanwhile, and none can start), create the voice adapter, ask, then quiet phase,
  * speech phase, close the microphone, report, and with `--playback` play the speech phase
  * once from memory. Every exit clears the kept frames, closes audio and releases the lock.
- * No profile is read, no key or provider is touched and nothing is written to disk.
+ * No profile is read, no key or provider is touched, and no audio or transcript is written to
+ * disk. Only an explicit `always` permission choice is saved in the separate permissions file.
  */
 export async function audioCheck(ports: CliPorts, options: AudioCheckOptions): Promise<number> {
   const input = ports.stdin();
@@ -74,7 +76,13 @@ export async function audioCheck(ports: CliPorts, options: AudioCheckOptions): P
     ports.stderr.line(location.message);
     return 1;
   }
-  const result = await whileOwned(location, () => new AudioCheck(ports, input, options.playback).run());
+  const result = await whileOwned(location, async () => {
+    const permissions = await PermissionStore.open(location.permissions);
+    if (!permissions.readable) {
+      ports.stderr.line("Saved permissions are unsafe or invalid. Jarvis will ask, but cannot save an always choice.");
+    }
+    return new AudioCheck(ports, input, options.playback, permissions).run();
+  });
   if (typeof result === "number") {
     return result;
   }
@@ -86,6 +94,7 @@ class AudioCheck {
   readonly #ports: CliPorts;
   readonly #input: TerminalInput;
   readonly #playback: boolean;
+  readonly #permissions: PermissionStore;
   readonly #stop = new AbortController();
   /** Speech-phase frames kept for `--playback` only. Zeroed on every exit. */
   readonly #kept: Int16Array[] = [];
@@ -95,10 +104,11 @@ class AudioCheck {
   /** A phase overran its time and closed the capture. */
   #timedOut = false;
 
-  constructor(ports: CliPorts, input: TerminalInput, playback: boolean) {
+  constructor(ports: CliPorts, input: TerminalInput, playback: boolean, permissions: PermissionStore) {
     this.#ports = ports;
     this.#input = input;
     this.#playback = playback;
+    this.#permissions = permissions;
   }
 
   async run(): Promise<number> {
@@ -107,23 +117,30 @@ class AudioCheck {
     let stopListening: (() => void) | undefined;
     try {
       const source = this.#ports.voice({ mode: "manual" });
-      if (source.kind !== "linux") {
-        this.#say("The audio check needs the Linux voice adapter.");
-        return 1;
+      let voiceOptions: { inputTarget?: string; outputTarget?: string } = {};
+      if (source.kind === "linux") {
+        voiceOptions = source.options;
+        try {
+          voice = createLinuxVoice({
+            ...source.options,
+            onFault: (fault) => {
+              this.#fault = fault.code;
+            },
+          });
+        } catch (error) {
+          this.#say(error instanceof VoiceError ? VOICE_ERROR_TEXT[error.code] : "The audio check could not start.");
+          return 1;
+        }
+      } else {
+        // Offline journeys may supply the same LinuxVoice interface without opening a device.
+        voice = asAudioCheckVoice(source.voice) ?? undefined;
+        if (voice === undefined) {
+          this.#say("The audio check needs the Linux voice adapter.");
+          return 1;
+        }
       }
-      try {
-        voice = createLinuxVoice({
-          ...source.options,
-          onFault: (fault) => {
-            this.#fault = fault.code;
-          },
-        });
-      } catch (error) {
-        this.#say(error instanceof VoiceError ? VOICE_ERROR_TEXT[error.code] : "The audio check could not start.");
-        return 1;
-      }
-      const microphone = source.options.inputTarget === undefined ? "the system default microphone" : "the microphone Jarvis is set to use";
-      const speaker = source.options.outputTarget === undefined ? "the system default speaker" : "the speaker Jarvis is set to use";
+      const microphone = voiceOptions.inputTarget === undefined ? "the system default microphone" : "the microphone Jarvis is set to use";
+      const speaker = voiceOptions.outputTarget === undefined ? "the system default speaker" : "the speaker Jarvis is set to use";
       if (!(await this.#consent(microphone, speaker))) {
         return 1;
       }
@@ -164,24 +181,42 @@ class AudioCheck {
           "after the microphone closes, then it is erased.",
       );
     }
-    this.#ports.stdout.write("Open the microphone? Type yes to allow [no]: ");
     const answered = AbortSignal.any([this.#stop.signal, AbortSignal.timeout(ANSWER_MS)]);
-    const event = await this.#input.next(answered);
-    if (event.kind === "line" && isYes(event.text)) {
-      return !this.#stop.signal.aborted;
+    try {
+      const result = await this.#permissions.authorize("microphoneCheck", answered, async (signal) => {
+        if (!(await this.#input.fresh()) || signal.aborted) {
+          return false;
+        }
+        this.#ports.stdout.write("Microphone permission: once, process, always, or deny [deny] (yes means once): ");
+        const event = await this.#input.next(signal);
+        if (event.kind === "line") {
+          const answer = permissionAnswer(event.text, "once");
+          if (answer === false) {
+            this.#say("Not approved. The microphone was not opened.");
+          }
+          return answer;
+        }
+        // The question's line has no newline yet.
+        this.#ports.stdout.line();
+        const reason = this.#stop.signal.aborted
+          ? "Audio check cancelled."
+          : answered.aborted
+            ? `No answer within ${String(ANSWER_MS / 1_000)} seconds.`
+            : "Input closed.";
+        this.#say(`${reason} The microphone was not opened.`);
+        return false;
+      });
+      if (result.allowed && result.saved) {
+        this.#say("Saved: this local audio check may open the microphone without asking. Revoke with: jarvis permissions revoke microphone-check");
+      }
+      return result.allowed && !this.#stop.signal.aborted;
+    } catch (error) {
+      if (!(error instanceof PermissionStorageError)) {
+        throw error;
+      }
+      this.#say("The permission could not be saved. The microphone was not opened.");
+      return false;
     }
-    let reason = "Not approved.";
-    if (event.kind === "end") {
-      // The question's line has no newline yet.
-      this.#ports.stdout.line();
-      reason = this.#stop.signal.aborted
-        ? "Audio check cancelled."
-        : answered.aborted
-          ? `No answer within ${String(ANSWER_MS / 1_000)} seconds.`
-          : "Input closed.";
-    }
-    this.#say(`${reason} The microphone was not opened.`);
-    return false;
   }
 
   async #measure(voice: LinuxVoice): Promise<{ measurements: CheckMeasurements; stop: Stop | undefined } | "cancelled"> {
@@ -390,6 +425,13 @@ class AudioCheck {
       }
     };
   }
+}
+
+function asAudioCheckVoice(voice: LocalVoice): LinuxVoice | null {
+  const candidate = voice as Partial<LinuxVoice>;
+  return typeof candidate.metrics === "function" && typeof candidate.replay === "function" && typeof candidate.close === "function"
+    ? (candidate as LinuxVoice)
+    : null;
 }
 
 function detected(phase: PhaseLevels): string {

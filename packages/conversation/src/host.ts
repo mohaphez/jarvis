@@ -1,4 +1,4 @@
-import { parseProfile, type Profile } from "@jarvis/configuration";
+import { parseProfile, type Profile, type ProviderDestination } from "@jarvis/configuration";
 import {
   type EndReason,
   type EngineState,
@@ -68,6 +68,10 @@ export interface ConversationHostOptions {
   readonly providers: ProviderSource;
   /** Trusted local prompt for connection consent. Without one, only consent granted through `consent.grant` allows. */
   readonly consentPrompt?: ConsentPrompt;
+  /** Exact voice destinations explicitly saved for reuse. Never inferred from local microphone permission. */
+  readonly savedConnections?: readonly ProviderDestination[];
+  /** Trusted local conversation-capture decision for engine-initiated wake starts. */
+  readonly authorizeWakeConversation?: () => Promise<boolean>;
   readonly clock?: MonotonicClock;
 }
 
@@ -198,7 +202,10 @@ export class ConversationHost {
     const clock = options.clock ?? systemClock;
     this.#clock = clock;
     this.#diagnosticsEnabled = profile.value.diagnostics.enabled;
-    this.consent = new ConsentPolicy(options.consentPrompt === undefined ? {} : { prompt: options.consentPrompt });
+    this.consent = new ConsentPolicy({
+      ...(options.consentPrompt === undefined ? {} : { prompt: options.consentPrompt }),
+      saved: options.savedConnections ?? [],
+    });
 
     let voice: LocalVoice;
     if (options.voice.kind === "linux") {
@@ -237,7 +244,9 @@ export class ConversationHost {
       providers = options.providers.resolver;
     }
 
-    this.#engine = new SessionEngine({ profile: profile.value, voice, providers, policy: this.consent, clock });
+    const engineVoice =
+      options.authorizeWakeConversation === undefined ? voice : gateWakeConversation(voice, options.authorizeWakeConversation);
+    this.#engine = new SessionEngine({ profile: profile.value, voice: engineVoice, providers, policy: this.consent, clock });
     this.#unsubscribe = this.#engine.subscribe((event) => {
       this.#onEngineEvent(event);
     });
@@ -388,6 +397,7 @@ export class ConversationHost {
   }
 
   async #shutDown(): Promise<void> {
+    this.consent.revokeAll();
     try {
       await this.#engine.disarm();
     } finally {
@@ -563,6 +573,7 @@ export class ConversationHost {
    * or its replacement.
    */
   #sessionInvalidated(session: number, reason: StateReason): void {
+    this.consent.endSession();
     const owner = this.#owner(session);
     this.#live = undefined;
     this.#feed.purge((queued) => queued.type === "transcript" && queued.session === session);
@@ -631,4 +642,43 @@ export class ConversationHost {
       }
     }
   }
+}
+
+/** Gate only wake-initiated sessions; manual start is authorized by the client before `host.start`. */
+function gateWakeConversation(voice: LocalVoice, authorize: () => Promise<boolean>): LocalVoice {
+  let generation = 0;
+  return {
+    armWake(onWake) {
+      const owner = ++generation;
+      let pending = false;
+      const handle = voice.armWake(() => {
+        if (pending) {
+          return;
+        }
+        pending = true;
+        void authorize()
+          .then((allowed) => {
+            if (allowed && generation === owner) {
+              onWake();
+            }
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            if (generation === owner) {
+              pending = false;
+            }
+          });
+      });
+      return {
+        release() {
+          if (generation === owner) {
+            generation++;
+          }
+          handle.release();
+        },
+      };
+    },
+    openCapture: (activity) => voice.openCapture(activity),
+    openPlayback: (activity) => voice.openPlayback(activity),
+  };
 }

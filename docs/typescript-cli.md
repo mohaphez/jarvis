@@ -8,7 +8,7 @@
 
 - Jarvis talks. It answers questions, keeps track of the current conversation for follow-ups and helps with language questions.
 - It cannot browse, sign in to or read any account, remember earlier conversations, set timers or run any action or tool. Modules, jobs and MCP servers are not part of this client yet.
-- Each run asks before it connects. Only a typed `yes` in the Jarvis terminal allows the connection; it lasts until Jarvis stops.
+- Local microphone use, wake standby and each exact hosted destination have separate permission questions. Choose `once`, `process` (until Jarvis stops), `always` for that one scope, or `deny`. Legacy `yes` remains temporary. Only `always` is saved, and saved choices can be inspected and revoked.
 - Conversation text is shown in the terminal only when standard output is a terminal. It is never written to a file, pipe or log, and Jarvis keeps no recording.
 
 ## Requirements
@@ -51,9 +51,9 @@ jarvis audio check
 jarvis audio check --playback
 ```
 
-The audio check measures the microphone on this computer. It needs no setup, voice model, key or network: it reads no profile, never touches the keyring and contacts no provider. It needs a terminal, PipeWire's `pw-cat` and a normal login session. Like `jarvis run`, it takes this profile's lock, so it refuses while Jarvis is running, and Jarvis, `setup`, `select`, `key` and `diagnostics` are refused until it ends.
+The audio check measures the microphone on this computer. It needs no setup, voice model, key or network: it reads no profile, never touches the keyring and contacts no provider. It needs a terminal, PipeWire's `pw-cat` and a normal login session. Like `jarvis run`, it takes this profile's lock, so it refuses while Jarvis is running, and Jarvis, `setup`, `select`, `key`, `permissions` and `diagnostics` are refused until it ends.
 
-1. Jarvis says which microphone it opens (the system default) and for how long, and asks `Open the microphone? Type yes to allow`. Anything else, no answer within 60 seconds, Ctrl-D or Ctrl-C leaves the microphone closed. Text typed before the question appears never answers it.
+1. Jarvis says which microphone it opens (the system default) and for how long. Choose `once`, `process`, `always` or `deny`; `yes` means `once`. `always` applies only to this local audio check for this user on this computer, not to conversations, wake or a provider. Anything else, no answer within 60 seconds, Ctrl-D or Ctrl-C leaves the microphone closed. Text typed before the question appears never answers it. A failed save also leaves it closed.
 2. **Part 1, 3 seconds:** stay quiet. Jarvis measures the background.
 3. **Part 2, 5 seconds:** speak normally, for example count from one to ten.
 4. The microphone closes, then Jarvis shows the results and what to change.
@@ -89,7 +89,7 @@ The check exits with `0` when it completed (even with advice), and `1` when it w
 jarvis run
 ```
 
-Press Enter to talk. Jarvis shows the exact destination (role, provider, endpoint environment and model) and asks `Connect? Type yes to allow`. Anything other than `yes` or `y`, or no answer within 15 seconds, sends nothing. Then:
+Press Enter to talk. First Jarvis asks for local conversation microphone permission. If approved, it shows the exact destination (role, provider, endpoint environment and model) and asks separately for connection permission. For either question choose `once`, `process`, `always` or `deny`; local `yes` means once, while hosted `yes` preserves the old process lifetime. `always` for the microphone never approves an upload, and `always` for a connection never approves local capture, wake, another role or a changed provider, environment or model. Anything else, no answer, cancellation or a failed save sends nothing. A once choice ends with that conversation, including a failed start. Input queued with a command, including a partial line, is not an answer; each question requires fresh terminal input. `mute`, `stop`, `quit`, `exit` and `shutdown` remain commands during a question or pending save and cancel the requested action. Then:
 
 - Speak normally. A notice appears when a reply takes longer than 2 seconds and disappears when the reply starts.
 - Say "stop talking" («حرف نزن», «ساکت شو») to stop the reply that is playing. The conversation continues.
@@ -104,7 +104,7 @@ Type a command in the Jarvis terminal: `start` (or Enter alone), `stop`, `stop-t
 jarvis run --standby --wake-models /absolute/path/to/models
 ```
 
-Standby listens on this computer for "Hey Jarvis" and sends nothing before the wake. With `--wake-models` given, `standby` can also be turned on later. Without the model files there is no standby; Jarvis refuses instead of falling back.
+Standby listens on this computer for "Hey Jarvis" and sends nothing before the wake. It has its own once, process or always local microphone choice, separate from conversation and hosted consent. A once wake choice ends when standby capture is released, including activation, mute, disarm or a wake fault; it never automatically reopens under that spent choice. Process and saved choices retain their documented resume lifetime. With `--wake-models` given, `standby` can also be turned on later. Without the model files there is no standby; Jarvis refuses instead of falling back.
 
 ## Control from another terminal
 
@@ -145,8 +145,14 @@ The microphone line comes from Jarvis's state, not from measuring the device:
 | `jarvis select <number or provider/environment/model>` | Select a voice model. |
 | `jarvis key set` / `jarvis key remove` | Store or remove the key for the selected provider and endpoint. |
 | `jarvis diagnostics on` / `off` | Numeric counters for the next run, off by default. They stay in memory and appear only when asked for. The provider section describes the latest connection attempt, including one that failed before it connected: how far startup got (`stage`), how it ended (`outcome`), the HTTP status and the answer's candidate counts, each code with its meaning. The codes are listed in [Startup diagnostics](providers/typescript-live.md#startup-diagnostics). |
+| `jarvis permissions list` | Show which of the three local microphone scopes and which exact hosted voice destinations are saved as `always`. Everything else asks. |
+| `jarvis permissions revoke microphone-check` / `conversation` / `wake` | Revoke one local saved choice so that scope asks again. |
+| `jarvis permissions revoke connections` | Revoke every saved hosted voice destination without changing local microphone choices. |
+| `jarvis permissions revoke all` | Revoke all saved local and hosted choices. |
 
 Settings commands are refused while Jarvis is running for the same profile: stop it first. The profile is `$XDG_CONFIG_HOME/jarvis/profile.json` (or `~/.config/jarvis/profile.json`), owner-only. It holds the selection, session limits and the diagnostics switch, never a key, approval or conversation text.
+
+Saved permissions live separately in `permissions.json` beside the profile, also owner-only and bounded. They contain only the three local booleans and exact voice provider/environment/model destinations: no prompt text, transcript, audio, credential or device serial. Missing permissions mean ask. Malformed, oversized, unsafe or unwritable storage fails closed: Jarvis can ask for temporary use but does not claim an always choice was saved. A permissions-only pending marker preserves the prior complete decisions through interrupted or uncertain writes; the next load restores them before any grant can be used. Ordinary profile writes are unchanged. All reads and changes use the same exclusive profile lock as `run`; stop Jarvis before editing or revoking settings. Capture stops immediately on shutdown, while profile ownership is retained for a bounded permission-finalization period.
 
 ## Exit status
 
