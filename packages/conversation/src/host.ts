@@ -542,9 +542,7 @@ export class ConversationHost {
     if (snapshot.userSpeaking || snapshot.playbackPending) {
       return;
     }
-    if (owner.wait.answered) {
-      owner.wait.userTurnStarted();
-    }
+    owner.wait.userTurnStarted();
     owner.wait.userTurnEnded();
   }
 

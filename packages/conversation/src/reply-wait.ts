@@ -1,7 +1,7 @@
 import type { MonotonicClock, Timer } from "@jarvis/core";
 
-/** How long after the user's turn ended without a reply before the waiting notice shows. */
-export const REPLY_NOTICE_MS = 2_000;
+/** How long after the latest user activity without a reply before the waiting notice shows. */
+export const REPLY_NOTICE_MS = 5_000;
 
 /**
  * Why a waiting notice ended:
@@ -26,10 +26,11 @@ export interface WaitCounters {
  * - `assistantOutput` marks the open turn answered, even when it arrives before the end of the
  *   user's turn is known (a quick reply inside the speech detector's quiet hangover, or a
  *   transcript that lags behind its audio).
- * - `userTurnEnded` starts the notice delay only for a turn that is still unanswered.
+ * - `userTurnEnded` restarts the notice delay only for a turn that is still unanswered. Text-only
+ *   fragments therefore get one quiet interval after the latest fragment, not after the first.
  *
- * At most one timer and two flags. `close` is final: the timer is cancelled and later calls do
- * nothing, so a callback that runs after the session ended cannot rearm it. The notice is
+ * At most one timer is pending. A generation invalidates every cancelled or replaced callback,
+ * including one a clock already queued. `close` is final: later calls do nothing. The notice is
  * status only; it never speaks, retries or sends anything.
  */
 export class ReplyWait {
@@ -37,6 +38,7 @@ export class ReplyWait {
   readonly #counters: WaitCounters;
   readonly #listener: WaitListener;
   #timer: Timer | undefined;
+  #generation = 0;
   #waiting = false;
   #answered = false;
   #closed = false;
@@ -73,10 +75,15 @@ export class ReplyWait {
   }
 
   userTurnEnded(): void {
-    if (this.#closed || this.#answered || this.#timer !== undefined || this.#waiting) {
+    if (this.#closed || this.#answered || this.#waiting) {
       return;
     }
+    this.#timer?.cancel();
+    const generation = ++this.#generation;
     this.#timer = this.#clock.setTimer(REPLY_NOTICE_MS, () => {
+      if (this.#generation !== generation) {
+        return;
+      }
       this.#timer = undefined;
       if (this.#closed || this.#answered) {
         return;
@@ -104,6 +111,7 @@ export class ReplyWait {
   }
 
   #settle(outcome: WaitOutcome): void {
+    this.#generation++;
     this.#timer?.cancel();
     this.#timer = undefined;
     if (this.#waiting) {
