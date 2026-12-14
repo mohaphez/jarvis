@@ -5,13 +5,20 @@ import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 
 import type { ValidationIssue } from "@jarvis/sdk";
 
+import {
+  emptyPermissions,
+  parsePermissions,
+  parsePermissionsJson,
+  PERMISSIONS_MAX_BYTES,
+  type SavedPermissions,
+} from "./permissions.js";
 import { defaultProfile, parseProfile, parseProfileJson, PROFILE_MAX_BYTES, type Profile } from "./profile.js";
 
 /**
- * Why a profile file was refused. Codes and error numbers only: never file contents, field
- * values or system messages, so a refusal is safe to show and log.
+ * Why a private configuration file was refused. Codes and error numbers only: never file
+ * contents, field values or system messages, so a refusal is safe to show and log.
  */
-export type ProfileFileError =
+export type PrivateFileError =
   | {
       readonly code:
         | "relative_path"
@@ -24,8 +31,13 @@ export type ProfileFileError =
         | "too_large"
         | "invalid_utf8";
     }
-  | { readonly code: "invalid_profile"; readonly issues: readonly ValidationIssue[] }
   | { readonly code: "io_error"; readonly errno: string };
+
+export type ProfileFileError = PrivateFileError | { readonly code: "invalid_profile"; readonly issues: readonly ValidationIssue[] };
+
+export type PermissionsFileError =
+  | PrivateFileError
+  | { readonly code: "invalid_permissions"; readonly issues: readonly ValidationIssue[] };
 
 export type LoadProfileResult =
   | { readonly ok: true; readonly profile: Profile; readonly source: "file" | "absent" }
@@ -33,8 +45,19 @@ export type LoadProfileResult =
 
 export type SaveProfileResult = { readonly ok: true } | { readonly ok: false; readonly error: ProfileFileError };
 
+export type LoadPermissionsResult =
+  | { readonly ok: true; readonly permissions: SavedPermissions; readonly source: "file" | "absent" }
+  | { readonly ok: false; readonly error: PermissionsFileError };
+
+export type SavePermissionsResult = { readonly ok: true } | { readonly ok: false; readonly error: PermissionsFileError };
+
+/** A file's text, `null` when it does not exist. */
+type ReadResult = { readonly ok: true; readonly text: string | null } | { readonly ok: false; readonly error: PrivateFileError };
+type WriteResult = { readonly ok: true } | { readonly ok: false; readonly error: PrivateFileError };
+
 const PROFILE_DIRECTORY = "jarvis";
 const PROFILE_FILE = "profile.json";
+const PERMISSIONS_FILE = "permissions.json";
 const FILE_MODE = 0o600;
 const DIRECTORY_MODE = 0o700;
 const GROUP_OR_OTHER = 0o077;
@@ -49,29 +72,200 @@ const ROOT_UID = 0;
  * `XDG_CONFIG_HOME` nor an absolute `HOME` is available.
  */
 export function profilePath(environment: Readonly<Record<string, string | undefined>> = process.env): string | null {
+  const directory = configurationDirectory(environment);
+  return directory === null ? null : join(directory, PROFILE_FILE);
+}
+
+/**
+ * The saved-permissions path, next to the profile in the same private directory, or `null`
+ * under the same conditions as {@link profilePath}.
+ */
+export function permissionsPath(environment: Readonly<Record<string, string | undefined>> = process.env): string | null {
+  const directory = configurationDirectory(environment);
+  return directory === null ? null : join(directory, PERMISSIONS_FILE);
+}
+
+function configurationDirectory(environment: Readonly<Record<string, string | undefined>>): string | null {
   const configHome = environment["XDG_CONFIG_HOME"];
   if (configHome !== undefined && isAbsolute(configHome)) {
-    return join(configHome, PROFILE_DIRECTORY, PROFILE_FILE);
+    return join(configHome, PROFILE_DIRECTORY);
   }
   const home = environment["HOME"];
-  return home !== undefined && isAbsolute(home) ? join(home, ".config", PROFILE_DIRECTORY, PROFILE_FILE) : null;
+  return home !== undefined && isAbsolute(home) ? join(home, ".config", PROFILE_DIRECTORY) : null;
 }
 
 /**
  * Read and validate the profile at `file`. A missing file or directory yields the default
- * profile with `source: "absent"`. The whole directory chain must be trusted (see
- * {@link trustedDirectory}). The file must be a regular file owned by the current user,
- * unreadable by others and within the size bound. Any other outcome is an error; a malformed
- * profile never falls back to defaults.
+ * profile with `source: "absent"`. The file must pass {@link readPrivateFile}. Any other
+ * outcome is an error; a malformed profile never falls back to defaults.
  */
 export async function loadProfile(file: string): Promise<LoadProfileResult> {
+  const read = await readPrivateFile(file, PROFILE_MAX_BYTES);
+  if (!read.ok) {
+    return failure(read.error);
+  }
+  if (read.text === null) {
+    return { ok: true, profile: defaultProfile(), source: "absent" };
+  }
+  const parsed = parseProfileJson(read.text);
+  return parsed.ok ? { ok: true, profile: parsed.value, source: "file" } : failure({ code: "invalid_profile", issues: parsed.issues });
+}
+
+/**
+ * Validate `profile` and replace `file` atomically with an owner-only copy (see
+ * {@link writePrivateFile}).
+ */
+export async function saveProfile(file: string, profile: Profile): Promise<SaveProfileResult> {
+  const validated = parseProfile(profile);
+  if (!validated.ok) {
+    return failure({ code: "invalid_profile", issues: validated.issues });
+  }
+  return writePrivateFile(file, `${JSON.stringify(validated.value, null, 2)}\n`);
+}
+
+/**
+ * Read and validate saved permissions at `file`, with the same trust rules as the profile. A
+ * missing file or directory means nothing is saved. A malformed, oversized or unsafe file is an
+ * error and never falls back to defaults: callers then ask every time and save nothing.
+ */
+export async function loadPermissions(file: string): Promise<LoadPermissionsResult> {
+  const recovered = await recoverPermissions(file);
+  if (!recovered.ok) {
+    return recovered;
+  }
+  const read = await readPrivateFile(file, PERMISSIONS_MAX_BYTES);
+  if (!read.ok) {
+    return failure(read.error);
+  }
+  if (read.text === null) {
+    return { ok: true, permissions: emptyPermissions(), source: "absent" };
+  }
+  const parsed = parsePermissionsJson(read.text);
+  return parsed.ok
+    ? { ok: true, permissions: parsed.value, source: "file" }
+    : failure({ code: "invalid_permissions", issues: parsed.issues });
+}
+
+/**
+ * Validate `permissions` and replace `file` atomically with an owner-only copy. A private
+ * write-ahead marker preserves the complete prior decisions through uncertain errors and
+ * process interruption; the next load restores them before exposing any grant. `recovery`
+ * makes cancellation rollback fail closed to the same original snapshot. Callers hold the
+ * profile's ownership lock, so a read-change-save never races another Jarvis process.
+ */
+export async function savePermissions(
+  file: string,
+  permissions: SavedPermissions,
+  options: { readonly recovery?: SavedPermissions } = {},
+): Promise<SavePermissionsResult> {
+  const validated = parsePermissions(permissions);
+  if (!validated.ok) {
+    return failure({ code: "invalid_permissions", issues: validated.issues });
+  }
+  const recovered = await recoverPermissions(file);
+  if (!recovered.ok) {
+    return recovered;
+  }
+  let previous = options.recovery;
+  if (previous !== undefined) {
+    const validRecovery = parsePermissions(previous);
+    if (!validRecovery.ok) {
+      return failure({ code: "invalid_permissions", issues: validRecovery.issues });
+    }
+    previous = validRecovery.value;
+  } else {
+    const current = await readPrivateFile(file, PERMISSIONS_MAX_BYTES);
+    if (!current.ok) {
+      return failure(current.error);
+    }
+    if (current.text === null) {
+      previous = emptyPermissions();
+    } else {
+      const parsed = parsePermissionsJson(current.text);
+      if (!parsed.ok) {
+        return failure({ code: "invalid_permissions", issues: parsed.issues });
+      }
+      previous = parsed.value;
+    }
+  }
+
+  // A permissions-only write-ahead marker makes every uncertain outcome restore the last
+  // complete decisions. Profile writes deliberately keep their existing semantics.
+  const pending = pendingPermissionsPath(file);
+  const marked = await writePrivateFile(pending, `${JSON.stringify(previous, null, 2)}\n`);
+  if (!marked.ok) {
+    return marked;
+  }
+  const written = await writePrivateFile(file, `${JSON.stringify(validated.value, null, 2)}\n`);
+  if (!written.ok) {
+    return written;
+  }
+  // No directory sync after unlink: if a crash resurrects the marker, recovery conservatively
+  // restores `previous`. A reported failure can therefore never leave a new grant loadable.
+  return removePendingPermissions(pending);
+}
+
+type PermissionRecoveryResult = { readonly ok: true } | { readonly ok: false; readonly error: PermissionsFileError };
+
+function pendingPermissionsPath(file: string): string {
+  return `${file}.pending`;
+}
+
+/** Restore the complete pre-write snapshot before exposing any permissions after interruption. */
+async function recoverPermissions(file: string): Promise<PermissionRecoveryResult> {
+  const pending = pendingPermissionsPath(file);
+  const marker = await readPrivateFile(pending, PERMISSIONS_MAX_BYTES);
+  if (!marker.ok) {
+    return failure(marker.error);
+  }
+  if (marker.text === null) {
+    return { ok: true };
+  }
+  const parsed = parsePermissionsJson(marker.text);
+  if (!parsed.ok) {
+    return failure({ code: "invalid_permissions", issues: parsed.issues });
+  }
+  const restored = await writePrivateFile(file, `${JSON.stringify(parsed.value, null, 2)}\n`);
+  if (!restored.ok) {
+    return restored;
+  }
+  return removePendingPermissions(pending);
+}
+
+async function removePendingPermissions(file: string): Promise<PermissionRecoveryResult> {
   const location = splitProfilePath(file);
   if (location === null) {
     return failure({ code: "relative_path" });
   }
   const directory = await trustedDirectory(location.directory, "inspect");
   if (directory === "absent") {
-    return { ok: true, profile: defaultProfile(), source: "absent" };
+    return { ok: true };
+  }
+  if (!("path" in directory)) {
+    return failure(directory);
+  }
+  try {
+    await unlink(join(directory.path, location.name));
+    return { ok: true };
+  } catch (error) {
+    return errnoOf(error) === "ENOENT" ? { ok: true } : failure({ code: "io_error", errno: errnoOf(error) });
+  }
+}
+
+/**
+ * Read the private file at `file`, bounded to `maxBytes`. A missing file or directory yields
+ * `text: null`. The whole directory chain must be trusted (see {@link trustedDirectory}). The
+ * file must be a regular file owned by the current user, unreadable by others, within the size
+ * bound and valid UTF-8.
+ */
+async function readPrivateFile(file: string, maxBytes: number): Promise<ReadResult> {
+  const location = splitProfilePath(file);
+  if (location === null) {
+    return failure({ code: "relative_path" });
+  }
+  const directory = await trustedDirectory(location.directory, "inspect");
+  if (directory === "absent") {
+    return { ok: true, text: null };
   }
   if (!("path" in directory)) {
     return failure(directory);
@@ -86,7 +280,7 @@ export async function loadProfile(file: string): Promise<LoadProfileResult> {
   } catch (error) {
     const errno = errnoOf(error);
     if (errno === "ENOENT") {
-      return { ok: true, profile: defaultProfile(), source: "absent" };
+      return { ok: true, text: null };
     }
     return failure(errno === "ELOOP" ? { code: "symlink" } : { code: "io_error", errno });
   }
@@ -96,21 +290,16 @@ export async function loadProfile(file: string): Promise<LoadProfileResult> {
     if (fileError !== null) {
       return failure(fileError);
     }
-    const buffer = Buffer.alloc(PROFILE_MAX_BYTES + 1);
+    const buffer = Buffer.alloc(maxBytes + 1);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    if (bytesRead > PROFILE_MAX_BYTES) {
+    if (bytesRead > maxBytes) {
       return failure({ code: "too_large" });
     }
-    let text: string;
     try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, bytesRead));
+      return { ok: true, text: new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, bytesRead)) };
     } catch {
       return failure({ code: "invalid_utf8" });
     }
-    const parsed = parseProfileJson(text);
-    return parsed.ok
-      ? { ok: true, profile: parsed.value, source: "file" }
-      : failure({ code: "invalid_profile", issues: parsed.issues });
   } catch (error) {
     return failure({ code: "io_error", errno: errnoOf(error) });
   } finally {
@@ -119,20 +308,16 @@ export async function loadProfile(file: string): Promise<LoadProfileResult> {
 }
 
 /**
- * Validate `profile` and replace `file` atomically with an owner-only copy. The directory
- * chain is verified before anything is created; missing directories are then created one at a
- * time, owner-only, and verified. The write goes to a fresh temporary file in the verified
+ * Replace `file` atomically with an owner-only file holding `text`. The directory chain is
+ * verified before anything is created; missing directories are then created one at a time,
+ * owner-only, and verified. The write goes to a fresh temporary file in the verified
  * directory, is synced, then renamed over the destination. Never follows a symbolic link at
  * the destination.
  */
-export async function saveProfile(file: string, profile: Profile): Promise<SaveProfileResult> {
+async function writePrivateFile(file: string, text: string): Promise<WriteResult> {
   const location = splitProfilePath(file);
   if (location === null) {
     return failure({ code: "relative_path" });
-  }
-  const validated = parseProfile(profile);
-  if (!validated.ok) {
-    return failure({ code: "invalid_profile", issues: validated.issues });
   }
   const trusted = await trustedDirectory(location.directory, "create");
   if (trusted === "absent") {
@@ -152,7 +337,7 @@ export async function saveProfile(file: string, profile: Profile): Promise<SaveP
       FILE_MODE,
     );
     try {
-      await handle.writeFile(`${JSON.stringify(validated.value, null, 2)}\n`, "utf8");
+      await handle.writeFile(text, "utf8");
       await handle.sync();
     } finally {
       await handle.close();
@@ -197,7 +382,7 @@ function splitProfilePath(file: string): { directory: string; name: string } | n
 async function trustedDirectory(
   directory: string,
   mode: "inspect" | "create",
-): Promise<{ readonly path: string } | "absent" | ProfileFileError> {
+): Promise<{ readonly path: string } | "absent" | PrivateFileError> {
   const uid = process.getuid?.();
   if (uid === undefined) {
     return { code: "wrong_owner" };
@@ -279,7 +464,7 @@ async function trustedDirectory(
 }
 
 /** An ancestor directory: root's or ours, and writable by nobody else unless sticky. */
-function ancestorError(stats: Stats, uid: number): ProfileFileError | null {
+function ancestorError(stats: Stats, uid: number): PrivateFileError | null {
   if (!stats.isDirectory()) {
     return { code: "not_directory" };
   }
@@ -307,7 +492,7 @@ async function lstatOrNull(path: string): Promise<Stats | string | null> {
   }
 }
 
-function ownershipError(stats: Stats, kind: "file" | "directory"): ProfileFileError | null {
+function ownershipError(stats: Stats, kind: "file" | "directory"): PrivateFileError | null {
   if (kind === "file" && !stats.isFile()) {
     return { code: "not_regular_file" };
   }
@@ -328,6 +513,6 @@ function errnoOf(error: unknown): string {
   return "EUNKNOWN";
 }
 
-function failure(error: ProfileFileError): { ok: false; error: ProfileFileError } {
+function failure<Error>(error: Error): { ok: false; error: Error } {
   return { ok: false, error };
 }

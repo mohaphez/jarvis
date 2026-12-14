@@ -4,6 +4,7 @@ import { audioCheck } from "./audio-check.js";
 import { sendCommand } from "./client.js";
 import { commandNamed, SESSION_COMMANDS } from "./contract.js";
 import { run } from "./owner.js";
+import { permissionSettings } from "./permission-settings.js";
 import type { CliPorts } from "./ports.js";
 import { listModels, removeKey, selectModel, setDiagnostics, setKey, setup } from "./setup.js";
 
@@ -30,12 +31,15 @@ const HELP = [
   "  key set                   Store the selected provider's key in the system keyring (typed hidden).",
   "  key remove                Remove that key from the keyring.",
   "  diagnostics on|off        Numeric diagnostics for the next run (off by default).",
+  "  permissions list          Show saved local microphone and exact hosted voice permissions.",
+  "  permissions revoke <scope>",
+  "                            Return microphone-check, conversation, wake, connections or all to ask.",
   "",
   "Run:",
   "  run [--standby --wake-models <directory>]",
   "                            Start Jarvis in this terminal. Press Enter to talk.",
   "",
-  "Check the microphone (no setup or key needed; nothing is sent or saved):",
+  "Check the microphone (no setup or key needed; no audio is sent or saved):",
   "  audio check [--playback]  Measure background noise, speech level and clipping on this computer.",
   "                            --playback plays the speech part back once from memory.",
   "",
@@ -113,6 +117,8 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
       return rest.length === 0
         ? run(ports, { standby: values.standby === true, wakeModels: values["wake-models"] })
         : usage(ports, "jarvis run takes no arguments besides its options.");
+    case "permissions":
+      return permissionSettings(ports, rest);
     case "audio":
       return rest.length === 1 && rest[0] === "check"
         ? audioCheck(ports, { playback: values.playback === true })

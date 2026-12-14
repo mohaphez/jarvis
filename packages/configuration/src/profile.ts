@@ -32,9 +32,10 @@ const modelId = z
 /**
  * Where one role's traffic goes: the provider adapter, the endpoint environment it uses
  * (for example a hosted route or a direct API) and the model. All three are part of the
- * destination a consent decision is bound to. Contains no credential.
+ * destination a consent decision is bound to. Contains no credential. Saved permissions
+ * (`permissions.ts`) reuse these rules for the destinations they name.
  */
-const selection = z.strictObject({
+export const selection = z.strictObject({
   provider: providerId,
   environment: environmentId,
   model: modelId,

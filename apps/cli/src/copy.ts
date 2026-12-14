@@ -1,4 +1,4 @@
-import type { ProfileFileError } from "@jarvis/configuration/files";
+import type { PermissionsFileError, ProfileFileError } from "@jarvis/configuration/files";
 import type { EndReason, EngineState, Finalization, ProviderFailure, StartRejection } from "@jarvis/core";
 import type { AttemptOutcome, AttemptStage, ConversationEvidence } from "@jarvis/providers";
 import type { CredentialErrorCode, LocalPathError, OwnershipError } from "@jarvis/security";
@@ -70,7 +70,7 @@ export const FINALIZATION_TEXT: Readonly<Record<Finalization, string | null>> = 
 };
 
 /** Why a command was refused: the engine's start refusals plus the CLI's own. */
-export type Refusal = StartRejection | "shut_down" | "no_wake" | "no_conversation";
+export type Refusal = StartRejection | "shut_down" | "no_wake" | "no_conversation" | "permission_denied";
 
 export const REFUSAL_TEXT: Readonly<Record<Refusal, string>> = {
   muted: "The microphone is muted. Unmute it first.",
@@ -81,6 +81,7 @@ export const REFUSAL_TEXT: Readonly<Record<Refusal, string>> = {
   shut_down: "Jarvis is shutting down.",
   no_wake: "Standby needs the wake word models. Restart with: jarvis run --wake-models <directory>",
   no_conversation: "No conversation is open.",
+  permission_denied: "Microphone permission was not granted. Nothing was captured or sent.",
 };
 
 /** The furthest startup step of the latest connection attempt (provider diagnostics `stage`). */
@@ -201,6 +202,20 @@ export const PROFILE_ERROR_TEXT: Readonly<Record<ProfileFileError["code"], strin
   invalid_utf8: "The profile is not valid UTF-8.",
   invalid_profile: "The profile is not valid. Fix or remove it, then run jarvis setup.",
   io_error: "The profile could not be read or written.",
+};
+
+export const PERMISSIONS_ERROR_TEXT: Readonly<Record<PermissionsFileError["code"], string>> = {
+  relative_path: "The permissions path is not absolute. Set HOME or XDG_CONFIG_HOME to an absolute directory.",
+  symlink: "The permissions path goes through a symbolic link Jarvis does not trust.",
+  untrusted_ancestor: "A directory above the permissions file can be changed by another user.",
+  not_regular_file: "The permissions file is not a regular file.",
+  not_directory: "The permissions directory is not a directory.",
+  wrong_owner: "The permissions file belongs to another user.",
+  insecure_permissions: "Other users can read or change the permissions file. Make it owner-only (chmod 600).",
+  too_large: "The permissions file is too large.",
+  invalid_utf8: "The permissions file is not valid UTF-8.",
+  invalid_permissions: "Saved permissions are invalid. Fix or remove the permissions file; Jarvis will not replace it automatically.",
+  io_error: "Saved permissions could not be read or written.",
 };
 
 export const PATH_ERROR_TEXT: Readonly<Record<LocalPathError["code"] | OwnershipError["code"], string>> = {

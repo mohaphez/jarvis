@@ -1,5 +1,5 @@
 import type { Profile } from "@jarvis/configuration";
-import { loadProfile, profilePath, saveProfile } from "@jarvis/configuration/files";
+import { loadProfile, permissionsPath, profilePath, saveProfile } from "@jarvis/configuration/files";
 import { acquireProfileOwnership, privateRuntimeDirectory } from "@jarvis/security";
 
 import { PATH_ERROR_TEXT, PROFILE_ERROR_TEXT } from "./copy.js";
@@ -14,6 +14,8 @@ export interface ProfileLocation {
   readonly ok: true;
   /** The profile file, as `profilePath()` spells it: the identity ownership is bound to. */
   readonly file: string;
+  /** Separate saved permissions, under the same ownership lock. */
+  readonly permissions: string;
   /** The private runtime directory for the ownership lock and control socket. */
   readonly runtime: string;
 }
@@ -23,14 +25,15 @@ export async function locateProfile(
   environment: Readonly<Record<string, string | undefined>>,
 ): Promise<ProfileLocation | Refused> {
   const file = profilePath(environment);
-  if (file === null) {
+  const permissions = permissionsPath(environment);
+  if (file === null || permissions === null) {
     return refused(PROFILE_ERROR_TEXT.relative_path);
   }
   const runtime = await privateRuntimeDirectory(environment);
   if (!runtime.ok) {
     return refused(PATH_ERROR_TEXT[runtime.error.code]);
   }
-  return { ok: true, file, runtime: runtime.path };
+  return { ok: true, file, permissions, runtime: runtime.path };
 }
 
 export async function readProfile(file: string): Promise<{ readonly ok: true; readonly profile: Profile } | Refused> {

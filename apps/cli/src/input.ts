@@ -24,6 +24,8 @@ export type LineReceiver = (event: LineEvent) => void;
 
 /** Longest accepted line, in UTF-8 bytes. Commands and answers are short. */
 const MAX_LINE_BYTES = 512;
+const FRESH_QUIET_MS = 20;
+const FRESH_MAX_WAIT_MS = 250;
 const ENTER = new Set(["\r", "\n"]);
 const CTRL_C = "\u0003";
 const CTRL_D = "\u0004";
@@ -57,6 +59,9 @@ export class TerminalInput {
   #secret: SecretState | undefined;
   #buffer = "";
   #overlong = false;
+  #inputActivity = 0;
+  #rawDraining = false;
+  #rawCancelled = false;
   #attached = false;
   #ended = false;
   #closed = false;
@@ -64,6 +69,56 @@ export class TerminalInput {
   constructor(stream: InputStream) {
     this.#stream = stream;
     this.interactive = stream.isTTY === true && typeof stream.setRawMode === "function";
+  }
+
+  /**
+   * Start a fresh trusted-question boundary. Clear older partial input and wait for a short
+   * quiet period before installing the answer receiver, so already-queued canonical terminal
+   * lines cannot answer. Continuous input fails closed within a fixed bound. Urgent owner
+   * commands keep their normal priority while the barrier drains.
+   */
+  async fresh(): Promise<boolean> {
+    this.#buffer = "";
+    this.#overlong = false;
+    this.#rawCancelled = false;
+    const setRawMode = this.#stream.setRawMode?.bind(this.#stream);
+    if (this.interactive && setRawMode !== undefined) {
+      try {
+        // Canonical terminals withhold a queued partial line until a later newline. Raw mode
+        // releases those bytes to the drain; restore canonical echo before the visible prompt.
+        this.#rawDraining = true;
+        setRawMode(true);
+      } catch {
+        this.#rawDraining = false;
+        return false;
+      }
+    }
+    let quiet = false;
+    try {
+      const deadline = Date.now() + FRESH_MAX_WAIT_MS;
+      while (!this.#isRawCancelled() && Date.now() < deadline) {
+        const activity = this.#inputActivity;
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, FRESH_QUIET_MS);
+        });
+        if (this.#inputActivity === activity) {
+          quiet = true;
+          break;
+        }
+      }
+    } finally {
+      this.#buffer = "";
+      this.#overlong = false;
+      if (this.interactive && setRawMode !== undefined) {
+        try {
+          setRawMode(false);
+        } catch {
+          quiet = false;
+        }
+      }
+      this.#rawDraining = false;
+    }
+    return quiet && !this.#isRawCancelled();
   }
 
   /** Deliver every line to `receiver` until the returned function is called. */
@@ -172,6 +227,7 @@ export class TerminalInput {
   }
 
   readonly #onData = (chunk: Buffer | string): void => {
+    this.#inputActivity++;
     const text = typeof chunk === "string" ? chunk : this.#decoder.write(chunk);
     for (const character of text) {
       if (this.#secret === undefined) {
@@ -188,8 +244,20 @@ export class TerminalInput {
     this.#receiver?.({ kind: "end" });
   };
 
+  #isRawCancelled(): boolean {
+    return this.#rawCancelled;
+  }
+
   #lineCharacter(character: string): void {
-    if (character !== "\n") {
+    if (this.#rawDraining && (character === CTRL_C || character === CTRL_D)) {
+      this.#rawCancelled = true;
+      this.#buffer = "";
+      this.#overlong = false;
+      this.#receiver?.({ kind: "end" });
+      return;
+    }
+    const enter = character === "\n" || (this.#rawDraining && character === "\r");
+    if (!enter) {
       if (!this.#overlong) {
         this.#buffer += character;
         if (Buffer.byteLength(this.#buffer, "utf8") > MAX_LINE_BYTES) {

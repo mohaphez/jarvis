@@ -21,6 +21,7 @@ const host = new ConversationHost({
   voice: { kind: "linux", options: { wake: { mode: "manual" } } }, // LinuxVoiceOptions without onFault
   providers: { kind: "live", credentials: new SecretServiceCredentials() },
   consentPrompt, // optional trusted local ConsentPrompt; without it only host.consent.grant(...) allows
+  savedConnections, // optional exact voice destinations explicitly loaded from saved permissions
 });
 ```
 
@@ -33,6 +34,15 @@ const host = new ConversationHost({
     `credentials.reader(host.consent)`, so a key is released only while consent covers the
     exact destination. `fetch` replaces signaling transport for offline journeys.
   - `{ kind: "injected", resolver }`: any `VoiceProviderResolver`.
+- `consentPrompt`: a trusted local question returning `once`, `process`, `always` or `false`.
+  `once` expires on session invalidation, including startup failure; `process` dies with the
+  host. `always` is accepted only for an exact voice destination. The caller must save it
+  successfully before returning that answer.
+- `savedConnections`: exact voice destinations loaded from the separate permissions file.
+  Local microphone, wake, settings migration and another role never populate this list.
+- `authorizeWakeConversation`: trusted local conversation-capture decision for a wake-triggered
+  start. Manual and control clients authorize before `start`; this callback closes the engine's
+  wake path. Releasing standby invalidates an unanswered decision, so a late yes cannot start it.
 - `clock`: an optional `MonotonicClock`. All timers use it.
 
 The constructor throws a `TypeError` for an invalid profile and lets `VoiceError` from

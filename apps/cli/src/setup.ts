@@ -134,8 +134,9 @@ export async function setup(ports: CliPorts): Promise<number> {
     }
     out.line(`Voice model: ${routeLabel(option)}.`);
     out.line(
-      `Jarvis asks before each run whether it may connect. While a conversation is open, your microphone audio ` +
-        `and the conversation go to ${option.provider} (${option.environment}). Nothing is recorded on this computer.`,
+      `Jarvis asks separately before opening your microphone and connecting to ${option.provider} (${option.environment}). ` +
+        "Choose once, this process or always for each exact scope. Inspect or revoke saved choices with `jarvis permissions list`. " +
+        "Nothing is recorded on this computer.",
     );
     out.line();
     out.write(`Store an API key for ${option.provider} / ${option.environment} in the system keyring now? [y/N] `);

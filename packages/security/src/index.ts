@@ -1,4 +1,4 @@
-export { ConsentPolicy, freezeDestination, type ConsentPrompt } from "./consent.js";
+export { ConsentPolicy, freezeDestination, type ConnectionConsent, type ConsentPrompt } from "./consent.js";
 export {
   CredentialError,
   MAX_SECRET_BYTES,
