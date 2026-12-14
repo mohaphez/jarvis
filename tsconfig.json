@@ -6,6 +6,7 @@
     { "path": "packages/core" },
     { "path": "packages/voice" },
     { "path": "packages/security" },
-    { "path": "packages/providers" }
+    { "path": "packages/providers" },
+    { "path": "packages/conversation" }
   ]
 }

@@ -216,6 +216,24 @@ importers:
         specifier: 'catalog:'
         version: 4.6.7
 
+  packages/conversation:
+    dependencies:
+      '@jarvis/configuration':
+        specifier: workspace:*
+        version: link:../configuration
+      '@jarvis/core':
+        specifier: workspace:*
+        version: link:../core
+      '@jarvis/providers':
+        specifier: workspace:*
+        version: link:../providers
+      '@jarvis/security':
+        specifier: workspace:*
+        version: link:../security
+      '@jarvis/voice':
+        specifier: workspace:*
+        version: link:../voice
+
   packages/core:
     dependencies:
       '@jarvis/configuration':
