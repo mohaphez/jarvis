@@ -65,14 +65,19 @@ What it shows, all measured on this computer:
 
 | Line | Meaning |
 | --- | --- |
-| Background | Average and peak level during the quiet part, in dBFS (0 is the loudest possible, -96 is digital silence). |
+| Background | Average level, level of the loudest quarter and peak during the quiet part, in dBFS (0 is the loudest possible, -96 is digital silence). |
 | Speech | Level of the loudest quarter of the speech part, and its peak. |
 | Speech above background | The difference between the two, in dB. |
 | Clipped samples | Samples at the maximum level, which distort speech. |
 | Audio received | Frames of 20 ms that arrived out of the 400 expected, and frames dropped because the computer fell behind. |
-| Speech frames confirmed | Frames of the speech part that Jarvis's own speech detector counted as speech. |
+| Frames counted as speech | For each part separately, the frames Jarvis's own speech detector counted as speech, out of the frames measured in that part. Each frame counts in the part it was measured in. |
 
-The advice compares these numbers with the rules Jarvis's speech detection already uses: speech must reach about -40 dBFS and be at least 6 dB above the background. It also reports silence, clipping, missing or dropped audio and a microphone or speaker that fails or stops.
+The advice compares these numbers with the rules Jarvis's speech detection already uses: speech must reach about -40 dBFS and be at least 6 dB above the background. A loud background and the detector counting sound as speech are reported separately:
+
+- When the detector counted frames of the quiet part as speech, that sound could also interrupt Jarvis in a conversation. Voices, music, typing or a sudden noise cause it. Loud steady noise also counts for the first few seconds, while the detector adapts to it; every such frame is shown.
+- When the quiet part was as loud as the quietest speech Jarvis listens for but the detector counted none of it as speech, the background is only loud. Speak a little louder or closer so speech stays well above it.
+
+It also reports silence, clipping, missing or dropped audio and a microphone or speaker that fails or stops.
 
 What it does not prove: recognition accuracy, how a provider hears you, echo from your speaker, delay, or how Jarvis behaves during a conversation. The check uses the same microphone path as a conversation but plays nothing while it listens, so speaker echo cannot show up in it. `--playback` lets you hear what Jarvis captured. It is not a recording: nothing is written to disk.
 
