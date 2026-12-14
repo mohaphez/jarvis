@@ -13,6 +13,19 @@ export {
   type ProviderSelection,
 } from "./profile.js";
 export {
+  emptyInputPreferences,
+  INPUT_PREFERENCES_MAX_BYTES,
+  INPUT_PREFERENCES_VERSION,
+  MAX_INPUT_PROFILES,
+  parseInputPreferences,
+  parseInputPreferencesJson,
+  sameInput,
+  withInputProfile,
+  type InputIdentity,
+  type InputVolumeProfile,
+  type SavedInputPreferences,
+} from "./input-preferences.js";
+export {
   connectionSaved,
   emptyPermissions,
   MAX_SAVED_CONNECTIONS,

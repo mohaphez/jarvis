@@ -7,7 +7,7 @@ import type { Releasable } from "@jarvis/core";
 
 import { VoiceError, type VoiceFaultCode } from "./errors.js";
 import type { VoiceMetrics } from "./metrics.js";
-import { PwCatRecorder, type PwCatSpec } from "./pw-cat.js";
+import { type CaptureRecorder, createRecorder, type RecorderSpec } from "./pw-cat.js";
 import { WAKE_CHUNK_FRAMES, WAKE_CHUNK_SAMPLES } from "./wake-features.js";
 import { isWakeReply, type WakeModelBytes } from "./wake-protocol.js";
 import { FRAME_SAMPLES } from "./pcm.js";
@@ -101,7 +101,7 @@ function readModel(directory: string, file: string, sha256: string): Uint8Array 
 }
 
 export interface WakeListenerOptions {
-  readonly recorder: PwCatSpec;
+  readonly recorder: RecorderSpec;
   readonly models: WakeModelBytes;
   readonly threshold: number;
   readonly metrics: VoiceMetrics;
@@ -120,7 +120,7 @@ export interface WakeListenerOptions {
 export class WakeListener implements Releasable {
   readonly #options: WakeListenerOptions;
   readonly #worker: Worker;
-  readonly #recorder: PwCatRecorder;
+  readonly #recorder: CaptureRecorder;
   readonly #exited: Promise<number>;
   readonly #chunk = new Int16Array(WAKE_CHUNK_SAMPLES);
   #chunkFrames = 0;
@@ -147,7 +147,7 @@ export class WakeListener implements Releasable {
     this.#worker.once("exit", () => {
       this.#fail("wake_failed");
     });
-    this.#recorder = new PwCatRecorder(
+    this.#recorder = createRecorder(
       options.recorder,
       (frame) => {
         this.#onFrame(frame);

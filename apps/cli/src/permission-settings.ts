@@ -1,7 +1,7 @@
 import { emptyPermissions, type MicrophoneUse } from "@jarvis/configuration";
-import { loadPermissions, savePermissions } from "@jarvis/configuration/files";
+import { loadInputPreferences, loadPermissions, saveInputPreferences, savePermissions } from "@jarvis/configuration/files";
 
-import { PERMISSIONS_ERROR_TEXT } from "./copy.js";
+import { INPUT_PREFERENCES_ERROR_TEXT, PERMISSIONS_ERROR_TEXT } from "./copy.js";
 import type { CliPorts } from "./ports.js";
 import { locateProfile, whileOwned } from "./profile-access.js";
 import { routeLabel } from "./render.js";
@@ -57,6 +57,7 @@ export async function permissionSettings(ports: CliPorts, args: readonly string[
     if (!isRevokeScope(scope)) {
       return 2;
     }
+
     const next =
       scope === "all"
         ? emptyPermissions()
@@ -68,11 +69,32 @@ export async function permissionSettings(ports: CliPorts, args: readonly string[
       ports.stderr.line(PERMISSIONS_ERROR_TEXT[saved.error.code]);
       return 1;
     }
+    if (scope === "all") {
+      const preferences = await loadInputPreferences(location.inputPreferences);
+      if (!preferences.ok) {
+        ports.stderr.line(
+          `All existing microphone and hosted permissions were revoked. Input preferences were left unchanged: ${INPUT_PREFERENCES_ERROR_TEXT[preferences.error.code]} Automatic volume remains disabled at runtime.`,
+        );
+        return 1;
+      }
+      if (preferences.preferences.automaticVolume) {
+        const disabled = await saveInputPreferences(location.inputPreferences, {
+          ...preferences.preferences,
+          automaticVolume: false,
+        });
+        if (!disabled.ok) {
+          ports.stderr.line(
+            `All existing microphone and hosted permissions were revoked, but automatic volume could not be disabled in storage: ${INPUT_PREFERENCES_ERROR_TEXT[disabled.error.code]}`,
+          );
+          return 1;
+        }
+      }
+    }
     ports.stdout.line(
       scope === "connections"
         ? "Saved hosted voice approvals revoked. Local microphone choices are unchanged; connections will ask again."
         : scope === "all"
-          ? "All saved permissions revoked. Each local microphone use and hosted connection will ask again."
+          ? "All saved permissions revoked and automatic input volume disabled. Saved levels remain available for explicit opt-in; each microphone use and hosted connection will ask again."
           : "Saved permission revoked. That scope will ask again.",
     );
     return 0;

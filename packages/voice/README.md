@@ -30,6 +30,13 @@ code. Other options:
 - `pwCat`: an absolute path. The default is `/usr/bin/pw-cat`.
 - `environment`: where `XDG_RUNTIME_DIR`, `PIPEWIRE_RUNTIME_DIR` and `PIPEWIRE_REMOTE` are read
   from. pw-cat receives no other variables.
+- `inputVolume`: optional explicitly opted-in opaque per-input levels, `wpCtl` and a status
+  callback. Without it the adapter performs no `wpctl` work. With it, source resolution pins the
+  recorder to one actual node and one lifecycle owner shares that snapshot, applying only a
+  matching safe source level with identity/current-gain revalidation and readback. The last
+  capture release conditionally restores; manual changes, recycled IDs, monitors and ambiguous
+  sources are never overwritten, and mute/routing stay untouched. Resolution/tool failure falls
+  back to ordinary unadjusted capture. `close` waits for bounded process reaping and restoration.
 
 `voice.metrics()` returns numeric counters: drops, underruns, interruptions, first audible
 output and reply delay. The adapter never logs them or any audio.

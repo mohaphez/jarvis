@@ -4,7 +4,8 @@ import { destinationOf, type MicrophoneUse, type ProviderDestination, type Provi
 import { ConversationHost } from "@jarvis/conversation";
 import { voiceCapabilitiesFor } from "@jarvis/providers";
 import { acquireProfileOwnership, type ConnectionConsent, type ConsentPrompt, serveControl } from "@jarvis/security";
-import { VoiceError, type WakeOption } from "@jarvis/voice";
+import { loadInputPreferences } from "@jarvis/configuration/files";
+import { VoiceError, type InputVolumeErrorCode, type InputVolumeStatus, type WakeOption } from "@jarvis/voice";
 
 import {
   commandNamed,
@@ -16,7 +17,7 @@ import {
   type SessionCommand,
   statusView,
 } from "./contract.js";
-import { EVIDENCE_TEXT, PATH_ERROR_TEXT, REFUSAL_TEXT, VOICE_ERROR_TEXT } from "./copy.js";
+import { EVIDENCE_TEXT, INPUT_PREFERENCES_ERROR_TEXT, PATH_ERROR_TEXT, REFUSAL_TEXT, VOICE_ERROR_TEXT } from "./copy.js";
 import { type LineEvent, type TerminalInput } from "./input.js";
 import { PermissionStorageError, PermissionStore, permissionAnswer } from "./permissions.js";
 import type { CliPorts } from "./ports.js";
@@ -97,12 +98,33 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
     if (!permissions.readable) {
       ports.stderr.line("Saved permissions are unsafe or invalid. Jarvis will ask, but cannot save an always choice.");
     }
+    const inputPreferences = await loadInputPreferences(location.inputPreferences);
+    if (!inputPreferences.ok) {
+      ports.stderr.line(`${INPUT_PREFERENCES_ERROR_TEXT[inputPreferences.error.code]} Automatic input volume is off.`);
+    }
     const owner = new Owner(ports, input, profile.voice, wake.mode !== "manual", permissions);
+    const source = ports.voice(wake);
+    const voiceSource =
+      source.kind === "linux" && inputPreferences.ok && inputPreferences.preferences.automaticVolume
+        ? {
+            ...source,
+            options: {
+              ...source.options,
+              inputVolume: {
+                profiles: inputPreferences.preferences.profiles,
+                ...(source.options.inputVolume?.wpCtl === undefined ? {} : { wpCtl: source.options.inputVolume.wpCtl }),
+                onStatus: (status: InputVolumeStatus) => {
+                  owner.showInputVolume(status);
+                },
+              },
+            },
+          }
+        : source;
     let host: ConversationHost;
     try {
       host = new ConversationHost({
         profile,
-        voice: ports.voice(wake),
+        voice: voiceSource,
         providers: ports.providers(ports.credentials()),
         consentPrompt: owner.consentPrompt,
         savedConnections: permissions.connections,
@@ -229,6 +251,23 @@ class Owner {
     }
     this.#screen.line("Jarvis stopped.");
     return cause === "fault" ? EXIT_FAULT : 0;
+  }
+
+  showInputVolume(status: InputVolumeStatus): void {
+    switch (status.kind) {
+      case "applied":
+        this.#screen.line("Applied this input's saved volume. Jarvis will restore it only if you have not changed it manually.");
+        return;
+      case "restored":
+        this.#screen.line("Input volume restored after microphone release; mute and routing were not changed.");
+        return;
+      case "skipped":
+        this.#screen.line(`Automatic input volume was skipped (${volumeReason(status.reason)}). Conversation continues unchanged.`);
+        return;
+      case "restore_skipped":
+        this.#screen.line(`Input volume was not restored (${volumeReason(status.reason)}). Check your system input level.`);
+        return;
+    }
   }
 
   /** Engine-initiated wake start crosses the same local rule as manual and control start. */
@@ -588,6 +627,33 @@ function urgentCommand(text: string): SessionCommand | undefined {
       return "shutdown";
     default:
       return undefined;
+  }
+}
+
+function volumeReason(reason: InputVolumeErrorCode): string {
+  switch (reason) {
+    case "device_changed":
+      return "the input changed";
+    case "manual_change":
+      return "a manual setting must be preserved";
+    case "readback_mismatch":
+      return "PipeWire did not confirm the level";
+    case "ambiguous_input":
+      return "the capture source is ambiguous";
+    case "not_microphone":
+      return "the source is not a safe microphone input";
+    case "unsafe_volume":
+      return "the saved or current level is unsafe";
+    case "timeout":
+      return "PipeWire timed out";
+    case "malformed_output":
+      return "PipeWire returned invalid information";
+    case "unavailable":
+      return "wpctl is unavailable";
+    case "cancelled":
+      return "the operation was cancelled";
+    case "write_failed":
+      return "PipeWire did not complete the operation";
   }
 }
 
