@@ -1,7 +1,8 @@
 import type { ProviderFailure } from "@jarvis/core";
 
+import type { AttemptOutcome } from "./attempt.js";
 import type { ResolvedRoute } from "./routes.js";
-import { isAcceptableAnswer, SDP_MAX_BYTES } from "./sdp.js";
+import { type CandidateCounts, checkAnswer, SDP_MAX_BYTES } from "./sdp.js";
 import { ALLOWED_CLIENT_EVENTS, ALLOWED_SERVER_EVENTS, WIRE_LIMITS } from "./wire.js";
 
 /** Largest create-session response body read, in bytes. */
@@ -14,9 +15,27 @@ const SESSION_ID = /^[\x21-\x7e]+$/;
 
 export type Fetch = typeof fetch;
 
+/**
+ * What one create-session request produced. Numbers and codes only: nothing here holds the
+ * response body, the descriptions or the session identity beyond the accepted answer.
+ * - `httpStatus`: the response status, or `0` when no response arrived.
+ * - `candidates`: ICE candidate counts of the answer, or `null` when no answer was checked.
+ */
 export type SignalingResult =
-  | { readonly ok: true; readonly sessionId: string; readonly answer: string }
-  | { readonly ok: false; readonly failure: ProviderFailure };
+  | {
+      readonly ok: true;
+      readonly sessionId: string;
+      readonly answer: string;
+      readonly httpStatus: number;
+      readonly candidates: CandidateCounts;
+    }
+  | {
+      readonly ok: false;
+      readonly failure: ProviderFailure;
+      readonly outcome: AttemptOutcome;
+      readonly httpStatus: number;
+      readonly candidates: CandidateCounts | null;
+    };
 
 /** Whether `value` can be sent as a bearer credential. Never echoes it. */
 export function isUsableSecret(value: unknown): value is string {
@@ -35,6 +54,7 @@ export async function createSession(
   offer: string,
   secret: string,
   signal: AbortSignal,
+  onResponse: (status: number) => void,
 ): Promise<SignalingResult> {
   const body = JSON.stringify({
     session: {
@@ -65,17 +85,30 @@ export async function createSession(
       signal,
     });
   } catch {
-    return { ok: false, failure: "transport" };
+    return refused("transport", "request_failed", 0);
   }
-  if (response.status !== 200 && response.status !== 201) {
+  const status = response.status;
+  if (!signal.aborted) {
+    onResponse(status);
+  }
+  if (status !== 200 && status !== 201) {
     await response.body?.cancel().catch(() => undefined);
-    return { ok: false, failure: failureForStatus(response.status) };
+    return refused(failureForStatus(status), "http_rejected", status);
   }
   const text = await readBounded(response, RESPONSE_MAX_BYTES);
-  if (text === undefined) {
-    return { ok: false, failure: "protocol" };
+  if (typeof text !== "string") {
+    return refused("protocol", text.outcome, status);
   }
-  return parseAnswer(text, resolved);
+  return parseAnswer(text, resolved, status);
+}
+
+function refused(
+  failure: ProviderFailure,
+  outcome: AttemptOutcome,
+  httpStatus: number,
+  candidates: CandidateCounts | null = null,
+): SignalingResult {
+  return { ok: false, failure, outcome, httpStatus, candidates };
 }
 
 function failureForStatus(status: number): ProviderFailure {
@@ -88,29 +121,27 @@ function failureForStatus(status: number): ProviderFailure {
   return status >= 500 ? "transport" : "unavailable";
 }
 
-function parseAnswer(text: string, resolved: ResolvedRoute): SignalingResult {
+function parseAnswer(text: string, resolved: ResolvedRoute, httpStatus: number): SignalingResult {
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    return { ok: false, failure: "protocol" };
+    return refused("protocol", "json_invalid", httpStatus);
   }
-  const session = field(value, "session");
+  const id = field(field(value, "session"), "id");
+  if (typeof id !== "string" || id.length > WIRE_LIMITS.idChars || !SESSION_ID.test(id)) {
+    return refused("protocol", "metadata_invalid", httpStatus);
+  }
   const transport = field(value, "transport");
-  const id = field(session, "id");
-  const type = field(transport, "type");
   const sdp = field(transport, "sdp");
-  if (
-    typeof id !== "string" ||
-    id.length > WIRE_LIMITS.idChars ||
-    !SESSION_ID.test(id) ||
-    type !== "webrtc" ||
-    typeof sdp !== "string" ||
-    !isAcceptableAnswer(sdp, resolved.route.candidates)
-  ) {
-    return { ok: false, failure: "protocol" };
+  if (field(transport, "type") !== "webrtc" || typeof sdp !== "string") {
+    return refused("protocol", "transport_invalid", httpStatus);
   }
-  return { ok: true, sessionId: id, answer: sdp };
+  const checked = checkAnswer(sdp, resolved.route.candidates);
+  if (!checked.ok) {
+    return refused("protocol", checked.rejection, httpStatus, checked.candidates);
+  }
+  return { ok: true, sessionId: id, answer: checked.sdp, httpStatus, candidates: checked.candidates };
 }
 
 function field(value: unknown, key: string): unknown {
@@ -119,11 +150,18 @@ function field(value: unknown, key: string): unknown {
     : undefined;
 }
 
-/** Read the body as UTF-8, or `undefined` when it exceeds `maxBytes` or is not valid UTF-8. */
-async function readBounded(response: Response, maxBytes: number): Promise<string | undefined> {
+interface BodyFailure {
+  readonly outcome: "body_unreadable" | "body_too_large";
+}
+
+const UNREADABLE: BodyFailure = { outcome: "body_unreadable" };
+const TOO_LARGE: BodyFailure = { outcome: "body_too_large" };
+
+/** Read the body as UTF-8 within `maxBytes`, or say why it could not be read. */
+async function readBounded(response: Response, maxBytes: number): Promise<string | BodyFailure> {
   const body = response.body;
   if (body === null) {
-    return undefined;
+    return UNREADABLE;
   }
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
@@ -137,21 +175,21 @@ async function readBounded(response: Response, maxBytes: number): Promise<string
       const value: unknown = read.value;
       if (!(value instanceof Uint8Array)) {
         await reader.cancel().catch(() => undefined);
-        return undefined;
+        return UNREADABLE;
       }
       total += value.byteLength;
       if (total > maxBytes) {
         await reader.cancel().catch(() => undefined);
-        return undefined;
+        return TOO_LARGE;
       }
       chunks.push(value);
     }
   } catch {
-    return undefined;
+    return UNREADABLE;
   }
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
   } catch {
-    return undefined;
+    return UNREADABLE;
   }
 }

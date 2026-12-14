@@ -85,6 +85,19 @@ jarvis shutdown
 
 They use an owner-only socket in `$XDG_RUNTIME_DIR/jarvis`. Each request names one fixed command; anything else is rejected. Status shows the model, state, microphone, standby and how the last conversation ended, never conversation text.
 
+The microphone line comes from Jarvis's state, not from measuring the device:
+
+| State | `Microphone:` |
+| --- | --- |
+| Ready | not in use; it opens when a conversation starts |
+| Standby | listening on this computer for “Hey Jarvis” only; nothing is sent |
+| Muted | muted; nothing opens it until you unmute |
+| Connecting | opens for the conversation that is starting; nothing is sent until the provider confirms it |
+| In a conversation | in use by the conversation; your speech goes to the voice model |
+| Ending the conversation | closing |
+
+`unmute` only allows the microphone again. It does not open it or start a conversation.
+
 ## Settings
 
 | Command | Effect |
@@ -92,7 +105,7 @@ They use an owner-only socket in `$XDG_RUNTIME_DIR/jarvis`. Each request names o
 | `jarvis models` | List voice models; the selected one is marked. |
 | `jarvis select <number or provider/environment/model>` | Select a voice model. |
 | `jarvis key set` / `jarvis key remove` | Store or remove the key for the selected provider and endpoint. |
-| `jarvis diagnostics on` / `off` | Numeric counters for the next run, off by default. They stay in memory and appear only when asked for. |
+| `jarvis diagnostics on` / `off` | Numeric counters for the next run, off by default. They stay in memory and appear only when asked for. The provider section describes the latest connection attempt, including one that failed before it connected: how far startup got (`stage`), how it ended (`outcome`), the HTTP status and the answer's candidate counts, each code with its meaning. The codes are listed in [Startup diagnostics](providers/typescript-live.md#startup-diagnostics). |
 
 Settings commands are refused while Jarvis is running for the same profile: stop it first. The profile is `$XDG_CONFIG_HOME/jarvis/profile.json` (or `~/.config/jarvis/profile.json`), owner-only. It holds the selection, session limits and the diagnostics switch, never a key, approval or conversation text.
 
@@ -106,10 +119,27 @@ Messages name the problem without quoting keys, file contents or provider text.
 
 - **"The system keyring is not available"**: start a desktop session with a Secret Service keyring and install `secret-tool`.
 - **"Conversation ended: the connection could not be opened"**: check that a key is stored (`jarvis key set`) and that the network is reachable.
+- **"Conversation ended: the provider reported a failure"**: turn diagnostics on and try once more (see below). `jarvis diagnostics` then shows where startup stopped.
 - **"The provider did not confirm the close in time"**: the provider did not acknowledge the end of the session within its deadline. Jarvis closed the connection on this computer anyway.
 - **"Jarvis is already running with this profile"**: another `jarvis run` owns it. Use `jarvis shutdown` or its terminal.
 - **Paused terminal**: if the Jarvis terminal is paused with Ctrl-S, Jarvis keeps working, holds at most 64 KiB of output and still stops within its shutdown limits. Output written while paused may be lost.
 - **Exit status 4, "Jarvis cannot write to this terminal without risking a hang"**: Jarvis writes to a terminal through its own nonblocking connection to it (`/proc/self/fd`). When that cannot be opened, `setup`, `key set` and `run` stop before reading input, touching the profile or keyring, or opening audio or a connection, because their questions might never be seen. The notice appears on whichever output is still safe; when neither is, only the exit status reports it. Control commands such as `jarvis status` and `jarvis shutdown` still work, but their text is not shown on such a terminal.
+
+## Retry after a startup failure
+
+Each try connects to the provider once and may be billed. Jarvis never retries by itself.
+
+1. Rebuild from the updated checkout:
+
+   ```sh
+   pnpm install --frozen-lockfile --ignore-scripts
+   pnpm --filter @jarvis/cli run build
+   ```
+
+2. Run `jarvis diagnostics on`, then `jarvis run`.
+3. Press Enter, type `yes`, and say one short sentence if it connects.
+4. Say “sleep” or type `stop`, then type `diagnostics` (or run `jarvis diagnostics` in another terminal).
+5. Note the provider section's `stage`, `outcome`, `httpStatus`, `answerCandidates` and `answerCandidatesUsed`. They are numbers only and safe to share. Then type `quit`.
 
 ## Limits
 

@@ -1,8 +1,18 @@
 import type { ProviderSelection } from "@jarvis/configuration";
 import type { EndReason, Finalization, ProviderFailure } from "@jarvis/core";
+import { attemptOutcomeName, attemptStageName } from "@jarvis/providers";
 
 import type { CommandResponse, Diagnostics, SessionCommand, StatusView } from "./contract.js";
-import { END_TEXT, FAILURE_TEXT, FINALIZATION_TEXT, REFUSAL_TEXT, STATE_TEXT } from "./copy.js";
+import {
+  ATTEMPT_OUTCOME_TEXT,
+  ATTEMPT_STAGE_TEXT,
+  END_TEXT,
+  FAILURE_TEXT,
+  FINALIZATION_TEXT,
+  MICROPHONE_TEXT,
+  REFUSAL_TEXT,
+  STATE_TEXT,
+} from "./copy.js";
 
 /** How a route appears everywhere: `provider / environment / model`. */
 export function routeLabel(selection: ProviderSelection): string {
@@ -25,6 +35,9 @@ export function endLines(end: {
   if (end.reason === "connect_failed" && end.failure === null) {
     lines.push("Check that a key is stored (jarvis key set) and that the network is reachable.");
   }
+  if (end.reason === "provider_failed" || end.reason === "protocol_violation") {
+    lines.push("With diagnostics on, jarvis diagnostics shows where the connection stopped.");
+  }
   const warning = FINALIZATION_TEXT[end.finalization];
   if (warning !== null) {
     lines.push(warning);
@@ -37,7 +50,7 @@ function statusLines(status: StatusView): string[] {
     status.shutDown ? "Jarvis is shutting down." : "Jarvis is running.",
     `  Voice model: ${status.voice === null ? "none selected" : routeLabel(status.voice)}`,
     `  State: ${STATE_TEXT[status.state]}${status.session === null ? "" : ` (conversation ${String(status.session)})`}`,
-    `  Microphone: ${status.muted ? "muted" : "on"}`,
+    `  Microphone: ${microphoneText(status)}`,
     `  Standby: ${status.standby ? "on" : "off"}`,
   ];
   if (status.waitingForReply) {
@@ -49,9 +62,31 @@ function statusLines(status: StatusView): string[] {
   return lines;
 }
 
+/** What the microphone is doing, from state alone: muted wins over any state it is leaving. */
+function microphoneText(status: StatusView): string {
+  return status.muted ? MICROPHONE_TEXT.muted : MICROPHONE_TEXT[status.state];
+}
+
+/** The plain meaning of a provider attempt code, for `stage` and `outcome`; otherwise none. */
+function attemptCodeText(key: string, value: number): string | undefined {
+  if (key === "stage") {
+    const stage = attemptStageName(value);
+    return stage === undefined ? (value === 0 ? "nothing yet" : "unknown stage") : ATTEMPT_STAGE_TEXT[stage];
+  }
+  if (key === "outcome") {
+    const outcome = attemptOutcomeName(value);
+    return outcome === undefined ? "unknown outcome" : ATTEMPT_OUTCOME_TEXT[outcome];
+  }
+  return undefined;
+}
+
 function diagnosticsLines(diagnostics: Diagnostics): string[] {
   const lines: string[] = [];
-  const section = (name: string, values: Readonly<Record<string, number | Readonly<Record<string, number>>>> | null): void => {
+  const section = (
+    name: string,
+    values: Readonly<Record<string, number | Readonly<Record<string, number>>>> | null,
+    explain: (key: string, value: number) => string | undefined = () => undefined,
+  ): void => {
     lines.push(`${name}:`);
     if (values === null) {
       lines.push("  (none yet)");
@@ -59,7 +94,8 @@ function diagnosticsLines(diagnostics: Diagnostics): string[] {
     }
     for (const [key, value] of Object.entries(values)) {
       if (typeof value === "number") {
-        lines.push(`  ${key}: ${String(value)}`);
+        const meaning = explain(key, value);
+        lines.push(`  ${key}: ${String(value)}${meaning === undefined ? "" : ` (${meaning})`}`);
       } else {
         for (const [inner, count] of Object.entries(value)) {
           lines.push(`  ${key}.${inner}: ${String(count)}`);
@@ -69,7 +105,7 @@ function diagnosticsLines(diagnostics: Diagnostics): string[] {
   };
   section("engine", diagnostics.engine);
   section("voice", diagnostics.voice);
-  section("provider (last session)", diagnostics.provider);
+  section("provider (latest connection attempt)", diagnostics.provider, attemptCodeText);
   section("host", diagnostics.host);
   return lines;
 }
@@ -98,7 +134,7 @@ function doneText(command: SessionCommand, status: StatusView): string {
     case "mute":
       return "Microphone muted.";
     case "unmute":
-      return "Microphone on.";
+      return `Unmuted. Microphone: ${microphoneText(status)}.`;
     case "stop":
       return "No conversation is open.";
     case "stop-talking":

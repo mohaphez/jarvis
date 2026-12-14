@@ -15,7 +15,7 @@ import {
   systemClock,
   type VoiceProviderResolver,
 } from "@jarvis/core";
-import { createVoiceProviderResolver, type Fetch, type LiveSessionCounters, type SecretReader } from "@jarvis/providers";
+import { createVoiceProviderResolver, type Fetch, type LiveAttemptDiagnostics, type SecretReader } from "@jarvis/providers";
 import { type ConsentPrompt, ConsentPolicy } from "@jarvis/security";
 import {
   createLinuxVoice,
@@ -125,8 +125,11 @@ export interface ConversationDiagnostics {
     readonly faults: number;
   };
   readonly voice: VoiceMetrics | null;
-  /** Counters of the most recently closed live provider session. */
-  readonly provider: Readonly<LiveSessionCounters> | null;
+  /**
+   * The newest finished live connection attempt, including one that failed before a connection
+   * existed. A report from an older attempt never replaces it.
+   */
+  readonly provider: Readonly<LiveAttemptDiagnostics> | null;
   readonly host: {
     readonly controls: Readonly<ControlCounters>;
     readonly waitNotices: number;
@@ -181,7 +184,7 @@ export class ConversationHost {
   readonly #unsubscribe: () => void;
   #live: HostSession | undefined;
   #lastEnd: SessionEnd | null = null;
-  #providerCounters: Readonly<LiveSessionCounters> | null = null;
+  #providerAttempt: Readonly<LiveAttemptDiagnostics> | null = null;
   #shutdown: Promise<void> | undefined;
   #hookFaults = 0;
   #listenerFaults = 0;
@@ -222,8 +225,10 @@ export class ConversationHost {
         ...(options.providers.fetch === undefined ? {} : { fetch: options.providers.fetch }),
         ...(this.#diagnosticsEnabled
           ? {
-              diagnostics: (counters: Readonly<LiveSessionCounters>) => {
-                this.#providerCounters = counters;
+              diagnostics: (attempt: Readonly<LiveAttemptDiagnostics>) => {
+                if (attempt.attempt > (this.#providerAttempt?.attempt ?? 0)) {
+                  this.#providerAttempt = attempt;
+                }
               },
             }
           : {}),
@@ -319,7 +324,7 @@ export class ConversationHost {
         faults: snapshot.faults,
       }),
       voice,
-      provider: this.#providerCounters,
+      provider: this.#providerAttempt,
       host: Object.freeze({
         controls: Object.freeze({ ...this.#controlCounters }),
         waitNotices: this.#waitCounters.notices,

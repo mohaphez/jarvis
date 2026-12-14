@@ -43,7 +43,7 @@ The labels below mean:
 | --- | --- | --- |
 | Offer | The local peer adds one `sendrecv` audio transceiver and a data channel labelled `oai-events`, both created before the offer. It waits for ICE gathering to finish, with no ICE servers. | Documented. Measured in Python with an in-band channel. Source: OpenCode instead uses a pre-negotiated channel `id: 4` and sends `dcid: 4` ([transport.ts:35-37](https://github.com/anomalyco/opencode/blob/7766dad7c7ed7a3732a285a111c72575de6d1ede/packages/app/src/voice/transport.ts#L35-L37), [:282](https://github.com/anomalyco/opencode/blob/7766dad7c7ed7a3732a285a111c72575de6d1ede/packages/app/src/voice/transport.ts#L282)). |
 | Request | `POST {base}/live/sessions` with a JSON body `{ session: { model, instructions, delegation }, transport: { type: "webrtc", sdp } }` and a bearer credential. The OpenCode base is `https://opencode.ai/inference/openai/v1`. | Documented. Source: [realtime.ts:61-72](https://github.com/anomalyco/opencode/blob/7766dad7c7ed7a3732a285a111c72575de6d1ede/packages/ai/src/experimental/realtime.ts#L61-L72). Measured: 201 for client delegation. |
-| Answer | HTTP 201 with `{ session: { id }, transport: { type: "webrtc", sdp } }`. Treat `session.id` as opaque. | Documented. The Python driver accepted an answer only if its media was audio and then application, with public UDP candidates. |
+| Answer | HTTP 201 with `{ session: { id }, transport: { type: "webrtc", sdp } }`. Treat `session.id` as opaque. | Documented. The Python driver accepted an answer only if its media was audio and then application, with at least one public UDP candidate. It removed every other candidate (TCP, private, link-local, names) and kept going. Jarvis now removes candidates outside its own policy the same way; see "Startup failure on the hosted route". |
 | Start | Wait for `session.started` on the data channel. Do not send `session.start` over WebRTC. | Documented. Measured. |
 | Audio | Opus on the RTP track, negotiated by SDP. No audio events on the data channel. Leave `audio.format` unset. | Documented. Measured inbound audio frames. |
 | Close | Send `session.close`. Keep media and the channel open until `session.closed` with `reason` and `usage.seconds`, then release. | Documented. Measured `session.closed` once. |
@@ -184,7 +184,67 @@ These rules come from the Python driver, from the review of the first draft and 
 
   The session closes as idle only after 60 s with none of those, with playback drained and no open delegation or pending continuation. V1 must supply the capture and playback signals. The replay uses synthetic ones.
 - **Deadlines:** 15 s to start, 1 s for the `session.close` acknowledgment, 2 s for the peer to close and 60 s per delegation. The hard maximum is 900 s from session creation. It is never re-armed, and it fires regardless of activity, playback or open work. No automatic reconnect. If `session.closed` is missing, finalization is recorded as unconfirmed. OpenCode uses 35 s to join, 5 s of grace after a disconnect and 1 s to close ([transport-machine.ts:3-10](https://github.com/anomalyco/opencode/blob/7766dad7c7ed7a3732a285a111c72575de6d1ede/packages/app/src/voice/transport-machine.ts#L3-L10)).
+- **Answer candidates:** remove each well-formed candidate that is not UDP, not component 1 or 2, of an unknown type, a name or outside the route's scope. Reject the answer for a malformed candidate line, for no remaining candidate, or for more than 16.
 - **Privacy:** send no audio before the local wake. Buffer the opening speech locally, within a bound, while the session connects, and deliver it after `session.started`. Keep transcripts in session memory only, and clear them on stop. Keep credentials in the parent process; the WebRTC child receives only the SDP answer. Diagnostics are numeric and off by default.
+
+## Startup diagnostics
+
+With diagnostics on (`jarvis diagnostics on`), every connection attempt reports numbers once: when its connection is released, or as soon as startup gives up, before any connection exists. Each report has an attempt number that grows with every attempt, and a client keeps only the newest one, so a late report from an older attempt never replaces it. Reports never hold response text, descriptions, addresses, session IDs, transcripts, error messages or keys.
+
+| Field | Meaning |
+| --- | --- |
+| `attempt` | Attempt number since Jarvis started. |
+| `stage` | The furthest startup step reached (table below). `0`: none. |
+| `outcome` | How the attempt ended (table below). |
+| `httpStatus` | The create-session response status. `0`: no response arrived. |
+| `answerCandidates` / `answerCandidatesUsed` | ICE candidates in the answer, and how many of them the local peer received. |
+
+The other fields are the session counters (frames, playback, interruptions, transcripts, delegations, errors). The numbers below are stable: a number keeps its meaning, and new codes take unused numbers. The single source is `packages/providers/src/attempt.ts`.
+
+| Stage | Name | Reached when |
+| --- | --- | --- |
+| 1 | `credential` | The key for the exact destination was read. |
+| 2 | `offer` | The local WebRTC peer created its offer. |
+| 3 | `response` | The create-session request got an HTTP response. |
+| 4 | `answer` | The answer passed every check and went to the local peer. |
+| 5 | `channel` | The data channel opened. |
+| 6 | `started` | The provider sent `session.started` for the created session. |
+
+| Outcome | Name | Meaning | Provider failure shown |
+| --- | --- | --- | --- |
+| 1 | `started` | The session started. Later problems appear in the session counters. | — |
+| 2 | `ended_before_start` | Stop, mute or the 15 s start limit ended it before `session.started`. | — |
+| 10 | `credential_unavailable` | No usable key for this route, or no consent for it. | none (connection could not be opened) |
+| 11 | `peer_failed` | The local WebRTC peer failed or exited: offer, answer, ICE or DTLS. | `transport` |
+| 20 | `request_failed` | No HTTP response: network, TLS or a redirect. | `transport` |
+| 21 | `http_rejected` | Status other than 200 or 201; see `httpStatus`. | 401/403 `authentication`, 402/429 `quota`, 5xx `transport`, other `unavailable` |
+| 22 | `body_unreadable` | No body, a failed read, or not UTF-8. | `protocol` |
+| 23 | `body_too_large` | The body is over 36 KiB. | `protocol` |
+| 24 | `json_invalid` | The body is not JSON. | `protocol` |
+| 25 | `metadata_invalid` | `session.id` is missing or not a visible-ASCII identifier of at most 128 characters. | `protocol` |
+| 26 | `transport_invalid` | `transport.type` is not `webrtc`, or `transport.sdp` is not text. | `protocol` |
+| 30 | `sdp_size` | The description is over 32 KiB. | `protocol` |
+| 31 | `sdp_structure` | Not plain SDP: no `v=0` first, over 512 lines, or a line with other characters. | `protocol` |
+| 32 | `sdp_media` | Not exactly one audio section followed by one data-channel section. | `protocol` |
+| 33 | `sdp_fingerprint` | No SHA-256 DTLS fingerprint, or a malformed one. | `protocol` |
+| 34 | `sdp_codec` | No Opus 48 kHz stereo payload in the audio section. | `protocol` |
+| 35 | `sdp_candidate_malformed` | A candidate line breaks the candidate grammar. | `protocol` |
+| 36 | `sdp_no_usable_candidate` | No public UDP candidate is left. | `protocol` |
+| 37 | `sdp_too_many_candidates` | More than 16 usable candidates. | `protocol` |
+| 40 | `start_event_invalid` | Before start: a malformed event, or any event other than `session.started`. | `protocol` |
+| 41 | `start_identity_mismatch` | `session.started` named a different session from the answer. | `protocol` |
+| 42 | `start_provider_error` | The provider sent `error` before start. | the fatal code's failure, else `unavailable` |
+| 43 | `start_provider_closed` | The provider sent `session.closed` before start. | — (provider closed) |
+
+## Startup failure on the hosted route, 14 December 2026
+
+**Symptom.** Both hosted models ended every attempt before the conversation: "the provider reported a failure (the provider's messages could not be read)", no provider counters, 140 frames captured and 130 dropped, nothing played. The provider counters were empty because they were reported only when the engine closed a connection it had received. A failure while creating the session rejected before any connection existed, so it reported nothing.
+
+**Offline reproduction.** A local WebRTC peer stood in for the provider, with synthetic signaling. The stand-in peer's own answer was accepted, the session started and audio flowed both ways. The same answer with one extra valid candidate — a TCP `tcptype active` candidate or an mDNS `.local` host candidate — ended exactly like the report: `provider_failed`/`protocol`, no provider counters and nothing played. The answer check rejected the whole answer for any candidate outside policy. The Python driver, the only route with live evidence, removed such candidates and connected with the rest. Ten synthetic variants then gave the same accept or reject result in both checks.
+
+**Change.** A well-formed candidate that Jarvis never uses is removed before the peer sees the answer. That covers a transport other than UDP, a component other than 1 or 2, an unknown type, a name instead of an IP literal, or an address outside the route's scope. The peer still never receives a private, loopback, link-local, multicast, reserved or named address. A malformed candidate line still rejects the whole answer, as do the other checks. At least one public UDP candidate must remain, and at most 16. The SHA-256 fingerprint's hash name is now matched without regard to case, as RFC 8122 requires; the value check is unchanged.
+
+**Not known.** Whether the hosted answer contains such a candidate is **unverified**: no live answer was inspected. Other possible causes that offline evidence cannot settle are a missing or different `session.id`, a body over 36 KiB, and SDP lines with characters outside visible ASCII. Each one has its own outcome above, so one user-run attempt with diagnostics on names the step that fails.
 
 ## Offline replay
 
@@ -230,3 +290,4 @@ Each needs separate authorization and a cost ceiling. Use synthetic clips only.
 7. Session duration limit and its `expired` close.
 8. Security review of `@roamhq/wrtc` libwebrtc M106 and an inventory of its license notices.
 9. In V1: real capture-activity and playback-state signals, release of capture and playback on stop, and peer-close timing.
+10. One user-run attempt on the hosted route with diagnostics on after the 14 December repair: the `stage`, `outcome`, `httpStatus` and answer candidate counts it reports. See [the CLI guide](../typescript-cli.md#retry-after-a-startup-failure).

@@ -1,6 +1,6 @@
 import type { ProfileFileError } from "@jarvis/configuration/files";
 import type { EndReason, EngineState, Finalization, ProviderFailure, StartRejection } from "@jarvis/core";
-import type { ConversationEvidence } from "@jarvis/providers";
+import type { AttemptOutcome, AttemptStage, ConversationEvidence } from "@jarvis/providers";
 import type { CredentialErrorCode, LocalPathError, OwnershipError } from "@jarvis/security";
 import type { VoiceErrorCode, VoiceFaultSource } from "@jarvis/voice";
 
@@ -21,6 +21,20 @@ export const STATE_TEXT: Readonly<Record<EngineState, string>> = {
   connecting: "connecting",
   active: "in a conversation",
   revoking: "ending the conversation",
+};
+
+/**
+ * What the microphone is doing in each state. Derived from the engine's state, not from
+ * capture telemetry: capture is held only while a conversation connects or runs, and wake
+ * detection only in standby.
+ */
+export const MICROPHONE_TEXT: Readonly<Record<EngineState, string>> = {
+  disarmed: "not in use; it opens when a conversation starts",
+  standby: "listening on this computer for “Hey Jarvis” only; nothing is sent",
+  muted: "muted; nothing opens it until you unmute",
+  connecting: "opens for the conversation that is starting; nothing is sent until the provider confirms it",
+  active: "in use by the conversation; your speech goes to the voice model",
+  revoking: "closing",
 };
 
 export const END_TEXT: Readonly<Record<EndReason, string>> = {
@@ -67,6 +81,43 @@ export const REFUSAL_TEXT: Readonly<Record<Refusal, string>> = {
   shut_down: "Jarvis is shutting down.",
   no_wake: "Standby needs the wake word models. Restart with: jarvis run --wake-models <directory>",
   no_conversation: "No conversation is open.",
+};
+
+/** The furthest startup step of the latest connection attempt (provider diagnostics `stage`). */
+export const ATTEMPT_STAGE_TEXT: Readonly<Record<AttemptStage, string>> = {
+  credential: "key read",
+  offer: "local connection offer created",
+  response: "the provider answered the request",
+  answer: "the provider's connection description was accepted",
+  channel: "the event channel opened",
+  started: "the provider started the session",
+};
+
+/** How the latest connection attempt ended (provider diagnostics `outcome`). */
+export const ATTEMPT_OUTCOME_TEXT: Readonly<Record<AttemptOutcome, string>> = {
+  started: "the provider started the session",
+  ended_before_start: "it ended before the provider started the session (stop, mute or the 15-second start limit)",
+  credential_unavailable: "no usable key was available for this route",
+  peer_failed: "the local WebRTC connection failed",
+  request_failed: "the request got no answer (network, TLS or redirect)",
+  http_rejected: "the provider refused the request; httpStatus has its status code",
+  body_unreadable: "the provider's answer could not be read",
+  body_too_large: "the provider's answer was larger than Jarvis accepts",
+  json_invalid: "the provider's answer was not JSON",
+  metadata_invalid: "the provider's answer had no acceptable session identifier",
+  transport_invalid: "the provider's answer had no WebRTC description",
+  sdp_size: "the WebRTC description was larger than Jarvis accepts",
+  sdp_structure: "the WebRTC description was not plain SDP text",
+  sdp_media: "the WebRTC description did not have exactly one audio and one data section",
+  sdp_fingerprint: "the WebRTC description had no valid SHA-256 security fingerprint",
+  sdp_codec: "the WebRTC description did not offer Opus audio",
+  sdp_candidate_malformed: "the WebRTC description had a malformed network candidate",
+  sdp_no_usable_candidate: "the WebRTC description had no public UDP network candidate",
+  sdp_too_many_candidates: "the WebRTC description had more network candidates than Jarvis accepts",
+  start_event_invalid: "the provider sent an unreadable or unexpected event before the session started",
+  start_identity_mismatch: "the provider started a different session than it created",
+  start_provider_error: "the provider reported an error before the session started",
+  start_provider_closed: "the provider closed the session before it started",
 };
 
 export const EVIDENCE_TEXT: Readonly<Record<ConversationEvidence, string>> = {
