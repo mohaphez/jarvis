@@ -1,0 +1,19 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "tsBuildInfoFile": "dist/.tsbuildinfo",
+    // Dependencies' published declarations (onnxruntime-web, werift) do not pass the strict
+    // base options; this package's own sources remain strictly checked.
+    "skipLibCheck": true
+  },
+  "include": ["src"],
+  "references": [
+    { "path": "../configuration" },
+    { "path": "../core" },
+    { "path": "../providers" },
+    { "path": "../security" },
+    { "path": "../voice" }
+  ]
+}

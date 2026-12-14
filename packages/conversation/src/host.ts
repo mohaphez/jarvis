@@ -1,0 +1,629 @@
+import { parseProfile, type Profile } from "@jarvis/configuration";
+import {
+  type EndReason,
+  type EngineState,
+  type Finalization,
+  type LocalVoice,
+  type MonotonicClock,
+  type ProviderFailure,
+  SessionEngine,
+  type SessionActivity,
+  type SessionEvent,
+  type Speaker,
+  type StartResult,
+  type StateReason,
+  systemClock,
+  type VoiceProviderResolver,
+} from "@jarvis/core";
+import { createVoiceProviderResolver, type Fetch, type LiveSessionCounters, type SecretReader } from "@jarvis/providers";
+import { type ConsentPrompt, ConsentPolicy } from "@jarvis/security";
+import {
+  createLinuxVoice,
+  type LinuxVoiceOptions,
+  type VoiceFault,
+  type VoiceFaultSource,
+  type VoiceMetrics,
+} from "@jarvis/voice";
+
+import { type ControlCounters, emptyControlCounters, PhraseControls, type SpokenControl } from "./controls.js";
+import { EventFeed } from "./feed.js";
+import { ReplyWait, type WaitCounters, type WaitOutcome } from "./reply-wait.js";
+
+/**
+ * Source of local audio.
+ * - `linux`: the production adapter. The host supplies `onFault` and closes it at shutdown.
+ * - `injected`: any `LocalVoice`, for offline journeys or another platform. `close` and
+ *   `metrics` are optional.
+ */
+export type VoiceSource =
+  | { readonly kind: "linux"; readonly options: Omit<LinuxVoiceOptions, "onFault"> }
+  | {
+      readonly kind: "injected";
+      readonly voice: LocalVoice;
+      readonly close?: () => Promise<void>;
+      readonly metrics?: () => VoiceMetrics;
+    };
+
+/**
+ * A credential store that releases a key only while the given consent covers the exact
+ * destination. `SecretServiceCredentials` from `@jarvis/security` is one.
+ */
+export interface ConsentBoundCredentials {
+  reader(consent: ConsentPolicy): SecretReader;
+}
+
+/**
+ * Source of voice provider routes.
+ * - `live`: the published routes of `@jarvis/providers`, reading keys through `credentials`
+ *   bound to this host's consent. `fetch` replaces signaling transport for offline journeys.
+ * - `injected`: any resolver, for offline journeys. It receives no credential from the host.
+ */
+export type ProviderSource =
+  | { readonly kind: "live"; readonly credentials: ConsentBoundCredentials; readonly fetch?: Fetch }
+  | { readonly kind: "injected"; readonly resolver: VoiceProviderResolver };
+
+export interface ConversationHostOptions {
+  readonly profile: Profile;
+  readonly voice: VoiceSource;
+  readonly providers: ProviderSource;
+  /** Trusted local prompt for connection consent. Without one, only consent granted through `consent.grant` allows. */
+  readonly consentPrompt?: ConsentPrompt;
+  readonly clock?: MonotonicClock;
+}
+
+/** How the last session ended. No text. */
+export interface SessionEnd {
+  readonly session: number;
+  readonly reason: EndReason;
+  readonly failure: ProviderFailure | null;
+  /** `unconfirmed` means the provider did not acknowledge the close in time. */
+  readonly finalization: Finalization;
+}
+
+/**
+ * Events for a client. Transcript events carry private text: keep them in memory only. The
+ * host drops queued transcript text when its session ends.
+ */
+export type ConversationEvent =
+  | { readonly type: "state"; readonly state: EngineState; readonly reason: StateReason; readonly session: number | null }
+  | { readonly type: "transcript"; readonly session: number; readonly speaker: Speaker; readonly text: string }
+  | { readonly type: "activity"; readonly session: number; readonly activity: SessionActivity }
+  | { readonly type: "waiting"; readonly session: number; readonly waiting: true }
+  | { readonly type: "waiting"; readonly session: number; readonly waiting: false; readonly outcome: WaitOutcome }
+  | { readonly type: "control"; readonly session: number; readonly control: SpokenControl }
+  | { readonly type: "fault"; readonly source: VoiceFaultSource }
+  | ({ readonly type: "ended" } & SessionEnd);
+
+export type ConversationListener = (event: ConversationEvent) => void;
+
+export type HostStartResult = StartResult | { readonly accepted: false; readonly reason: "shut_down" };
+
+/** Safe state for any client. No text, identifiers or credentials. */
+export interface ConversationStatus {
+  readonly state: EngineState;
+  /** The session in progress, or `null`. */
+  readonly session: number | null;
+  readonly standby: boolean;
+  readonly muted: boolean;
+  readonly userSpeaking: boolean;
+  readonly assistantAudible: boolean;
+  readonly waitingForReply: boolean;
+  readonly openWork: number;
+  readonly lastEnd: SessionEnd | null;
+  readonly shutDown: boolean;
+}
+
+/** Numeric diagnostics. Present only when the profile enables diagnostics. */
+export interface ConversationDiagnostics {
+  readonly engine: {
+    readonly generation: number;
+    readonly openWork: number;
+    readonly transcriptBytes: number;
+    readonly transcriptEntries: number;
+    readonly staleEvents: number;
+    readonly lateConnections: number;
+    readonly faults: number;
+  };
+  readonly voice: VoiceMetrics | null;
+  /** Counters of the most recently closed live provider session. */
+  readonly provider: Readonly<LiveSessionCounters> | null;
+  readonly host: {
+    readonly controls: Readonly<ControlCounters>;
+    readonly waitNotices: number;
+    readonly eventsDropped: number;
+    readonly sessionEndHookFaults: number;
+    readonly listenerFaults: number;
+    readonly voiceFaults: number;
+  };
+}
+
+/** Called synchronously when a session is invalidated, before any provider close completes. */
+export type SessionEndHook = (session: number) => void;
+
+const MAX_LISTENERS = 16;
+const MAX_SESSION_END_HOOKS = 8;
+/** How long shutdown waits for local voice to close: one second past the Linux adapter's own 3 s bound. */
+const VOICE_CLOSE_MS = 4_000;
+
+/**
+ * Per-session host state. Created when the engine starts connecting a session and closed,
+ * finally, when the engine invalidates it. Every delayed or callback-driven action names its
+ * owner and runs only while that owner is still the current session.
+ */
+interface HostSession {
+  readonly id: number;
+  readonly controls: PhraseControls;
+  readonly wait: ReplyWait;
+  /** This session reported a typed end of local speech. */
+  speechBoundaries: boolean;
+}
+
+/**
+ * Plain voice conversation with zero modules: one profile, one voice route, local consent and
+ * the session engine. No reasoning model, catalog, tool, job or tutor takes part. The
+ * provider adapter supplies the single conversation identity (`CONVERSATION_INSTRUCTIONS`).
+ *
+ * Terminal, sockets, persistent configuration and key setup belong to the client (U1).
+ */
+export class ConversationHost {
+  /** Trusted local consent. The client grants or revokes destinations through it. */
+  readonly consent: ConsentPolicy;
+  readonly #engine: SessionEngine;
+  readonly #clock: MonotonicClock;
+  readonly #diagnosticsEnabled: boolean;
+  readonly #closeVoice: (() => Promise<void>) | undefined;
+  readonly #voiceMetrics: (() => VoiceMetrics) | undefined;
+  readonly #listeners = new Set<ConversationListener>();
+  readonly #hooks = new Set<SessionEndHook>();
+  readonly #feed = new EventFeed<ConversationEvent>();
+  readonly #controlCounters: ControlCounters = emptyControlCounters();
+  readonly #waitCounters: WaitCounters = { notices: 0 };
+  readonly #unsubscribe: () => void;
+  #live: HostSession | undefined;
+  #lastEnd: SessionEnd | null = null;
+  #providerCounters: Readonly<LiveSessionCounters> | null = null;
+  #shutdown: Promise<void> | undefined;
+  #hookFaults = 0;
+  #listenerFaults = 0;
+  #voiceFaults = 0;
+
+  constructor(options: ConversationHostOptions) {
+    const profile = parseProfile(options.profile);
+    if (!profile.ok) {
+      throw new TypeError("ConversationHost requires a valid profile");
+    }
+    const clock = options.clock ?? systemClock;
+    this.#clock = clock;
+    this.#diagnosticsEnabled = profile.value.diagnostics.enabled;
+    this.consent = new ConsentPolicy(options.consentPrompt === undefined ? {} : { prompt: options.consentPrompt });
+
+    let voice: LocalVoice;
+    if (options.voice.kind === "linux") {
+      const linux = createLinuxVoice({
+        ...options.voice.options,
+        onFault: (fault) => {
+          this.#onVoiceFault(fault);
+        },
+      });
+      voice = linux;
+      this.#closeVoice = () => linux.close();
+      this.#voiceMetrics = () => linux.metrics();
+    } else {
+      voice = options.voice.voice;
+      this.#closeVoice = options.voice.close;
+      this.#voiceMetrics = options.voice.metrics;
+    }
+
+    let providers: VoiceProviderResolver;
+    if (options.providers.kind === "live") {
+      providers = createVoiceProviderResolver({
+        readSecret: options.providers.credentials.reader(this.consent),
+        clock,
+        ...(options.providers.fetch === undefined ? {} : { fetch: options.providers.fetch }),
+        ...(this.#diagnosticsEnabled
+          ? {
+              diagnostics: (counters: Readonly<LiveSessionCounters>) => {
+                this.#providerCounters = counters;
+              },
+            }
+          : {}),
+      });
+    } else {
+      providers = options.providers.resolver;
+    }
+
+    this.#engine = new SessionEngine({ profile: profile.value, voice, providers, policy: this.consent, clock });
+    this.#unsubscribe = this.#engine.subscribe((event) => {
+      this.#onEngineEvent(event);
+    });
+  }
+
+  /** Open a session now. Progress arrives as events. */
+  start(): HostStartResult {
+    return this.#shutdown === undefined ? this.#engine.start() : { accepted: false, reason: "shut_down" };
+  }
+
+  /** Enter local standby: wake detection only (none with manual wake), nothing leaves the device. */
+  standby(): boolean {
+    return this.#shutdown === undefined && this.#engine.arm();
+  }
+
+  /** Leave local standby and end any session. */
+  leaveStandby(): Promise<void> {
+    return this.#engine.disarm();
+  }
+
+  /** End the session (also the spoken "sleep"). Standby stays as it was. Repeated calls share one end. */
+  stop(): Promise<void> {
+    return this.#engine.stop();
+  }
+
+  /** Close capture, wake detection included, and end any session. */
+  mute(): Promise<void> {
+    return this.#engine.mute();
+  }
+
+  unmute(): void {
+    if (this.#shutdown === undefined) {
+      this.#engine.unmute();
+    }
+  }
+
+  /** Stop the reply that is playing (also the spoken "stop talking"). The session continues. */
+  stopTalking(): boolean {
+    const owner = this.#live;
+    return owner !== undefined && this.#stopTalking(owner);
+  }
+
+  /** Record a client interaction as session activity (keeps an attended session from idling). */
+  interact(): void {
+    this.#engine.interact();
+  }
+
+  status(): ConversationStatus {
+    const snapshot = this.#engine.snapshot();
+    return Object.freeze({
+      state: snapshot.state,
+      session: this.#live?.id ?? null,
+      standby: snapshot.armed,
+      muted: snapshot.muted,
+      userSpeaking: snapshot.userSpeaking,
+      assistantAudible: snapshot.playbackPending,
+      waitingForReply: this.#live?.wait.waiting ?? false,
+      openWork: snapshot.openWork,
+      lastEnd: this.#lastEnd,
+      shutDown: this.#shutdown !== undefined,
+    });
+  }
+
+  /** Numeric diagnostics, or `null` while the profile has diagnostics off. */
+  diagnostics(): ConversationDiagnostics | null {
+    if (!this.#diagnosticsEnabled) {
+      return null;
+    }
+    const snapshot = this.#engine.snapshot();
+    let voice: VoiceMetrics | null = null;
+    try {
+      voice = this.#voiceMetrics === undefined ? null : { ...this.#voiceMetrics() };
+    } catch {
+      voice = null;
+    }
+    return Object.freeze({
+      engine: Object.freeze({
+        generation: snapshot.generation,
+        openWork: snapshot.openWork,
+        transcriptBytes: snapshot.transcriptBytes,
+        transcriptEntries: snapshot.transcriptEntries,
+        staleEvents: snapshot.staleEvents,
+        lateConnections: snapshot.lateConnections,
+        faults: snapshot.faults,
+      }),
+      voice,
+      provider: this.#providerCounters,
+      host: Object.freeze({
+        controls: Object.freeze({ ...this.#controlCounters }),
+        waitNotices: this.#waitCounters.notices,
+        eventsDropped: this.#feed.dropped,
+        sessionEndHookFaults: this.#hookFaults,
+        listenerFaults: this.#listenerFaults,
+        voiceFaults: this.#voiceFaults,
+      }),
+    });
+  }
+
+  /** Synchronous listener. It must return quickly; exceptions are contained and counted. */
+  subscribe(listener: ConversationListener): () => void {
+    if (this.#listeners.size >= MAX_LISTENERS) {
+      throw new RangeError("too many conversation listeners");
+    }
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  }
+
+  /**
+   * The bounded event feed for a nonblocking client: one reader, oldest events dropped and
+   * counted when it falls behind. Read `status()` for the current state at any time.
+   */
+  events(): AsyncIterable<ConversationEvent> {
+    return this.#feed;
+  }
+
+  /**
+   * Run `hook` synchronously whenever a session is invalidated, for example
+   * `executor.endSession`. It runs before provider close completes and must not block.
+   */
+  onSessionEnd(hook: SessionEndHook): () => void {
+    if (this.#hooks.size >= MAX_SESSION_END_HOOKS) {
+      throw new RangeError("too many session end hooks");
+    }
+    this.#hooks.add(hook);
+    return () => {
+      this.#hooks.delete(hook);
+    };
+  }
+
+  /**
+   * Leave standby, end any session within the close deadlines, then close local voice once
+   * (waiting at most 4 s). Idempotent: the shared completion is published before any callback
+   * runs, so a nested call from a listener or session-end hook returns the same promise. Later
+   * commands are refused.
+   */
+  shutdown(): Promise<void> {
+    if (this.#shutdown === undefined) {
+      let settle: () => void = () => undefined;
+      this.#shutdown = new Promise<void>((resolve) => {
+        settle = resolve;
+      });
+      // Runs synchronously up to its first await: session revocation is not deferred.
+      void this.#shutDown().finally(settle);
+    }
+    return this.#shutdown;
+  }
+
+  async #shutDown(): Promise<void> {
+    try {
+      await this.#engine.disarm();
+    } finally {
+      await this.#closeVoiceOnce();
+      this.#unsubscribe();
+      this.#feed.close();
+      this.#listeners.clear();
+      this.#hooks.clear();
+    }
+  }
+
+  /** Close local voice once; a close that fails or does not settle in time is counted. */
+  #closeVoiceOnce(): Promise<void> {
+    const close = this.#closeVoice;
+    if (close === undefined) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      const fault = (): void => {
+        this.#voiceFaults++;
+        resolve();
+      };
+      const timer = this.#clock.setTimer(VOICE_CLOSE_MS, fault);
+      const settle = (closed: boolean): void => {
+        timer.cancel();
+        if (closed) {
+          resolve();
+        } else {
+          fault();
+        }
+      };
+      try {
+        close().then(
+          () => {
+            settle(true);
+          },
+          () => {
+            settle(false);
+          },
+        );
+      } catch {
+        settle(false);
+      }
+    });
+  }
+
+  #onEngineEvent(event: SessionEvent): void {
+    switch (event.type) {
+      case "state":
+        if (event.state === "connecting" && event.session !== null) {
+          this.#live = this.#openSession(event.session);
+        } else if (event.state === "revoking" && event.session !== null) {
+          this.#sessionInvalidated(event.session, event.reason);
+        }
+        this.#emit({ type: "state", state: event.state, reason: event.reason, session: event.session });
+        return;
+      case "transcript": {
+        const owner = this.#owner(event.session);
+        if (owner === undefined) {
+          return;
+        }
+        // Session state first, publication last: a listener may end this session, and nothing
+        // of it may run after that.
+        if (event.speaker === "assistant") {
+          owner.wait.assistantOutput();
+        } else {
+          owner.controls.userText(event.text);
+          this.#userTextTurn(owner);
+        }
+        if (this.#isCurrent(owner)) {
+          this.#emit({ type: "transcript", session: owner.id, speaker: event.speaker, text: event.text }, owner);
+        }
+        return;
+      }
+      case "activity": {
+        const owner = this.#owner(event.session);
+        if (owner === undefined) {
+          return;
+        }
+        this.#onActivity(owner, event.activity);
+        if (this.#isCurrent(owner)) {
+          this.#emit({ type: "activity", session: owner.id, activity: event.activity }, owner);
+        }
+        return;
+      }
+      case "ended":
+        this.#lastEnd = Object.freeze({
+          session: event.session,
+          reason: event.reason,
+          failure: event.failure,
+          finalization: event.finalization,
+        });
+        this.#emit({ type: "ended", ...this.#lastEnd });
+        return;
+    }
+  }
+
+  #openSession(id: number): HostSession {
+    const owner: HostSession = {
+      id,
+      speechBoundaries: false,
+      controls: new PhraseControls(this.#clock, this.#controlCounters, (control) => {
+        this.#onControl(owner, control);
+      }),
+      wait: new ReplyWait(this.#clock, this.#waitCounters, (waiting, outcome) => {
+        if (waiting || outcome === null) {
+          this.#emit({ type: "waiting", session: owner.id, waiting: true }, owner);
+        } else {
+          // The end of a notice is a lifecycle notification: every listener that may have shown it
+          // must learn that it ended, even after the session ended.
+          this.#emit({ type: "waiting", session: owner.id, waiting: false, outcome });
+        }
+      }),
+    };
+    return owner;
+  }
+
+  #owner(session: number): HostSession | undefined {
+    const owner = this.#live;
+    return owner?.id === session ? owner : undefined;
+  }
+
+  #isCurrent(owner: HostSession): boolean {
+    return this.#live === owner;
+  }
+
+  /**
+   * What user text means for the turn.
+   * - While a confirmed local speech segment is open, that segment is the turn: it opened the
+   *   turn and its end closes it. Text, including a delayed fragment after an early answer, never
+   *   changes it.
+   * - Once the session has reported a typed end of local speech, local speech owns every turn.
+   * - Otherwise (no local speech evidence) the text marks the turn. Text that arrives while
+   *   assistant audio is audible belongs to the turn being answered, so it never opens an
+   *   unanswered one.
+   */
+  #userTextTurn(owner: HostSession): void {
+    if (owner.speechBoundaries) {
+      return;
+    }
+    const snapshot = this.#engine.snapshot();
+    if (snapshot.userSpeaking || snapshot.playbackPending) {
+      return;
+    }
+    if (owner.wait.answered) {
+      owner.wait.userTurnStarted();
+    }
+    owner.wait.userTurnEnded();
+  }
+
+  #onActivity(owner: HostSession, activity: SessionActivity): void {
+    switch (activity) {
+      case "user-speech-started":
+        owner.controls.speechStarted();
+        owner.wait.userTurnStarted();
+        return;
+      case "user-speech-ended":
+        owner.speechBoundaries = true;
+        owner.controls.speechEnded();
+        owner.wait.userTurnEnded();
+        return;
+      case "assistant-audible":
+        owner.wait.assistantOutput();
+        return;
+      case "assistant-drained":
+        return;
+    }
+  }
+
+  /**
+   * Synchronous end of every per-session state, run as the engine invalidates the session. The
+   * session stops being current before any callback runs, so nothing it triggers can reach it
+   * or its replacement.
+   */
+  #sessionInvalidated(session: number, reason: StateReason): void {
+    const owner = this.#owner(session);
+    this.#live = undefined;
+    this.#feed.purge((queued) => queued.type === "transcript" && queued.session === session);
+    if (owner !== undefined) {
+      owner.controls.clear();
+      owner.wait.close(reason === "mute" ? "muted" : "ended");
+    }
+    for (const hook of [...this.#hooks]) {
+      try {
+        hook(session);
+      } catch {
+        this.#hookFaults++;
+      }
+    }
+  }
+
+  #onControl(owner: HostSession, control: SpokenControl): void {
+    if (!this.#isCurrent(owner)) {
+      return;
+    }
+    this.#emit({ type: "control", session: owner.id, control }, owner);
+    if (!this.#isCurrent(owner)) {
+      return; // a listener already ended this session
+    }
+    if (control === "sleep") {
+      void this.#engine.stop();
+    } else {
+      this.#stopTalking(owner);
+    }
+  }
+
+  #stopTalking(owner: HostSession): boolean {
+    owner.wait.cancel();
+    return this.#isCurrent(owner) && this.#engine.silenceReply();
+  }
+
+  #onVoiceFault(fault: VoiceFault): void {
+    this.#voiceFaults++;
+    // Act before publishing, so a listener cannot redirect the fault to another session.
+    if (fault.source === "wake") {
+      // The detector stopped; leave standby so status never shows a wake that cannot fire.
+      void this.#engine.disarm();
+    } else {
+      void this.#engine.deviceFailed();
+    }
+    this.#emit({ type: "fault", source: fault.source });
+  }
+
+  /**
+   * Publish to the feed, then to each listener. A session-scoped event (`owner` given: transcript,
+   * activity, control, a shown waiting notice) stops reaching listeners as soon as an earlier
+   * listener ends its session; the feed copy of a transcript is removed by that same
+   * invalidation. Lifecycle events (state, ended, the end of a notice, faults) reach every
+   * listener.
+   */
+  #emit(event: ConversationEvent, owner?: HostSession): void {
+    this.#feed.push(event);
+    for (const listener of [...this.#listeners]) {
+      if (owner !== undefined && !this.#isCurrent(owner)) {
+        return;
+      }
+      try {
+        listener(event);
+      } catch {
+        this.#listenerFaults++;
+      }
+    }
+  }
+}

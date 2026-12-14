@@ -79,6 +79,7 @@ export type SessionEvent =
       readonly session: number | null;
     }
   | { readonly type: "transcript"; readonly session: number; readonly speaker: Speaker; readonly text: string }
+  | { readonly type: "activity"; readonly session: number; readonly activity: SessionActivity }
   | {
       readonly type: "ended";
       readonly session: number;
@@ -89,6 +90,15 @@ export type SessionEvent =
 
 export type SessionListener = (event: SessionEvent) => void;
 
+/**
+ * Typed boundaries of local activity, emitted once per transition, never per frame:
+ * - `user-speech-started` / `user-speech-ended`: a confirmed local speech segment began or
+ *   ended. Only adapters that report `speech-ended` produce the end boundary.
+ * - `assistant-audible` / `assistant-drained`: audible playback began, or every audible sample
+ *   played or was discarded.
+ */
+export type SessionActivity = "user-speech-started" | "user-speech-ended" | "assistant-audible" | "assistant-drained";
+
 /** Numeric state only; no text, identifiers or destinations beyond the configured route. */
 export interface EngineSnapshot {
   readonly state: EngineState;
@@ -98,6 +108,8 @@ export interface EngineSnapshot {
   readonly destination: ProviderDestination | null;
   readonly openWork: number;
   readonly playbackPending: boolean;
+  /** A confirmed local speech segment is in progress. */
+  readonly userSpeaking: boolean;
   readonly transcriptBytes: number;
   readonly transcriptEntries: number;
   /** Events and late results dropped because their session had ended. */
@@ -138,6 +150,7 @@ interface LiveSession {
   started: boolean;
   lastActivityAt: number;
   playbackPending: boolean;
+  userSpeaking: boolean;
   failure: ProviderFailure | null;
 }
 
@@ -298,6 +311,35 @@ export class SessionEngine {
     }
   }
 
+  /**
+   * Stop the reply that is playing in the active session, for example on a spoken "stop talking":
+   * the device playback discards queued audio and, when it supports a hold, the rest of that
+   * reply. Never ends the session. Returns `false` when no started session has playback.
+   */
+  silenceReply(): boolean {
+    const live = this.#live;
+    const playback = live?.started === true ? live.playback : undefined;
+    if (live === undefined || playback === undefined) {
+      return false;
+    }
+    this.#safely(() => {
+      if (typeof playback.silence === "function") {
+        playback.silence();
+      } else {
+        playback.flush();
+      }
+    });
+    return this.#isCurrent(live);
+  }
+
+  /**
+   * The host learned that session capture or playback failed after it opened (the adapter's
+   * asynchronous fault report). Ends the session with `device_failed`; repeated calls share it.
+   */
+  deviceFailed(): Promise<void> {
+    return this.#live === undefined ? this.#settled() : this.#end("device_failed");
+  }
+
   /** Open pending work for the active session, for example a job. See {@link WorkTicket}. */
   beginWork(): WorkTicket | undefined {
     return this.#live === undefined ? undefined : this.#beginWork(this.#live);
@@ -318,6 +360,7 @@ export class SessionEngine {
       destination: live?.destination ?? null,
       openWork: live?.work.size ?? 0,
       playbackPending: live?.playbackPending ?? false,
+      userSpeaking: live?.userSpeaking ?? false,
       transcriptBytes: live?.transcript.bytes ?? 0,
       transcriptEntries: live?.transcript.size ?? 0,
       staleEvents: this.#staleEvents,
@@ -371,6 +414,7 @@ export class SessionEngine {
       started: false,
       lastActivityAt: now,
       playbackPending: false,
+      userSpeaking: false,
       failure: null,
     };
     this.#live = live;
@@ -519,11 +563,26 @@ export class SessionEngine {
       this.#staleEvents++;
       return;
     }
+    let boundary: SessionActivity | undefined;
     switch (signal) {
       case "speech":
+        if (!live.userSpeaking) {
+          live.userSpeaking = true;
+          boundary = "user-speech-started";
+        }
+        break;
+      case "speech-ended":
+        if (!live.userSpeaking) {
+          return;
+        }
+        live.userSpeaking = false;
+        boundary = "user-speech-ended";
         break;
       case "playback-audible":
-        live.playbackPending = true;
+        if (!live.playbackPending) {
+          live.playbackPending = true;
+          boundary = "assistant-audible";
+        }
         break;
       case "playback-drained":
         // Only the end of audible playback is activity.
@@ -531,11 +590,16 @@ export class SessionEngine {
           return;
         }
         live.playbackPending = false;
+        boundary = "assistant-drained";
         break;
       default:
         return;
     }
     this.#touch(live);
+    // Boundaries only before the provider confirmed the session would describe no conversation.
+    if (boundary !== undefined && live.started) {
+      this.#emit({ type: "activity", session: live.generation, activity: boundary });
+    }
   }
 
   #beginWork(live: LiveSession): WorkTicket | undefined {

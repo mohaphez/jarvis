@@ -1,0 +1,148 @@
+# @jarvis/conversation
+
+Plain voice conversation for Jarvis with zero modules. The package composes the session engine
+(`@jarvis/core`), local voice (`@jarvis/voice`), voice provider routes (`@jarvis/providers`) and
+consent with consent-bound credentials (`@jarvis/security`). No reasoning model, catalog, tool,
+job or tutor takes part. The provider adapter's `CONVERSATION_INSTRUCTIONS` is the single
+conversation identity. It covers a brief introduction on first use or on request, English and
+Persian, follow-ups and plain refusals for browsing, accounts and actions.
+
+The client owns the terminal, control sockets, persistent configuration and key setup. In this
+version that client is the CLI (U1).
+
+## Create
+
+```ts
+import { ConversationHost } from "@jarvis/conversation";
+import { SecretServiceCredentials } from "@jarvis/security";
+
+const host = new ConversationHost({
+  profile, // a validated @jarvis/configuration Profile with a voice destination
+  voice: { kind: "linux", options: { wake: { mode: "manual" } } }, // LinuxVoiceOptions without onFault
+  providers: { kind: "live", credentials: new SecretServiceCredentials() },
+  consentPrompt, // optional trusted local ConsentPrompt; without it only host.consent.grant(...) allows
+});
+```
+
+- `voice`:
+  - `{ kind: "linux", options }`: the host supplies `onFault` and closes the adapter at
+    shutdown.
+  - `{ kind: "injected", voice, close?, metrics? }`: any `LocalVoice`, for offline journeys.
+- `providers`:
+  - `{ kind: "live", credentials, fetch? }`: the published routes. The host calls
+    `credentials.reader(host.consent)`, so a key is released only while consent covers the
+    exact destination. `fetch` replaces signaling transport for offline journeys.
+  - `{ kind: "injected", resolver }`: any `VoiceProviderResolver`.
+- `clock`: an optional `MonotonicClock`. All timers use it.
+
+The constructor throws a `TypeError` for an invalid profile and lets `VoiceError` from
+`createLinuxVoice` propagate.
+
+## Commands
+
+| Call | Effect |
+| --- | --- |
+| `start(): HostStartResult` | Open a session now. Refused with `muted`, `busy`, `not_configured`, `provider_unavailable`, `interrupted` or, after shutdown, `shut_down`. Consent is checked before any device opens. |
+| `standby(): boolean` | Arm local wake. With manual wake, standby opens no microphone. A wake opens one session. |
+| `leaveStandby(): Promise<void>` | Disarm wake and end any session. |
+| `stop(): Promise<void>` | End the session, which is also what the spoken "sleep" does. Standby stays as it was. Repeated calls share one end. |
+| `mute(): Promise<void>` / `unmute(): void` | Mute closes capture, wake included, and ends any session. Unmute never starts one. |
+| `stopTalking(): boolean` | Stop the reply that is playing, which is also what the spoken "stop talking" does. The session continues. |
+| `interact(): void` | Count a client interaction as activity. |
+| `shutdown(): Promise<void>` | Leave standby and end the session synchronously (revocation is not deferred), wait for provider close within its deadlines (at most 3 s), close voice exactly once (waiting at most 4 s; a hung or failed close is counted), then close the event feed and drop listeners and hooks. The shared completion is published before any callback runs, so a nested call from a listener, session-end hook or voice close returns the same promise. |
+
+## State, events and hooks
+
+- `status(): ConversationStatus` is always safe to show. It has no text or identifiers:
+  `state`, `session`, `standby`, `muted`, `userSpeaking`, `assistantAudible`,
+  `waitingForReply`, `openWork`, `lastEnd` and `shutDown`.
+  - `lastEnd` has `session`, `reason`, `failure` and `finalization`.
+  - `finalization` is `confirmed`, `unconfirmed` (the provider did not acknowledge the close in
+    time) or `not_connected`.
+- `diagnostics(): ConversationDiagnostics | null` returns numeric counters only, and only when
+  the profile enables diagnostics:
+  - engine: generation, open work, transcript size, stale events, late connections and faults;
+  - Linux voice metrics;
+  - the last live provider session's counters;
+  - host: control counts, wait notices, dropped events, hook, listener and voice faults.
+- `events(): AsyncIterable<ConversationEvent>` is a bounded feed for a nonblocking terminal.
+  - It has one reader and holds 64 events (`FEED_CAPACITY`).
+  - Producing never waits. A reader that falls behind loses the oldest events, and the drops
+    are counted.
+  - When a session ends, its queued transcript text is removed.
+- `subscribe(listener)` adds a synchronous listener, up to 16. Exceptions are contained and
+  counted.
+- `onSessionEnd(hook)` runs `hook(session)` synchronously when a session is invalidated, before
+  the provider close completes. For example: `host.onSessionEnd((s) => executor.endSession(s))`.
+  Up to 8 hooks.
+
+`ConversationEvent` types:
+
+- `state`: the engine state and its reason.
+- `transcript`: private text. Keep it in memory only.
+- `activity`: `user-speech-started`, `user-speech-ended`, `assistant-audible` or
+  `assistant-drained`. Emitted once per transition.
+- `waiting`: `{ waiting: true }`, then `{ waiting: false, outcome }`, where `outcome` is
+  `answered`, `cancelled`, `muted` or `ended`.
+- `control`: `sleep` or `stop-talking`.
+- `fault`: the voice fault source.
+- `ended`: the same fields as `lastEnd`.
+
+## Behavior
+
+- **Waiting notice:** shown 2 s (`REPLY_NOTICE_MS`) after a user turn ended without any reply.
+  - A turn opens when local speech starts and ends at the typed end of local speech.
+  - Assistant audio or text marks the open turn answered, even when it arrives before the end
+    of the turn is known (a quick reply inside the speech detector's quiet hangover, or text that
+    lags its audio). An answered turn never starts the notice.
+  - While a confirmed local speech segment is open, that segment is the turn. User text,
+    including a delayed fragment after an early answer, never changes it; the end of local
+    speech decides.
+  - Only when the adapter reports no local speech, the user's text marks the turn. Text that
+    arrives while assistant audio is audible belongs to the turn being answered and never opens
+    an unanswered one.
+  - Assistant output ends the notice as `answered`. The user speaking again, or "stop talking",
+    ends it as `cancelled`. A session end ends it as `muted` or `ended`.
+  - One timer at most. Nothing fires after the session ends.
+- **Spoken controls:** user transcript text only, never assistant text.
+  - A phrase completes 400 ms after its last fragment, once local speech has ended. Speech that
+    resumes first extends the same phrase.
+  - The whole normalized phrase must equal one control phrase:
+    - sleep: "sleep", "go to sleep", "بخواب", "برو بخواب", "برو به خواب", "برو به حالت خواب";
+    - stop talking: "stop talking", "حرف نزن", "دیگه حرف نزن", "صحبت نکن", "دیگه صحبت نکن",
+      "ساکت شو".
+  - A leading or trailing "Jarvis" or "please" (including "جارویس" and "لطفا") is ignored, as are
+    punctuation, case and Arabic letter variants.
+  - Negated, longer or partial phrases never match. A phrase over 96 characters or
+    32 fragments is never a control, so a burst cannot leave a control-shaped suffix.
+  - Controls only reduce activity. No other action is ever taken from a transcript.
+- **Faults:**
+  - A capture or playback fault ends the session as `device_failed`.
+  - A wake fault leaves standby, so status never shows a wake that cannot fire.
+- **Session end:** when the engine invalidates a session, the host first stops treating it as
+  current. Then it removes queued transcript text, closes that session's controls and waiting
+  notice for good, and runs the session hooks, all synchronously.
+- **Session ownership:** controls, waiting notices and their timers belong to one session.
+  Session state is updated before an event is published, and every step after an external
+  callback (a listener, a hook) checks that its session is still current.
+  - Session-scoped events (transcript, activity, control, a shown waiting notice) stop reaching
+    the remaining listeners as soon as one listener ends the session.
+  - Lifecycle events (state, ended, the end of a waiting notice, faults) still reach every
+    listener.
+  - A listener that ends a session therefore cannot let that session's text, timers or controls
+    reach anyone afterwards, or reach a replacement session.
+
+## Limits
+
+- **Live provider sessions are not verified.** Every journey so far used synthetic voice,
+  synthetic providers or an injected signaling transport.
+- **The waiting delay and control phrase gap are first estimates.**
+- **An adapter that reports speech but never its end gets no waiting notices after its first
+  speech.** Its speech segment never closes, and text does not override an open segment. The
+  failure is a missing notice, never a false one.
+- **Without local speech evidence, a late fragment can still read as a new question.**
+  If a user text fragment arrives after a text-only or already finished answer, it opens a new
+  unanswered turn, and the notice can show until the next output.
+- **A negation split from its command by a long pause can still match.** For example, "don't",
+  then more than 400 ms of quiet after local speech ends, then "stop talking". The two parts
+  are separate utterances.

@@ -38,6 +38,8 @@ export interface LiveSessionCounters {
   interruptionFlushes: number;
   /** Interruptions found while no assistant audio was queued, so nothing was flushed. */
   interruptionsWithoutAudio: number;
+  /** Timed interruptions not acted on because local playback owns interruption (`local-speech`). */
+  interruptionsLeftToLocal: number;
   /** User fragments without timing, which never count as new speech. */
   untimedUserFragments: number;
   /** Close paths where the peer did not confirm media revocation in time and was killed. */
@@ -66,9 +68,10 @@ type Phase = "connecting" | "active" | "closing" | "ended";
  *   naming the session the answer created; anything else ends the attempt.
  * - No capture frame is read or sent before `started`, and none after close begins.
  * - Remote audio is played only while active; earlier or later frames are dropped.
- * - Interruption is decided from transcript timing by {@link ReplyInterruption}; queued
- *   assistant audio is flushed only then. Untimed fragments never flush; local speech
- *   handling (V1) owns what transcript timing cannot show.
+ * - When the session playback is the interruption authority (`local-speech`), transcripts never
+ *   flush it: a delayed user transcript can arrive after a newer answer was queued. Otherwise
+ *   interruption is decided from transcript timing by {@link ReplyInterruption}; queued
+ *   assistant audio is flushed only then, and untimed fragments never flush.
  */
 export class LiveSession implements VoiceConnection {
   readonly counters: LiveSessionCounters = {
@@ -80,6 +83,7 @@ export class LiveSession implements VoiceConnection {
     playbackDropped: 0,
     interruptionFlushes: 0,
     interruptionsWithoutAudio: 0,
+    interruptionsLeftToLocal: 0,
     untimedUserFragments: 0,
     mediaRevokeKills: 0,
     mediaSentAfterRevoke: 0,
@@ -264,6 +268,11 @@ export class LiveSession implements VoiceConnection {
       return;
     }
     if (!this.#interruption.observe(speaker, startMs)) {
+      return;
+    }
+    if (this.#request.playback.interruption === "local-speech") {
+      // Confirmed local speech already decided this at the capture/playback boundary.
+      this.counters.interruptionsLeftToLocal++;
       return;
     }
     if (!this.#assistantAudioQueued) {

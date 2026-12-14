@@ -53,13 +53,26 @@ output and reply delay. The adapter never logs them or any audio.
   - Playback counts as drained once every queued audible sample has played and 200 ms of
     silence followed. This holds even when the provider keeps sending silent frames, so the
     session's idle timeout still applies.
-- **Local interruption:** local speech that overlaps audible playback interrupts it once per
-  speech segment. That happens when speech starts with audible audio queued, or when audible
-  audio arrives while the user is already speaking. The queue is discarded. Incoming audio is
-  then discarded until local speech has ended and no audible frame has arrived for 500 ms.
-  Silent frames do not extend that wait. A provider `flush` empties the queue but does not end
-  the interruption. A new reply that starts sooner than 500 ms after the user stops speaking is
-  discarded too, because raw audio frames do not show where a new reply begins.
+- **Local interruption:** the adapter is the session's only interruption authority on this path
+  (`interruption: "local-speech"`), so provider adapters do not flush playback on transcripts.
+  - The user counts as voicing for 60 ms after each confirmed speech frame. Voicing while audible
+    audio is queued, or audible audio arriving while the user is voicing, interrupts it: the
+    queue is discarded and incoming audio is held. The order of a provider flush and the speech
+    onset does not matter.
+  - The 200 ms quiet hangover that ends a speech segment is not voicing, so a reply that starts
+    right after the user stops talking plays.
+  - The hold never ends during local speech. After speech ends it ends on the first frame that
+    follows 200 ms without audible input when the interrupted reply had already gone quiet by
+    the end of speech, or 500 ms when that reply was still arriving after speech ended. Silent
+    frames never extend either wait. A provider `flush` empties the queue but does not end the
+    hold.
+  - `silence()` (the engine's `silenceReply`, used for a spoken "stop talking") holds the
+    reply that is playing the same way.
+  - Each confirmed speech segment's end is reported as `speech-ended`.
+  - Residual: raw audio frames carry no reply identity. An interrupted reply that pauses for
+    200 ms or more across the end of local speech and then resumes plays as if it were new.
+    A new reply that starts while the user is still voicing, and then continues without a
+    500 ms pause, stays held.
 - **Faults:** `onFault` is called once per resource for each of these:
   - pw-cat exits;
   - no capture frame arrives within 3 s of start, or within 500 ms after the previous one;
@@ -87,6 +100,8 @@ thread, offline.
   detection is energy based. Neither has been verified with real speakers, microphones or
   rooms, and loud steady background noise can count as speech for a few seconds.
 - **No provider cancellation.** A local interruption cannot cancel the provider's reply through
-  the current core ports. The provider's own turn detection must cancel it.
+  the current core ports. The provider's own turn detection must cancel it. The hold thresholds
+  (60 ms voicing, 200 and 500 ms quiet) were chosen with synthetic streams; real provider gaps
+  are not verified.
 - **Shared clock.** Playback is clocked by capture. If the microphone and speaker run on
   separate hardware clocks, they drift slowly. pw-cat's own buffering adds latency.
