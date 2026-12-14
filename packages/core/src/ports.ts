@@ -24,14 +24,29 @@ export interface AudioFrame {
 
 /**
  * Local activity the voice adapter reports for the current session. Only real signals count:
- * - `speech`: voice activity detected on local capture. Silent frames are never reported.
+ * - `speech`: voice activity detected on local capture. Silent frames are never reported. The
+ *   first `speech` after the session opened or after `speech-ended` starts a speech segment.
+ * - `speech-ended`: the confirmed local speech segment ended (the adapter's own quiet rule).
+ *   Once per segment. An adapter that cannot tell where speech ends never reports it; its
+ *   sessions then have no typed speech boundary.
  * - `playback-audible`: a non-silent frame was queued for playback.
  * - `playback-drained`: queued playback finished or was flushed. It counts as activity only
  *   when it ends audible playback reported earlier; a drain of silent-only or empty queues,
  *   or a repeated drain, changes nothing.
  * Reporting is a cheap in-memory update; adapters may call it once per frame.
  */
-export type ActivitySignal = "speech" | "playback-audible" | "playback-drained";
+export type ActivitySignal = "speech" | "speech-ended" | "playback-audible" | "playback-drained";
+
+/**
+ * Who stops assistant audio when the user talks over it.
+ * - `local-speech`: the playback adapter itself discards queued and continuing reply audio on
+ *   confirmed local speech at the capture/playback boundary. It is the only interruption
+ *   authority: provider adapters must not flush playback on transcript evidence, because a
+ *   delayed transcript can arrive after a newer answer was queued.
+ * - `provider`: the playback adapter has no local speech evidence; the provider adapter may
+ *   flush on its own evidence, such as transcript timing.
+ */
+export type InterruptionAuthority = "local-speech" | "provider";
 
 /** Bound to one session. Calls after that session ended are ignored. */
 export type ActivitySink = (signal: ActivitySignal) => void;
@@ -43,9 +58,17 @@ export interface AudioCapture extends Releasable {
 
 /** Session playback. `flush` discards queued audio immediately; `release` closes the output. */
 export interface AudioPlayback extends Releasable {
+  /** Absent means `provider`. See {@link InterruptionAuthority}. */
+  readonly interruption?: InterruptionAuthority;
   /** Queue a frame. Returns `false` when the bounded queue dropped it. */
   enqueue(frame: AudioFrame): boolean;
   flush(): void;
+  /**
+   * Stop the reply that is playing: discard queued audio and keep discarding that reply's
+   * continuing audio, as for a local interruption. Synchronous and idempotent. Adapters without
+   * a hold omit it; the engine then only flushes.
+   */
+  silence?(): void;
 }
 
 /**
@@ -111,6 +134,8 @@ export interface SessionCapture {
  * invalidated, `enqueue` returns `false` and queues nothing. The engine owns release.
  */
 export interface SessionPlayback {
+  /** Copied from the device playback when the session opened; `provider` when it declared none. */
+  readonly interruption: InterruptionAuthority;
   enqueue(frame: AudioFrame): boolean;
   /** Discard queued audio, for example on interruption. */
   flush(): void;

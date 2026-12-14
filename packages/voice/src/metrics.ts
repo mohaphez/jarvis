@@ -19,9 +19,9 @@ export interface VoiceMetrics {
   playbackWriteDrops: number;
   /** Times audio returned after the queue ran empty inside a playback burst. */
   underruns: number;
-  /** Local interruptions: local speech overlapping audible playback, at most one per speech segment. */
+  /** Local interruptions: the user voicing while audible playback is queued or arriving. */
   interruptions: number;
-  /** Playback frames discarded after a local interruption until speech ended and audible input paused 500 ms. */
+  /** Playback frames discarded by the interruption or "stop talking" hold until it reopened (see session.ts). */
   interruptedDrops: number;
   /** Queued playback at the last render, in milliseconds. */
   bufferedMs: number;

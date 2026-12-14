@@ -10,13 +10,26 @@ import { SpeechDetector } from "./speech.js";
 
 /** Captured frames waiting for the consumer: 100 ms. Older frames are dropped first. */
 const CAPTURE_QUEUE_FRAMES = 5;
-/**
- * After a local interruption, incoming audio is the stale reply until local speech has ended
- * and no audible frame has arrived for this long. Silent frames never extend it.
- */
-const INTERRUPTION_GAP_MS = 500;
 /** Rendered silence after the last audible sample that counts as the end of audible playback: 200 ms. */
 const DRAIN_TAIL_TICKS = PLAYOUT.maxReserveFrames;
+/**
+ * Incoming quiet that ends a reply stream: the same 200 ms of silence that ends audible playback.
+ * Used after an interruption when the interrupted reply had already stopped by the time local
+ * speech ended (see {@link SessionPlayback}).
+ */
+const REPLY_END_QUIET_MS = DRAIN_TAIL_TICKS * AUDIO_FORMAT.frameMs;
+/**
+ * After an interruption whose reply kept arriving past the end of local speech, incoming audio
+ * is that stale reply until no audible frame has arrived for this long. Silent frames never
+ * extend it.
+ */
+const INTERRUPTION_GAP_MS = 500;
+/**
+ * Local speech counts as the user actually voicing for 60 ms after the latest confirmed speech
+ * frame: the onset length, so brief dips inside a word still count. The rest of the detector's
+ * 200 ms quiet hangover does not, so a reply that starts just after the user stopped plays.
+ */
+const VOICING_WINDOW_MS = 3 * AUDIO_FORMAT.frameMs;
 
 type FrameResult = IteratorResult<AudioFrame, undefined>;
 const DONE: IteratorReturnResult<undefined> = Object.freeze({ done: true, value: undefined });
@@ -51,6 +64,7 @@ export class SessionAudio {
   #captureReleased = false;
   #failed: VoiceError | undefined;
   #playback: SessionPlayback | undefined;
+  /** For the reply-delay metric only: cleared at the first audible frame after speech. */
   #speechEndedAt: number | undefined;
 
   constructor(devices: SessionDevices, activity: ActivitySink) {
@@ -112,16 +126,13 @@ export class SessionAudio {
     if (speech.speech) {
       metrics.speechFrames++;
       this.#speechEndedAt = undefined;
-      if (speech.onset) {
-        this.#playback?.localSpeech(true);
-        if (playback?.audible === true) {
-          playback.interrupt();
-        }
-      }
+      this.#playback?.localVoice(performance.now());
       this.#activity("speech");
     } else if (speech.ended) {
-      this.#speechEndedAt = performance.now();
-      this.#playback?.localSpeech(false);
+      const endedAt = performance.now();
+      this.#speechEndedAt = endedAt;
+      this.#playback?.localSpeechEnded(endedAt);
+      this.#activity("speech-ended");
     }
 
     const waiting = this.#waiting;
@@ -201,7 +212,7 @@ export class SessionAudio {
     this.#echo.clear();
     this.#speech.clear();
     this.#speechEndedAt = undefined;
-    this.#playback?.localSpeech(false);
+    this.#playback?.localSpeechCleared();
   }
 
   #closedIfDone(): void {
@@ -231,14 +242,24 @@ export class SessionAudio {
  * silence followed, whether the transport keeps sending silent frames or nothing at all; or
  * at once when a flush or interruption discards queued audible audio.
  *
- * Interruption gate: the gate closes, once per local speech segment, when speech onset finds
- * audible audio queued, or when audible audio arrives while confirmed speech is in progress
- * (for example after a flush emptied the queue before onset); it discards the queue. While
- * closed, every incoming frame is discarded. Silent frames alone never close it. It reopens on
- * the first frame after local speech has ended and no audible frame has arrived for 500 ms;
- * silent frames do not extend that wait. A provider `flush` discards the queue but does not
- * reopen the gate: it does not show that the user stopped speaking or that the stale reply
- * stopped.
+ * This playback is the session's interruption authority (`local-speech`): it decides from
+ * confirmed local speech alone, never from transcripts.
+ *
+ * Interruption gate. It closes and discards the queue when the user is voicing (a confirmed
+ * speech frame within the last 60 ms) while audible audio is queued, or when audible audio
+ * arrives while the user is voicing, whichever comes first, so flush/onset order does not
+ * matter. Silent frames never close it. While closed, every incoming frame is discarded and
+ * each discarded audible frame marks the interrupted stream as still arriving. It never reopens
+ * during local speech. After local speech ends it reopens on the first frame that follows
+ * enough audible-free time:
+ * - 200 ms (the playback drain tail) when the interrupted stream had already gone quiet by the
+ *   end of local speech. The provider stopped the old reply while the user spoke, so audio that
+ *   resumes after the user finished is taken as the new reply.
+ * - 500 ms when the interrupted stream was still arriving after local speech ended. That is the
+ *   old reply carrying on, and it stays suppressed until it pauses that long.
+ * A provider `flush` discards the queue but never reopens the gate. Residual: an old reply
+ * that pauses for 200 ms or more across the end of local speech and then resumes is played as
+ * if new; raw audio carries no reply identity.
  */
 class SessionPlayback implements AudioPlayback {
   readonly exited: Promise<void>;
@@ -256,9 +277,13 @@ class SessionPlayback implements AudioPlayback {
   #audibleUntil = 0;
   /** Silent renders since the last audible one. */
   #silentTicks = 0;
+  readonly interruption = "local-speech";
   #gateClosed = false;
   #lastStaleAudibleAt = 0;
+  /** A confirmed local speech segment is in progress, hangover included. */
   #localSpeech = false;
+  #voicedAt = Number.NEGATIVE_INFINITY;
+  #localSpeechEndedAt: number | undefined;
 
   constructor(devices: SessionDevices, activity: ActivitySink, onReleased: () => void) {
     this.#devices = devices;
@@ -289,14 +314,17 @@ class SessionPlayback implements AudioPlayback {
     }
     const metrics = this.#devices.metrics;
     const audible = !isSilent(frame.samples);
-    if (!this.#gateClosed && this.#localSpeech && audible) {
-      // Audible output while the user is already speaking: the onset found nothing audible
-      // queued (for example after a flush), so the hold starts here, once per speech segment.
-      this.interrupt();
+    if (audible && !this.#gateClosed && this.#localSpeech) {
+      const now = performance.now();
+      if (this.#voicing(now)) {
+        // Audible output while the user is voicing and nothing audible was queued to interrupt
+        // at the speech frame (for example after a flush): the hold starts here.
+        this.interrupt(now);
+      }
     }
     if (this.#gateClosed) {
       const now = performance.now();
-      if (this.#localSpeech || now - this.#lastStaleAudibleAt < INTERRUPTION_GAP_MS) {
+      if (!this.#reopens(now)) {
         // Still the interrupted reply, or the user is still talking. Silence never extends it.
         if (audible) {
           this.#lastStaleAudibleAt = now;
@@ -323,9 +351,32 @@ class SessionPlayback implements AudioPlayback {
     this.#discard();
   }
 
-  /** Local speech segment started or ended (from the capture tick). */
-  localSpeech(active: boolean): void {
-    this.#localSpeech = active;
+  /** A confirmed local speech frame (from the capture tick). */
+  localVoice(now: number): void {
+    this.#localSpeech = true;
+    this.#voicedAt = now;
+    if (!this.#gateClosed && this.#audiblePending) {
+      this.interrupt(now);
+    }
+  }
+
+  /** The local speech segment ended (from the capture tick). */
+  localSpeechEnded(now: number): void {
+    this.#localSpeech = false;
+    this.#localSpeechEndedAt = now;
+  }
+
+  /** Capture closed or failed: no local speech evidence remains. */
+  localSpeechCleared(): void {
+    this.#localSpeech = false;
+    this.#voicedAt = Number.NEGATIVE_INFINITY;
+  }
+
+  /** Stop the reply that is playing (spoken "stop talking"): hold it like an interruption. */
+  silence(): void {
+    if (this.#open && (this.#audiblePending || this.#gateClosed)) {
+      this.#hold(performance.now());
+    }
   }
 
   release(): void {
@@ -339,11 +390,29 @@ class SessionPlayback implements AudioPlayback {
   }
 
   /** Local barge-in: discard queued audio and the rest of the interrupted reply. */
-  interrupt(): void {
+  interrupt(now: number): void {
     this.#devices.metrics.interruptions++;
+    this.#hold(now);
+  }
+
+  #hold(now: number): void {
     this.#gateClosed = true;
-    this.#lastStaleAudibleAt = performance.now();
+    this.#lastStaleAudibleAt = now;
     this.#discard();
+  }
+
+  #voicing(now: number): boolean {
+    return this.#localSpeech && now - this.#voicedAt <= VOICING_WINDOW_MS;
+  }
+
+  /** Whether a closed gate reopens for a frame arriving `now`. See the class comment. */
+  #reopens(now: number): boolean {
+    if (this.#localSpeech) {
+      return false;
+    }
+    const endedAt = this.#localSpeechEndedAt;
+    const staleStoppedFirst = endedAt !== undefined && this.#lastStaleAudibleAt <= endedAt;
+    return now - this.#lastStaleAudibleAt >= (staleStoppedFirst ? REPLY_END_QUIET_MS : INTERRUPTION_GAP_MS);
   }
 
   render(speechEndedAt: number | undefined, openedAt: number): Int16Array {

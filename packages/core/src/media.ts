@@ -1,4 +1,11 @@
-import type { AudioCapture, AudioFrame, AudioPlayback, SessionCapture, SessionPlayback } from "./ports.js";
+import type {
+  AudioCapture,
+  AudioFrame,
+  AudioPlayback,
+  InterruptionAuthority,
+  SessionCapture,
+  SessionPlayback,
+} from "./ports.js";
 
 type FrameResult = IteratorResult<AudioFrame, undefined>;
 
@@ -109,9 +116,14 @@ export function bindCapture(
   };
 }
 
-/** Playback as the provider sees it: refuses frames and flushes once the session is invalidated. */
+/**
+ * Playback as the provider sees it: refuses frames and flushes once the session is invalidated.
+ * The interruption authority is read once; anything but `local-speech` means `provider`.
+ */
 export function bindPlayback(playback: AudioPlayback, isCurrent: () => boolean): SessionPlayback {
+  const interruption: InterruptionAuthority = playback.interruption === "local-speech" ? "local-speech" : "provider";
   return {
+    interruption,
     enqueue: (frame) => isCurrent() && playback.enqueue(frame),
     flush: () => {
       if (isCurrent()) {
