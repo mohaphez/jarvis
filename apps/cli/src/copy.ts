@@ -164,8 +164,12 @@ export const AUDIO_CHECK_FINDING_TEXT: Readonly<Record<CheckFinding | "none", st
   clipping: "Some samples hit the maximum level (clipping), which distorts speech. Lower the microphone input volume.",
   quiet_speech:
     "Speech was below the level Jarvis counts as speech. Move closer to the microphone or raise its input volume.",
-  noisy_background:
-    "The background alone was loud enough to count as speech. Reduce noise nearby (fans, music, other voices) or use a closer microphone.",
+  quiet_phase_speech:
+    "During the quiet part, Jarvis's speech detector counted some sound as speech. In a conversation, sound like that can interrupt Jarvis. " +
+    "Nearby voices, music, typing or a sudden noise can cause it; steady noise also counts for the first few seconds while the detector adapts to it.",
+  loud_background:
+    "The background was as loud as the quietest speech Jarvis listens for, but the detector did not count it as speech. " +
+    "Speak a little louder or closer so your speech stays well above it.",
   low_margin:
     "Speech was less than 6 dB above the background, so Jarvis may not tell them apart. Move closer or reduce background noise.",
   no_speech_detected:

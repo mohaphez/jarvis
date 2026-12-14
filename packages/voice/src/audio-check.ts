@@ -1,7 +1,7 @@
 import { AUDIO_FORMAT } from "@jarvis/core";
 
 import { FRAME_SAMPLES, energy, isSilent } from "./pcm.js";
-import { MIN_SPEECH_ENERGY, NOISE_RATIO } from "./speech.js";
+import { MIN_SPEECH_ENERGY, NOISE_RATIO, SpeechDetector } from "./speech.js";
 
 const framesFor = (ms: number): number => ms / AUDIO_FORMAT.frameMs;
 
@@ -24,6 +24,8 @@ const FULL_SCALE = 32_768;
 export interface PhaseLevels {
   /** Frames measured. */
   readonly frames: number;
+  /** Frames of this phase that Jarvis's speech detector confirmed as speech. */
+  readonly speechFrames: number;
   /** Frames with any sample above the silence bound (about -72 dBFS). */
   readonly audibleFrames: number;
   /** RMS over the whole phase. */
@@ -41,8 +43,6 @@ export interface CheckMeasurements {
   readonly speech: PhaseLevels;
   /** Device frames dropped because the reader fell behind, both phases. */
   readonly droppedFrames: number;
-  /** Speech-phase frames that Jarvis's own speech detector confirmed as speech. */
-  readonly detectedSpeechFrames: number;
 }
 
 /**
@@ -53,7 +53,9 @@ export interface CheckMeasurements {
  * - `no_signal`: the speech phase had no audible frame at all.
  * - `clipping`: samples reached digital full scale.
  * - `quiet_speech`: speech stayed below the detector's minimum level.
- * - `noisy_background`: the quiet phase reached that minimum level by itself.
+ * - `quiet_phase_speech`: the detector confirmed speech during the quiet phase.
+ * - `loud_background`: the quiet phase reached the detector's minimum level, but the detector
+ *   confirmed no speech in it (steady sound it adapted to).
  * - `low_margin`: speech was less than 6 dB above the background.
  * - `no_speech_detected`: audible input, but the detector confirmed no speech frame.
  */
@@ -63,7 +65,8 @@ export type CheckFinding =
   | "no_signal"
   | "clipping"
   | "quiet_speech"
-  | "noisy_background"
+  | "quiet_phase_speech"
+  | "loud_background"
   | "low_margin"
   | "no_speech_detected";
 
@@ -98,32 +101,51 @@ export function assessCheck(measurements: CheckMeasurements): CheckFinding[] {
   if (speech.frames > 0 && speech.loudRmsDbfs < MIN_SPEECH_DBFS) {
     findings.push("quiet_speech");
   }
-  if (quiet.frames > 0 && quiet.loudRmsDbfs >= MIN_SPEECH_DBFS) {
-    findings.push("noisy_background");
+  if (quiet.speechFrames > 0) {
+    findings.push("quiet_phase_speech");
+  } else if (quiet.frames > 0 && quiet.loudRmsDbfs >= MIN_SPEECH_DBFS) {
+    findings.push("loud_background");
   }
   if (quiet.frames > 0 && speech.frames > 0 && speechMarginDb(measurements) < MIN_MARGIN_DB) {
     findings.push("low_margin");
   }
-  if (speech.frames > 0 && measurements.detectedSpeechFrames === 0) {
+  if (speech.frames > 0 && speech.speechFrames === 0) {
     findings.push("no_speech_detected");
   }
   return findings;
 }
 
 /**
- * Accumulates the levels of up to `maxFrames` frames. Keeps one energy number per frame and
- * nothing else; frames beyond the bound are ignored.
+ * One meter per phase. Both feed one speech detector, in order, so each phase counts exactly
+ * the frames it measured and the detector carries its state across the boundary as it does in
+ * a conversation.
+ */
+export function checkMeters(): { readonly quiet: LevelMeter; readonly speech: LevelMeter } {
+  const detector = new SpeechDetector();
+  return {
+    quiet: new LevelMeter(AUDIO_CHECK.quietFrames, detector),
+    speech: new LevelMeter(AUDIO_CHECK.speechFrames, detector),
+  };
+}
+
+/**
+ * Accumulates the levels of up to `maxFrames` frames and counts the frames the speech detector
+ * confirms. Keeps one energy number per frame and nothing else; frames beyond the bound are
+ * ignored. Capture during the check carries no playback, so no echo is estimated.
  */
 export class LevelMeter {
   readonly #energies: Float64Array;
+  readonly #detector: SpeechDetector;
   #frames = 0;
+  #speech = 0;
   #audible = 0;
   #total = 0;
   #peak = 0;
   #clipped = 0;
 
-  constructor(maxFrames: number) {
+  constructor(maxFrames: number, detector: SpeechDetector) {
     this.#energies = new Float64Array(maxFrames);
+    this.#detector = detector;
   }
 
   add(samples: Int16Array): void {
@@ -132,6 +154,9 @@ export class LevelMeter {
     }
     const frameEnergy = energy(samples);
     this.#energies[this.#frames++] = frameEnergy;
+    if (this.#detector.update({ samples, referenceActive: false, cancelled: false, echoEnergy: 0 }).speech) {
+      this.#speech++;
+    }
     this.#total += frameEnergy;
     if (!isSilent(samples)) {
       this.#audible++;
@@ -157,6 +182,7 @@ export class LevelMeter {
     }
     return {
       frames,
+      speechFrames: this.#speech,
       audibleFrames: this.#audible,
       rmsDbfs: frames === 0 ? FLOOR_DBFS : levelDbfs(this.#total / (frames * FRAME_SAMPLES)),
       loudRmsDbfs: loudCount === 0 ? FLOOR_DBFS : levelDbfs(loudTotal / (loudCount * FRAME_SAMPLES)),

@@ -7,8 +7,8 @@ export const MIN_SPEECH_ENERGY = FRAME_SAMPLES * 300 * 300;
 const MIN_NOISE_ENERGY = FRAME_SAMPLES * 16 * 16;
 /** A frame must exceed the noise floor by 6 dB. */
 export const NOISE_RATIO = 4;
-/** Residual after echo removal must exceed the reference by -10 dB to count. */
-const CANCELLED_REFERENCE_RATIO = 0.1;
+/** A frame must exceed the estimated playback echo by 6 dB. */
+const ECHO_RATIO = 4;
 /** Consecutive loud frames that confirm an onset (60 ms). */
 const ONSET_FRAMES = 3;
 /** Quiet frames that end a speech segment (200 ms). */
@@ -28,10 +28,9 @@ export interface SpeechUpdate {
 
 /**
  * Energy speech detector on the echo-reduced capture. A frame counts only above the absolute
- * minimum, 6 dB above the adaptive noise floor, and above the playback reference: fully when
- * no echo path is confirmed yet, 10 dB below it once echo is being removed. Digital silence
- * and stationary background noise are never speech once the floor has adapted. Numbers only;
- * no audio is retained.
+ * minimum, 6 dB above the adaptive noise floor, and 6 dB above the playback echo the canceller
+ * estimates is still in it. Digital silence and stationary background noise are never speech
+ * once the floor has adapted. Numbers only; no audio is retained.
  */
 export class SpeechDetector {
   #noise = MIN_NOISE_ENERGY;
@@ -48,13 +47,7 @@ export class SpeechDetector {
 
   update(echo: EchoResult): SpeechUpdate {
     const frameEnergy = energy(echo.samples);
-    let threshold = Math.max(MIN_SPEECH_ENERGY, this.#noise * NOISE_RATIO);
-    if (echo.referenceActive) {
-      threshold = Math.max(
-        threshold,
-        echo.cancelled ? echo.referenceEnergy * CANCELLED_REFERENCE_RATIO : echo.referenceEnergy,
-      );
-    }
+    const threshold = Math.max(MIN_SPEECH_ENERGY, this.#noise * NOISE_RATIO, echo.echoEnergy * ECHO_RATIO);
     const loud = frameEnergy > threshold;
     this.#adaptNoise(frameEnergy, loud);
 

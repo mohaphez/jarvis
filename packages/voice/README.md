@@ -36,10 +36,12 @@ output and reply delay. The adapter never logs them or any audio.
 
 ### Local audio check
 
-`AUDIO_CHECK`, `LevelMeter`, `assessCheck` and `speechMarginDb` measure a quiet phase and a
-speech phase of session capture: level, peak, clipped samples and audible frames, plus findings
-judged by the speech detector's own minimum level and 6 dB margin. They keep one number per
-frame, never samples. `voice.replay(frames, signal)` plays frames once through a fresh pw-cat
+`AUDIO_CHECK`, `checkMeters`, `assessCheck` and `speechMarginDb` measure a quiet phase and a
+speech phase of session capture: level, peak, clipped samples, audible frames and the frames the
+speech detector confirms, plus findings judged by the speech detector's own minimum level and
+6 dB margin. The two phase meters share one detector, so each frame is counted in the phase
+that measured it. A loud quiet phase (`loud_background`) is reported apart from speech the
+detector confirmed in it (`quiet_phase_speech`). They keep one number per frame, never samples. `voice.replay(frames, signal)` plays frames once through a fresh pw-cat
 player, only when no session audio or wake listener is open and after earlier children have
 exited, so the microphone is closed first. It is paced in real time, bounded by its length plus
 2 s and cancelled by the signal or `close`. The caller owns and clears the frames.
@@ -53,7 +55,19 @@ exited, so the microphone is closed first. It is paced in real time, bounded by 
   - With `mode: "manual"`, standby opens no microphone at all.
 - **Session:** each 20 ms capture frame is one device tick. It renders one playback frame and
   writes it to the output, removes the echo of that rendered audio from the capture, detects
-  speech, then queues the capture for its single reader. The queue holds 100 ms; the oldest
+  speech, then queues the capture for its single reader.
+- **Echo:** the rendered audio is the reference.
+  - One echo path with a delay up to 500 ms and a gain up to +12 dB is found by correlation,
+    tracked and subtracted.
+  - The echo energy the subtraction leaves (reflections, room tail, drift, a path not yet
+    found) is estimated from the rendered frame energies at every delay up to 500 ms. Echo not
+    learned yet is bounded once for one unknown delay, at the loudest rendered frame (the level
+    the previous gate used), and each frame quieter than that lowers the bound for the delays it
+    rules out. The learned estimate only rises on frames that correlate with the playback on a
+    confirmed path or at a repeated delay, so speech over playback is not learned as echo.
+  - Local speech must be 6 dB above that estimate, above the adaptive noise floor and above
+    about -40 dBFS.
+  - The learned levels are numbers, not audio, and are cleared with the session's capture. The queue holds 100 ms; the oldest
   frames are dropped first.
 - **Playback:**
   - Playback starts after a 100 ms reserve. An underrun raises the reserve by 20 ms, up to
@@ -106,9 +120,12 @@ thread, offline.
 ## Limits
 
 - **Linux and PipeWire only.** The adapter needs `pw-cat` and a little-endian system.
-- **Verified with synthetic streams only.** Acoustic echo removal is single-path, and speech
-  detection is energy based. Neither has been verified with real speakers, microphones or
-  rooms, and loud steady background noise can count as speech for a few seconds.
+- **Verified with synthetic streams only.** Acoustic echo removal is single-path with an energy
+  estimate of what remains, and speech detection is energy based. Neither has been verified
+  with real speakers, microphones, Bluetooth links or rooms. Loud steady background noise can
+  count as speech for a few seconds. In a strongly reverberant room, speech over loud playback
+  must be well above the remaining echo to interrupt. This is not a full acoustic echo
+  canceller such as PipeWire's echo-cancel module.
 - **No provider cancellation.** A local interruption cannot cancel the provider's reply through
   the current core ports. The provider's own turn detection must cancel it. The hold thresholds
   (60 ms voicing, 200 and 500 ms quiet) were chosen with synthetic streams; real provider gaps

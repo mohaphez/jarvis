@@ -3,9 +3,11 @@ import {
   AUDIO_CHECK,
   assessCheck,
   type CheckMeasurements,
+  checkMeters,
   createLinuxVoice,
-  LevelMeter,
+  type LevelMeter,
   type LinuxVoice,
+  type PhaseLevels,
   type ReplayOutcome,
   speechMarginDb,
   VoiceError,
@@ -183,10 +185,8 @@ class AudioCheck {
   }
 
   async #measure(voice: LinuxVoice): Promise<{ measurements: CheckMeasurements; stop: Stop | undefined } | "cancelled"> {
-    const quiet = new LevelMeter(AUDIO_CHECK.quietFrames);
-    const speech = new LevelMeter(AUDIO_CHECK.speechFrames);
+    const { quiet, speech } = checkMeters();
     const before = voice.metrics();
-    let speechStart = before.speechFrames;
     let stop: Stop | undefined;
     try {
       if (this.#stop.signal.aborted) {
@@ -212,7 +212,6 @@ class AudioCheck {
             `Part 2 of 2: speak normally for ${String(seconds(AUDIO_CHECK.speechFrames))} seconds, ` +
               "for example count from one to ten. Start now.",
           );
-          speechStart = voice.metrics().speechFrames;
           stop = await this.#phase(voice, frames, {
             meter: speech,
             length: AUDIO_CHECK.speechFrames,
@@ -245,7 +244,6 @@ class AudioCheck {
         quiet: quiet.levels(),
         speech: speech.levels(),
         droppedFrames: after.captureDrops - before.captureDrops,
-        detectedSpeechFrames: after.speechFrames - speechStart,
       },
       stop,
     };
@@ -306,7 +304,11 @@ class AudioCheck {
     const lines = [
       "",
       "Results (measured on this computer; levels in dBFS, 0 is the loudest possible):",
-      `  Background (part 1):  ${quiet.frames === 0 ? NOT_MEASURED : `${dbfs(quiet.rmsDbfs)} average, ${dbfs(quiet.peakDbfs)} peak`}`,
+      `  Background (part 1):  ${
+        quiet.frames === 0
+          ? NOT_MEASURED
+          : `${dbfs(quiet.rmsDbfs)} average, ${dbfs(quiet.loudRmsDbfs)} in the loudest quarter, ${dbfs(quiet.peakDbfs)} peak`
+      }`,
       `  Speech (part 2):      ${
         speech.frames === 0 ? NOT_MEASURED : `${dbfs(speech.loudRmsDbfs)} in the loudest quarter, ${dbfs(speech.peakDbfs)} peak`
       }`,
@@ -314,15 +316,16 @@ class AudioCheck {
       `  Clipped samples: ${String(quiet.clippedSamples + speech.clippedSamples)}`,
       `  Audio received: ${String(quiet.frames + speech.frames)} of ${String(AUDIO_CHECK.quietFrames + AUDIO_CHECK.speechFrames)} frames of 20 ms, ` +
         `${String(measurements.droppedFrames)} dropped`,
-      `  Speech frames Jarvis's speech detector confirmed: ${
-        speech.frames === 0 ? NOT_MEASURED : `${String(measurements.detectedSpeechFrames)} of ${String(speech.frames)}`
-      }`,
+      "  Frames Jarvis's speech detector counted as speech:",
+      `    Quiet part (part 1):  ${detected(quiet)}`,
+      `    Speech part (part 2): ${detected(speech)}`,
       "",
     ];
     const findings = assessCheck(measurements);
     lines.push(...(findings.length === 0 ? [AUDIO_CHECK_FINDING_TEXT.none] : findings.map((finding) => `- ${AUDIO_CHECK_FINDING_TEXT[finding]}`)));
     lines.push(
-      "These numbers show level, background and clipping only. They do not measure recognition accuracy, echo, delay or how a provider hears you.",
+      "These numbers show level, background, clipping and what Jarvis's own speech detector counted. " +
+        "They do not measure recognition accuracy, echo, delay or how a provider hears you.",
     );
     for (const line of lines) {
       this.#ports.stdout.line(line);
@@ -387,6 +390,10 @@ class AudioCheck {
       }
     };
   }
+}
+
+function detected(phase: PhaseLevels): string {
+  return phase.frames === 0 ? NOT_MEASURED : `${String(phase.speechFrames)} of ${String(phase.frames)}`;
 }
 
 function dbfs(value: number): string {

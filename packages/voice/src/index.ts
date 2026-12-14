@@ -16,8 +16,9 @@ export {
 export type { VoiceMetrics } from "./metrics.js";
 export {
   AUDIO_CHECK,
-  LevelMeter,
+  type LevelMeter,
   assessCheck,
+  checkMeters,
   speechMarginDb,
   type CheckFinding,
   type CheckMeasurements,
