@@ -1,5 +1,6 @@
 packages:
   - packages/*
+  - apps/*
 
 # One version for each shared dependency across the workspace.
 catalog:

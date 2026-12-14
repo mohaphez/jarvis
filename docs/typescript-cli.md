@@ -1,0 +1,120 @@
+# Jarvis on the Linux terminal
+
+`jarvis` is the command-line client of the TypeScript engine (`apps/cli`). It sets up a voice model and runs plain voice conversation in English and Persian, with no modules. It also controls a running Jarvis from another terminal.
+
+**Status: early development.** Every check of this client so far used synthetic voice, a synthetic provider and a stub keyring. No live provider session, real microphone, real speaker or real keyring has been tested with it. One earlier live trial on the `opencode / hosted / gpt-live-1.1` route produced a session with audio and transcripts; that is the only live evidence for any route. See [the live transport decision](providers/typescript-live.md).
+
+## What it does and does not do
+
+- Jarvis talks. It answers questions, keeps track of the current conversation for follow-ups and helps with language questions.
+- It cannot browse, sign in to or read any account, remember earlier conversations, set timers or run any action or tool. Modules, jobs and MCP servers are not part of this client yet.
+- Each run asks before it connects. Only a typed `yes` in the Jarvis terminal allows the connection; it lasts until Jarvis stops.
+- Conversation text is shown in the terminal only when standard output is a terminal. It is never written to a file, pipe or log, and Jarvis keeps no recording.
+
+## Requirements
+
+- Linux on a little-endian computer, in a normal login session (`XDG_RUNTIME_DIR` set, owner-only).
+- Node.js 22.13 or newer and pnpm 12.28.
+- PipeWire's `pw-cat` at `/usr/bin/pw-cat` for the microphone and speaker. Jarvis uses the desktop's default devices.
+- A Secret Service keyring (GNOME Keyring, KWallet or compatible) and libsecret's `secret-tool` at `/usr/bin/secret-tool`, in a session with `DBUS_SESSION_BUS_ADDRESS`. Without them Jarvis cannot store or read a key. There is no plaintext fallback.
+- An API key for the provider you select: OpenCode for the `opencode / hosted` routes, or OpenAI for the `openai / direct` routes. Conversations may be billed by that provider. Jarvis shows no cost and sets no budget.
+- Optional, for "Hey Jarvis" standby: the three approved openWakeWord model files in one directory you own. See [Wake model files](../packages/voice/README.md#wake-model-files) for names, digests and licenses. Jarvis does not download them.
+
+## Build
+
+From a clean checkout:
+
+```sh
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm --filter @jarvis/cli run build
+node apps/cli/dist/main.js help
+```
+
+The build compiles the CLI and every workspace package it depends on. Lifecycle scripts stay disabled; Jarvis needs none. To type `jarvis` instead of the full path, add an alias such as `alias jarvis="node $PWD/apps/cli/dist/main.js"`.
+
+## First use
+
+```sh
+jarvis setup
+```
+
+Setup introduces Jarvis and lists the voice models with how well each is established. You choose one by number. Then it asks whether to store an API key now. The key is typed hidden, goes straight to the system keyring and is never checked with the provider: your first conversation shows whether it works. Setup makes no network request.
+
+Answering anything but `y` skips the key, and setup still succeeds. If you asked to store a key and the keyring refused it or you cancelled the entry, setup keeps the selected model, says that no key was stored and exits with status 1. Run `jarvis key set` to try again.
+
+Without a terminal, select a model with `jarvis select` and add the key later from a terminal with `jarvis key set`. Keys are never accepted as arguments, files or environment variables.
+
+## Talk
+
+```sh
+jarvis run
+```
+
+Press Enter to talk. Jarvis shows the exact destination (role, provider, endpoint environment and model) and asks `Connect? Type yes to allow`. Anything other than `yes` or `y`, or no answer within 15 seconds, sends nothing. Then:
+
+- Speak normally. A notice appears when a reply takes longer than 2 seconds and disappears when the reply starts.
+- Say "stop talking" («حرف نزن», «ساکت شو») to stop the reply that is playing. The conversation continues.
+- Say "sleep" («بخواب», «برو بخواب») to end the conversation.
+- A conversation also ends after 60 seconds without activity and after 15 minutes in total. Both limits can be shortened in the profile, never extended. Jarvis never reconnects by itself.
+
+Type a command in the Jarvis terminal: `start` (or Enter alone), `stop`, `stop-talking`, `mute`, `unmute`, `standby`, `status`, `diagnostics`, `help` or `quit`. Ctrl-D, Ctrl-C, `SIGTERM` and `SIGHUP` also stop Jarvis. A second signal during shutdown exits at once.
+
+### Standby
+
+```sh
+jarvis run --standby --wake-models /absolute/path/to/models
+```
+
+Standby listens on this computer for "Hey Jarvis" and sends nothing before the wake. With `--wake-models` given, `standby` can also be turned on later. Without the model files there is no standby; Jarvis refuses instead of falling back.
+
+## Control from another terminal
+
+The same commands work from a second terminal of the same user while `jarvis run` is running:
+
+```sh
+jarvis status
+jarvis start          # the approval question still appears in the Jarvis terminal
+jarvis stop-talking
+jarvis mute
+jarvis unmute
+jarvis stop
+jarvis standby
+jarvis diagnostics
+jarvis shutdown
+```
+
+They use an owner-only socket in `$XDG_RUNTIME_DIR/jarvis`. Each request names one fixed command; anything else is rejected. Status shows the model, state, microphone, standby and how the last conversation ended, never conversation text.
+
+## Settings
+
+| Command | Effect |
+| --- | --- |
+| `jarvis models` | List voice models; the selected one is marked. |
+| `jarvis select <number or provider/environment/model>` | Select a voice model. |
+| `jarvis key set` / `jarvis key remove` | Store or remove the key for the selected provider and endpoint. |
+| `jarvis diagnostics on` / `off` | Numeric counters for the next run, off by default. They stay in memory and appear only when asked for. |
+
+Settings commands are refused while Jarvis is running for the same profile: stop it first. The profile is `$XDG_CONFIG_HOME/jarvis/profile.json` (or `~/.config/jarvis/profile.json`), owner-only. It holds the selection, session limits and the diagnostics switch, never a key, approval or conversation text.
+
+## Exit status
+
+`0` success, `1` refused or failed, `2` usage error, `3` Jarvis is not running (control commands), `4` the terminal cannot be written without blocking (`setup`, `key set` and `run` refuse to start), `70` Jarvis stopped after an internal error, `130` forced exit on a second signal.
+
+## When something goes wrong
+
+Messages name the problem without quoting keys, file contents or provider text.
+
+- **"The system keyring is not available"**: start a desktop session with a Secret Service keyring and install `secret-tool`.
+- **"Conversation ended: the connection could not be opened"**: check that a key is stored (`jarvis key set`) and that the network is reachable.
+- **"The provider did not confirm the close in time"**: the provider did not acknowledge the end of the session within its deadline. Jarvis closed the connection on this computer anyway.
+- **"Jarvis is already running with this profile"**: another `jarvis run` owns it. Use `jarvis shutdown` or its terminal.
+- **Paused terminal**: if the Jarvis terminal is paused with Ctrl-S, Jarvis keeps working, holds at most 64 KiB of output and still stops within its shutdown limits. Output written while paused may be lost.
+- **Exit status 4, "Jarvis cannot write to this terminal without risking a hang"**: Jarvis writes to a terminal through its own nonblocking connection to it (`/proc/self/fd`). When that cannot be opened, `setup`, `key set` and `run` stop before reading input, touching the profile or keyring, or opening audio or a connection, because their questions might never be seen. The notice appears on whichever output is still safe; when neither is, only the exit status reports it. Control commands such as `jarvis status` and `jarvis shutdown` still work, but their text is not shown on such a terminal.
+
+## Limits
+
+- No live provider, microphone, speaker or keyring has been exercised with this client.
+- The approval question shows provider, endpoint environment and model, not the endpoint URL.
+- Device selection is the desktop default; there is no option to choose a microphone or speaker.
+- The terminal text is English. Conversation itself follows the language you speak, English or Persian.
+- Linux only. Other platforms need their own voice and keyring adapters.
