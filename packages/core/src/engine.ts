@@ -25,6 +25,7 @@ import type {
   WorkTicket,
 } from "./ports.js";
 import { type Speaker, type TranscriptEntry, TranscriptLog } from "./transcript.js";
+import { effectiveVoiceLimits, type VoiceLimits, type VoiceSessionEnd, type VoiceUsage, type VoiceUsageOptions } from "./usage.js";
 
 /**
  * - `disarmed`: no capture, no session.
@@ -52,13 +53,13 @@ export type EndReason =
   | "idle"
   | "max_duration";
 
-export type StateReason = "arm" | "disarm" | "mute" | "unmute" | "explicit" | "wake" | "started" | EndReason;
+export type StateReason = "arm" | "disarm" | "mute" | "unmute" | "explicit" | "wake" | "started" | "usage_exhausted" | EndReason;
 
 /**
  * `interrupted`: another command (mute, disarm, stop, start) ran from inside an adapter callback
  * while this start was in progress; the newer command's outcome stands.
  */
-export type StartRejection = "muted" | "busy" | "not_configured" | "provider_unavailable" | "interrupted";
+export type StartRejection = "muted" | "busy" | "not_configured" | "provider_unavailable" | "interrupted" | "usage_exhausted";
 
 export type StartResult =
   | { readonly accepted: true; readonly session: number }
@@ -124,7 +125,7 @@ export interface EngineSnapshot {
   readonly faults: number;
 }
 
-export interface SessionEngineOptions {
+export interface SessionEngineOptions extends VoiceUsageOptions {
   readonly profile: Profile;
   readonly voice: LocalVoice;
   readonly providers: VoiceProviderResolver;
@@ -195,6 +196,7 @@ export class SessionEngine {
   readonly #policy: ConnectionPolicy;
   readonly #clock: MonotonicClock;
   readonly #checkIn: boolean;
+  readonly #limits: VoiceLimits;
   readonly #listeners = new Set<SessionListener>();
 
   #state: EngineState = "disarmed";
@@ -211,10 +213,13 @@ export class SessionEngine {
   /** True while `armWake` runs; a nested reconciliation defers to the outer one. */
   #acquiringWake = false;
   #live: LiveSession | undefined;
-  #ending: Promise<void> | undefined;
+  #ending: { readonly live: LiveSession; readonly completion: Promise<void> } | undefined;
   #staleEvents = 0;
   #lateConnections = 0;
   #faults = 0;
+  #startsUsed = 0;
+  #connectedMs = 0;
+  #lastEnd: VoiceSessionEnd | null = null;
 
   constructor(options: SessionEngineOptions) {
     const profile = parseProfile(options.profile);
@@ -226,6 +231,7 @@ export class SessionEngine {
       throw new TypeError("SessionEngine requires a connection policy");
     }
     this.#profile = profile.value;
+    this.#limits = effectiveVoiceLimits(profile.value, options);
     this.#voice = options.voice;
     this.#providers = options.providers;
     this.#policy = options.policy;
@@ -235,6 +241,26 @@ export class SessionEngine {
 
   get state(): EngineState {
     return this.#state;
+  }
+
+  /** Shared admission preflight. The claim itself remains synchronous inside start. */
+  get startsExhausted(): boolean {
+    return this.#limits.maxStarts !== null && this.#startsUsed >= this.#limits.maxStarts;
+  }
+
+  /** Latest immutable closure observation. Reading it does not sample the live clock. */
+  get lastEnd(): VoiceSessionEnd | null {
+    return this.#lastEnd;
+  }
+
+  usage(): VoiceUsage {
+    return Object.freeze({
+      ...this.#limits,
+      startsUsed: this.#startsUsed,
+      startsRemaining: this.#limits.maxStarts === null ? null : this.#limits.maxStarts - this.#startsUsed,
+      connectedMs: this.#connectedMs + (this.#live?.idle.connectedMs() ?? 0),
+      lastEnd: this.#lastEnd,
+    });
   }
 
   subscribe(listener: SessionListener): () => void {
@@ -249,7 +275,7 @@ export class SessionEngine {
 
   /** Enable local wake detection. Refused while muted. */
   arm(): boolean {
-    if (this.#muted) {
+    if (this.#muted || this.startsExhausted) {
       return false;
     }
     this.#transition++;
@@ -380,8 +406,11 @@ export class SessionEngine {
     if (this.#muted) {
       return { accepted: false, reason: "muted" };
     }
-    if (this.#state !== "standby" && this.#state !== "disarmed") {
+    if (this.#live !== undefined || (this.#state !== "standby" && this.#state !== "disarmed")) {
       return { accepted: false, reason: "busy" };
+    }
+    if (this.startsExhausted) {
+      return { accepted: false, reason: "usage_exhausted" };
     }
     const destination = destinationOf(this.#profile, "voice");
     if (destination === null) {
@@ -399,12 +428,14 @@ export class SessionEngine {
     this.#releaseWake();
     if (transition !== this.#transition) {
       // The wake handle is gone; restore whatever resting state the newer command calls for.
-      if (this.#live === undefined) {
-        this.#rest(trigger);
-      }
+      // Reconciliation itself preserves any session that the newer command started.
+      this.#rest(trigger);
       return this.#interrupted();
     }
 
+    // Available -> claimed -> permanently consumed, even if consent or connection fails.
+    // Publish ownership before the injected clock or any listener can re-enter.
+    this.#startsUsed++;
     const generation = ++this.#generation;
     const live: LiveSession = {
       generation,
@@ -438,20 +469,37 @@ export class SessionEngine {
       failure: null,
     };
     this.#live = live;
+    const accepted: StartResult = { accepted: true, session: live.generation };
     // Both deadlines are set once, at creation, and never re-armed.
-    live.deadlines.push(
-      this.#clock.setTimer(this.#profile.session.maxSessionSeconds * 1000, () => {
-        this.#endIfCurrent(live, "max_duration");
-      }),
-      this.#clock.setTimer(SESSION_BOUNDS.startMs, () => {
-        if (!live.started) {
-          this.#endIfCurrent(live, "start_timeout");
-        }
-      }),
-    );
+    const maximum = this.#clock.setTimer(this.#limits.maxSessionSeconds * 1000, () => {
+      this.#endIfCurrent(live, "max_duration");
+    });
+    if (!this.#retainDeadline(live, maximum)) {
+      return accepted;
+    }
+    const startup = this.#clock.setTimer(SESSION_BOUNDS.startMs, () => {
+      if (!live.started) {
+        this.#endIfCurrent(live, "start_timeout");
+      }
+    });
+    if (!this.#retainDeadline(live, startup)) {
+      return accepted;
+    }
     this.#setState("connecting", trigger, live.generation);
     void this.#connect(live, provider);
-    return { accepted: true, session: live.generation };
+    return accepted;
+  }
+
+  /** Registration may revoke the session before returning its timer handle. */
+  #retainDeadline(live: LiveSession, timer: Timer): boolean {
+    if (!this.#isCurrent(live)) {
+      this.#safely(() => {
+        timer.cancel();
+      });
+      return false;
+    }
+    live.deadlines.push(timer);
+    return true;
   }
 
   async #connect(live: LiveSession, provider: VoiceProvider): Promise<void> {
@@ -660,15 +708,25 @@ export class SessionEngine {
     if (live === undefined) {
       return this.#settled();
     }
+    if (this.#ending?.live === live) {
+      return this.#ending.completion;
+    }
     // 1. Invalidate and publish the shared completion before any external callback runs, so a
     //    reentrant or later stop observes this same revocation.
     let complete: () => void = () => undefined;
     const ending = new Promise<void>((resolve) => {
       complete = resolve;
     });
-    this.#ending = ending;
+    const claim = { live, completion: ending };
+    this.#ending = claim;
+    // The generation is no longer current before sampling the injected clock. A nested end
+    // shares this claim; media/events/work cannot act on it while the duration is sampled.
     const connectedMs = live.idle.connectedMs();
+    this.#connectedMs += connectedMs;
     this.#live = undefined;
+    if (this.startsExhausted) {
+      this.#armed = false;
+    }
     this.#generation++;
     this.#transition++;
     const invalidation = [...live.invalidation];
@@ -699,7 +757,7 @@ export class SessionEngine {
     this.#setState("revoking", reason, live.generation);
 
     const settle = (): void => {
-      if (this.#ending === ending) {
+      if (this.#ending === claim) {
         this.#ending = undefined;
       }
       complete();
@@ -717,7 +775,11 @@ export class SessionEngine {
       finalization = (await this.#closeConnection(live.connection)) ? "confirmed" : "unconfirmed";
     }
     this.#safely(() => live.playback?.release());
-    this.#emit({ type: "ended", session: live.generation, reason, failure: live.failure, finalization, connectedMs });
+    const end = Object.freeze({ session: live.generation, reason, failure: live.failure, finalization, connectedMs });
+    if (this.#lastEnd === null || live.generation > this.#lastEnd.session) {
+      this.#lastEnd = end;
+    }
+    this.#emit({ type: "ended", ...end });
     this.#rest(reason);
   }
 
@@ -763,6 +825,10 @@ export class SessionEngine {
     for (let attempt = 0; attempt < MAX_WAKE_ATTEMPTS; attempt++) {
       if (this.#live !== undefined) {
         return; // a nested start owns the engine now
+      }
+      if (this.startsExhausted) {
+        this.#armed = false;
+        reason = "usage_exhausted";
       }
       if (this.#muted || !this.#armed) {
         this.#releaseWake();
@@ -843,7 +909,7 @@ export class SessionEngine {
   }
 
   #isCurrent(live: LiveSession): boolean {
-    return this.#live === live;
+    return this.#live === live && this.#ending?.live !== live;
   }
 
   #touch(live: LiveSession): void {
@@ -855,7 +921,7 @@ export class SessionEngine {
   }
 
   #settled(): Promise<void> {
-    return this.#ending ?? Promise.resolve();
+    return this.#ending?.completion ?? Promise.resolve();
   }
 
   #setState(state: EngineState, reason: StateReason, session: number | null): void {

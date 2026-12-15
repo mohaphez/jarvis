@@ -8,7 +8,7 @@ import {
   SESSION_LIMITS,
 } from "@jarvis/configuration";
 import { ConversationHost } from "@jarvis/conversation";
-import type { EndReason } from "@jarvis/core";
+import { effectiveVoiceLimits, type EndReason, validateVoiceUsageOptions, type VoiceUsageOptions } from "@jarvis/core";
 import { voiceCapabilitiesFor } from "@jarvis/providers";
 import { acquireProfileOwnership, type ConnectionConsent, type ConsentPrompt, serveControl } from "@jarvis/security";
 import { loadInputPreferences } from "@jarvis/configuration/files";
@@ -31,8 +31,9 @@ import type { CliPorts } from "./ports.js";
 import { locateProfile, readProfile } from "./profile-access.js";
 import { responseLines, routeLabel } from "./render.js";
 import { Screen, type CheckInCue } from "./screen.js";
+import { limitLine } from "./usage.js";
 
-export interface RunOptions {
+export interface RunOptions extends VoiceUsageOptions {
   /** Arm local wake detection at start. Needs `wakeModels`. */
   readonly standby: boolean;
   /** Absolute directory with the approved "Hey Jarvis" model files. */
@@ -52,12 +53,18 @@ const DISPLAY_DRAIN_MS = 1_000;
 const PERMISSION_SETTLE_MS = 2_000;
 const LOCAL_ANSWER_MS = 60_000;
 const DEFAULT_IDLE_SECONDS = 20;
+const USAGE_INPUT_BLOCKED = "Input could not be refreshed. The permission question is still pending with its original timeout. Type usage to retry, then wait for the prompt before answering. Stop, mute and quit still cancel.";
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 type StopCause = "command" | "input_closed" | "signal" | "fault";
 type LocalAuthorization =
   | { readonly allowed: true; readonly newOnce: boolean }
   | { readonly allowed: false; readonly cancelled: boolean };
+
+interface PendingUsageRead {
+  readonly answer: (event: LineEvent) => void;
+  draining: boolean;
+}
 
 /** Exit status: 0 after a requested stop, 1 when shutdown overran, 70 after an internal fault. */
 const EXIT_FAULT = 70;
@@ -72,6 +79,12 @@ const EXIT_FORCED = 130;
  * control, then release the lock last.
  */
 export async function run(ports: CliPorts, options: RunOptions): Promise<number> {
+  try {
+    validateVoiceUsageOptions(options);
+  } catch (error) {
+    ports.stderr.line(error instanceof RangeError ? error.message : "Invalid voice usage limits.");
+    return 2;
+  }
   const input = ports.stdin();
   if (!input.interactive) {
     ports.stderr.line("jarvis run needs a terminal: it asks you there before it connects to a provider.");
@@ -108,6 +121,12 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
       ...profile,
       session: { ...profile.session, idleSeconds: Math.min(idleSeconds, profile.session.idleSeconds) },
     };
+    try {
+      effectiveVoiceLimits(effectiveProfile, options);
+    } catch (error) {
+      ports.stderr.line(error instanceof RangeError ? error.message : "Invalid effective voice limits.");
+      return 2;
+    }
     const destination = destinationOf(profile, "voice");
     if (profile.voice === null || destination === null) {
       ports.stderr.line(REFUSAL_TEXT.not_configured);
@@ -174,6 +193,8 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
         savedConnections: permissions.connections,
         authorizeWakeConversation: () => owner.authorizeWakeConversation(),
         checkIn: options.checkIn ?? false,
+        ...(options.maxStarts === undefined ? {} : { maxStarts: options.maxStarts }),
+        ...(options.maxSessionSeconds === undefined ? {} : { maxSessionSeconds: options.maxSessionSeconds }),
       });
       host.subscribe((event) => {
         if (event.type !== "state") {
@@ -251,6 +272,8 @@ class Owner {
   #host: ConversationHost | undefined;
   /** The open consent question: the next typed line answers it, nothing earlier. */
   #answer: ((event: LineEvent) => void) | undefined;
+  /** The question whose queued input is being drained after a read-only usage display. */
+  #readingUsage: PendingUsageRead | undefined;
   #localAbort: AbortController | undefined;
   #wakeOnceSession: number | null = null;
 
@@ -302,6 +325,7 @@ class Owner {
     });
     const removeSignals = this.#watchProcess();
     this.#screen.line(`Jarvis is running with ${routeLabel(this.#voice)}.`);
+    this.#screen.line(limitLine(host.usage()));
     this.#screen.line("Press Enter to talk. Type help for commands, or quit to stop. Spoken: “sleep”, “stop talking”.");
     if (standby) {
       const result = await this.#enableStandby(host);
@@ -369,6 +393,9 @@ class Owner {
 
   /** Engine-initiated wake start crosses the same local rule as manual and control start. */
   async authorizeWakeConversation(): Promise<boolean> {
+    if (this.#host?.startsExhausted !== false) {
+      return false;
+    }
     const permission = await this.#localPermission("conversation");
     if (permission.allowed) {
       // The wake gate forwards immediately only while its standby generation is still current.
@@ -399,6 +426,9 @@ class Owner {
             kind: "refused",
             reason: status.shutDown ? "shut_down" : status.muted ? "muted" : "busy",
           };
+        }
+        if (host.startsExhausted) {
+          return { kind: "refused", reason: "usage_exhausted" };
         }
         const permission = await this.#localPermission("conversation");
         if (!permission.allowed) {
@@ -437,6 +467,8 @@ class Owner {
         return this.#enableStandby(host);
       case "status":
         return done;
+      case "usage":
+        return { kind: "usage", usage: host.usage() };
       case "diagnostics":
         return { kind: "diagnostics", diagnostics: diagnosticsView(host.diagnostics()) };
       case "shutdown":
@@ -450,6 +482,9 @@ class Owner {
   }
 
   async #enableStandby(host: ConversationHost): Promise<CommandResult> {
+    if (host.startsExhausted) {
+      return { kind: "refused", reason: "usage_exhausted" };
+    }
     if (!this.#wakeAvailable) {
       return { kind: "refused", reason: "no_wake" };
     }
@@ -475,7 +510,7 @@ class Owner {
   }
 
   async #localPermission(use: MicrophoneUse): Promise<LocalAuthorization> {
-    if (this.#localAbort !== undefined) {
+    if (this.#localAbort !== undefined || this.#readingUsage !== undefined) {
       return { allowed: false, cancelled: true };
     }
     const pending = new AbortController();
@@ -529,6 +564,7 @@ class Owner {
           !status.standby &&
           !status.muted &&
           !status.shutDown &&
+          !host.startsExhausted &&
           showsSpentWakeGuidance(event.reason)
         ) {
           this.#screen.wakeReleased();
@@ -547,6 +583,13 @@ class Owner {
     }
     const answer = this.#answer;
     if (answer !== undefined) {
+      if (event.kind === "line" && event.text.trim().toLowerCase() === "usage") {
+        void this.#usageDuringQuestion(answer);
+        return;
+      }
+      if (this.#readingUsage?.answer === answer && event.kind !== "end") {
+        return;
+      }
       answer(event);
       return;
     }
@@ -570,6 +613,54 @@ class Owner {
       return;
     }
     this.#dispatch(command);
+  }
+
+  /** Keep the existing question and timeout, but require fresh input after the read. */
+  async #usageDuringQuestion(answer: (event: LineEvent) => void): Promise<void> {
+    const previous = this.#readingUsage;
+    if (previous !== undefined && (previous.draining || previous.answer !== answer)) {
+      return;
+    }
+    const read: PendingUsageRead = { answer, draining: true };
+    this.#readingUsage = read;
+    try {
+      const response = await this.execute("usage");
+      if (this.#answer !== answer) {
+        return;
+      }
+      const resume = this.#screen.showReadOnly(responseLines("usage", response));
+      const fresh = await this.#input.fresh();
+      if (this.#answer === answer) {
+        if (fresh) {
+          this.#readingUsage = undefined;
+          resume();
+        } else {
+          this.#blockUsageRead(read);
+        }
+      }
+    } catch {
+      this.#blockUsageRead(read);
+    } finally {
+      if (this.#readingUsage === read && this.#answer !== answer) {
+        this.#readingUsage = undefined;
+      }
+    }
+  }
+
+  /** A failed read cannot answer consent. Only an explicit usage retry may drain again. */
+  #blockUsageRead(read: PendingUsageRead): void {
+    if (this.#answer === read.answer && this.#readingUsage === read) {
+      read.draining = false;
+      this.#screen.showReadOnly([USAGE_INPUT_BLOCKED]);
+    }
+  }
+
+  #clearAnswer(): void {
+    this.#answer = undefined;
+    // An in-flight drain keeps later questions out until its own finally releases it.
+    if (this.#readingUsage?.draining !== true) {
+      this.#readingUsage = undefined;
+    }
   }
 
   #dispatch(command: SessionCommand): void {
@@ -613,7 +704,7 @@ class Owner {
           return;
         }
         settled = true;
-        this.#answer = undefined;
+        this.#clearAnswer();
         signal.removeEventListener("abort", onAbort);
         resolve(answer);
       };
@@ -659,7 +750,7 @@ class Owner {
           return;
         }
         settled = true;
-        this.#answer = undefined;
+        this.#clearAnswer();
         signal.removeEventListener("abort", onAbort);
         resolve(answer);
       };

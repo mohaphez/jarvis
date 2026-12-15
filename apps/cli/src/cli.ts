@@ -2,6 +2,7 @@ import { isAbsolute, normalize } from "node:path";
 import { parseArgs } from "node:util";
 
 import { SESSION_LIMITS } from "@jarvis/configuration";
+import { VOICE_START_LIMITS } from "@jarvis/core";
 import { WAKE_THRESHOLD } from "@jarvis/voice";
 
 import { audioCheck } from "./audio-check.js";
@@ -12,6 +13,7 @@ import { run } from "./owner.js";
 import { permissionSettings } from "./permission-settings.js";
 import type { CliPorts } from "./ports.js";
 import { listModels, removeKey, selectModel, setDiagnostics, setKey, setup } from "./setup.js";
+import { parseUsageInteger } from "./usage.js";
 import { wakeCheck, wakeTest } from "./wake-commands.js";
 import { wakeCalibrate } from "./wake-calibration.js";
 
@@ -46,6 +48,8 @@ const HELP = [
   "  run [--standby --wake-models <directory> --wake-threshold <decimal>] [--idle-seconds <10..60>] [--check-in]",
   "                            Start Jarvis. Default idle is 20 s; a shorter profile limit still wins.",
   "                            --check-in gives one local cue 5 s before idle close (off by default).",
+  "                            --max-starts <1..10000> caps accepted starts for this run only (default uncapped).",
+  "                            --max-session-seconds <60..900> shortens each attempt's maximum, including setup.",
   "",
   "Prepare local wake (no provider, credential or hosted connection):",
   "  wake check --wake-models <directory>",
@@ -92,6 +96,8 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
         "wake-threshold": { type: "string" },
         "idle-seconds": { type: "string" },
         "check-in": { type: "boolean" },
+        "max-starts": { type: "string" },
+        "max-session-seconds": { type: "string" },
         playback: { type: "boolean" },
       },
       allowPositionals: true,
@@ -115,9 +121,10 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
       return usage(ports, "Specify each option only once.");
     }
   }
-  const runOnly = values.standby === true || values["idle-seconds"] !== undefined || values["check-in"] === true;
+  const runOnly = values.standby === true || values["idle-seconds"] !== undefined || values["check-in"] === true ||
+    values["max-starts"] !== undefined || values["max-session-seconds"] !== undefined;
   if (runOnly && command !== "run") {
-    return usage(ports, "--standby, --idle-seconds and --check-in apply to jarvis run only.");
+    return usage(ports, "--standby, --idle-seconds, --check-in, --max-starts and --max-session-seconds apply to jarvis run only.");
   }
   if (values["wake-models"] !== undefined && command !== "run" && command !== "wake") {
     return usage(ports, "--wake-models applies to jarvis run and jarvis wake check/test/calibrate only.");
@@ -156,11 +163,21 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
       if (rest.length !== 0) {
         return usage(ports, "jarvis run takes no arguments besides its options.");
       }
-      const idleSeconds = values["idle-seconds"] === undefined ? undefined : parseIdleSeconds(values["idle-seconds"]);
+      const idleSeconds = values["idle-seconds"] === undefined
+        ? undefined : parseUsageInteger(values["idle-seconds"], SESSION_LIMITS.idleSeconds);
       if (idleSeconds === null) {
         return usage(
           ports,
           `--idle-seconds needs a whole number from ${String(SESSION_LIMITS.idleSeconds.minimum)} to ${String(SESSION_LIMITS.idleSeconds.maximum)}.`,
+        );
+      }
+      const maxStarts = values["max-starts"] === undefined ? undefined : parseUsageInteger(values["max-starts"], VOICE_START_LIMITS);
+      const maxSessionSeconds = values["max-session-seconds"] === undefined
+        ? undefined : parseUsageInteger(values["max-session-seconds"], SESSION_LIMITS.maxSessionSeconds);
+      if (maxStarts === null || maxSessionSeconds === null) {
+        return usage(ports,
+          `--max-starts needs a whole number from ${String(VOICE_START_LIMITS.minimum)} to ${String(VOICE_START_LIMITS.maximum)}; ` +
+          `--max-session-seconds needs a whole number from ${String(SESSION_LIMITS.maxSessionSeconds.minimum)} to ${String(SESSION_LIMITS.maxSessionSeconds.maximum)}.`,
         );
       }
       const wakeThreshold = values["wake-threshold"] === undefined ? undefined : parseWakeThreshold(values["wake-threshold"]);
@@ -176,6 +193,8 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
         ...(wakeThreshold === undefined ? {} : { wakeThreshold }),
         ...(idleSeconds === undefined ? {} : { idleSeconds }),
         ...(values["check-in"] === true ? { checkIn: true } : {}),
+        ...(maxStarts === undefined ? {} : { maxStarts }),
+        ...(maxSessionSeconds === undefined ? {} : { maxSessionSeconds }),
       };
       return run(ports, options);
     }
@@ -261,16 +280,6 @@ function refuseUnsafeTerminal(ports: CliPorts): number {
     "A running Jarvis can still be stopped with: jarvis shutdown";
   (ports.stderr.available ? ports.stderr : ports.stdout).line(notice);
   return EXIT_UNSAFE_TERMINAL;
-}
-
-function parseIdleSeconds(text: string): number | null {
-  if (!/^[0-9]+$/.test(text)) {
-    return null;
-  }
-  const value = Number(text);
-  return Number.isSafeInteger(value) && value >= SESSION_LIMITS.idleSeconds.minimum && value <= SESSION_LIMITS.idleSeconds.maximum
-    ? value
-    : null;
 }
 
 function usage(ports: CliPorts, message: string): number {

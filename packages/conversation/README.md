@@ -24,6 +24,8 @@ const host = new ConversationHost({
   consentPrompt, // optional trusted local ConsentPrompt; without it only host.consent.grant(...) allows
   savedConnections, // optional exact voice destinations explicitly loaded from saved permissions
   checkIn: true, // optional one-shot local idle check-in; false by default
+  maxStarts: 2, // optional accepted starts for this host lifetime; omitted is uncapped
+  maxSessionSeconds: 120, // optional shorter absolute attempt duration, including setup
 });
 ```
 
@@ -49,6 +51,10 @@ const host = new ConversationHost({
   uses no provider generation and never moves the deadline. The client owns its visible cue. A
   Linux hey-jarvis source also plays the host's brief local cue; manual and injected sources do not.
 - `clock`: an optional `MonotonicClock`. All timers use it.
+- `maxStarts` and `maxSessionSeconds`: the [engine's run-local limits](../core/README.md).
+  Invalid options or an effective idle/maximum conflict reject before creating voice or
+  credential adapters. The profile is unchanged. `startsExhausted` lets clients refuse
+  before asking for local permission; the engine owns the synchronous claim for every start.
 
 The constructor throws a `TypeError` for an invalid profile and lets `VoiceError` from
 `createLinuxVoice` propagate.
@@ -57,13 +63,14 @@ The constructor throws a `TypeError` for an invalid profile and lets `VoiceError
 
 | Call | Effect |
 | --- | --- |
-| `start(): HostStartResult` | Open a session now. Refused with `muted`, `busy`, `not_configured`, `provider_unavailable`, `interrupted` or, after shutdown, `shut_down`. Consent is checked before any device opens. |
+| `start(): HostStartResult` | Open a session now. Refused with `muted`, `busy`, `not_configured`, `provider_unavailable`, `interrupted`, `usage_exhausted` or, after shutdown, `shut_down`. Consent is checked before any device opens. |
 | `standby(): boolean` | Arm local wake. With manual wake, standby opens no microphone. A wake opens one session. |
 | `leaveStandby(): Promise<void>` | Disarm wake and end any session. |
 | `stop(): Promise<void>` | End the session, which is also what the spoken "sleep" does. Standby stays as it was. Repeated calls share one end. |
 | `mute(): Promise<void>` / `unmute(): void` | Mute closes capture, wake included, and ends any session. Unmute never starts one. |
 | `stopTalking(): boolean` | Stop the reply that is playing, which is also what the spoken "stop talking" does. The session continues. |
 | `interact(): void` | Count a client interaction as activity. |
+| `usage(): VoiceUsage` | Read accepted starts, allowance/remaining or uncapped, effective limits, cumulative connected time including live time and latest closure. Works with diagnostics off; no provider work or persistence. |
 | `shutdown(): Promise<void>` | Leave standby and end the session synchronously (revocation is not deferred), wait for provider close within its deadlines (at most 3 s), close voice exactly once (waiting at most 4 s; a hung or failed close is counted), then close the event feed and drop listeners and hooks. The shared completion is published before any callback runs, so a nested call from a listener, session-end hook or voice close returns the same promise. |
 
 ## State, events and hooks
@@ -186,6 +193,10 @@ The constructor throws a `TypeError` for an invalid profile and lets `VoiceError
     reach anyone afterwards, or reach a replacement session.
 
 ## Limits
+
+An exhausted host cannot rearm wake, including after unmute. The last allowed conversation
+still runs until its normal end. Usage resets on a new host; no monetary total is available,
+and elapsed time never implies zero cost. Reasoning and job budgets remain separate.
 
 - **Live provider sessions are not verified.** Every journey so far used synthetic voice,
   synthetic providers or an injected signaling transport.
