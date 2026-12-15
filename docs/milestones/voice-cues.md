@@ -15,6 +15,8 @@ Worker startup and hosted consent are not readiness. A threshold-crossing first 
 
 Each conversation can play its end sound once. Mute, disarm and shutdown cancel that right immediately, even while the provider is closing or an end listener is running. Unmuting or rearming cannot restore the old sound. A new conversation gets its own end sound.
 
+If the next listener scores while a normal end or failed-start tone is playing, `#cueWakeReady` waits for that replay and its reflection guard to finish. Only the sound waits. Scoring and `onWakeReady` continue immediately. A released listener or a changed cue generation discards the queued sound, so mute, shutdown and a new conversation still take priority.
+
 The fixed `/usr/bin/espeak-ng` invocation receives only one constant English phrase, with no shell, inherited environment, arbitrary text, recording or device selector. Its stdout WAV is validated as mono 16-bit PCM and resampled to 48 kHz, bounded to 256 KiB, two seconds and 1.5 seconds of production with forced cleanup. Missing, invalid, entirely silent, oversized, failed or stalled output falls back while current. Cancellation is idempotent and rejects partial bytes even after a late zero exit. Every cue has a generated fallback. Cues retain no audio, text or identifiers and write no logs. See the [permission model](../security/permission-model.md) and [retention rules](../security/privacy-and-retention.md).
 
 Outside a session, one replay owns output and wake activation is held until 200 ms after it ends. Advisory replay is separate from audio-check exclusivity and never prevents capture or connection. Fast detection can finish before a deferred session player takes ownership, with no overlapping children. During capture, local cues bypass provider activity, input, reply waiting, idle, interruption/drop and first-audible accounting. Silent media is consumed without displacing cues; audible media and genuine speech invalidate delayed work. Cue completion follows actual capture-clocked output, not a wall-clock estimate. Pending synthesis and playback are invalidated before lifecycle awaits and cannot cross into a replacement session.
@@ -32,6 +34,8 @@ The compiled CLI ran two simulated wake conversations without intervening keypre
 The saved-wake replay produced one connection, complete detection, connection and check-in sounds, and no overlapping players. The missing-executable path produced tones. Separate synthetic WAV fixtures exercise both fixed phrases with exact file lengths and streaming lengths, along with truncated, inconsistent, stereo and silent input.
 
 With a simulated provider close held open, mute and disarm produced no further audio. A listener muting during end notification also produced no audio. Immediate rearm played only fresh readiness, and subsequent conversations still played their connection and end sounds.
+
+A fast first score used to cut off the disconnect tone. In 20 consecutive synthetic rearm cycles, the sink received the complete disconnect tone followed by the complete ready tone, with no overlapping players. A separate early-score replay also covered failed starts. Releasing or replacing the listener, cancelling playback or shutting down prevented stale readiness audio.
 
 Scoped voice and conversation build/lint/typechecks passed. The replay uses only synthetic executables and bytes; it did not invoke PipeWire, a physical device, model weights, a real synthesizer, an account or a provider.
 

@@ -293,7 +293,7 @@ class LinuxVoiceAdapter implements LinuxVoice {
       arm,
       onReady: (detected) => {
         if (arm.cues === true && !detected) {
-          this.#startCue("wake-ready", listener);
+          this.#cueWakeReady(listener);
         }
         try {
           this.#onWakeReady?.();
@@ -439,6 +439,19 @@ class LinuxVoiceAdapter implements LinuxVoice {
 
   cancelCue(): void {
     this.#cancelCue();
+  }
+
+  #cueWakeReady(listener: WakeListener): void {
+    if (this.#cueKind !== "ended" && this.#cueKind !== "start-failed") {
+      this.#startCue("wake-ready", listener);
+      return;
+    }
+    const generation = this.#cueGeneration;
+    void this.#outsideCueDone?.then(() => {
+      if (this.#cueGeneration === generation && this.#listeners.has(listener)) {
+        this.#startCue("wake-ready", listener);
+      }
+    });
   }
 
   #startCue(cue: VoiceCue, owner: object): void {
