@@ -63,10 +63,10 @@ export const FAILURE_TEXT: Readonly<Record<ProviderFailure, string>> = {
   unavailable: "the provider is unavailable",
 };
 
-export const FINALIZATION_TEXT: Readonly<Record<Finalization, string | null>> = {
-  confirmed: null,
-  not_connected: null,
-  unconfirmed: "The provider did not confirm the close in time. Jarvis closed the connection on this computer.",
+export const FINALIZATION_TEXT: Readonly<Record<Finalization, string>> = {
+  confirmed: "Connection close: confirmed by the provider.",
+  not_connected: "Connection close: not connected.",
+  unconfirmed: "Connection close: unconfirmed. Jarvis closed the connection on this computer.",
 };
 
 /** Why a command was refused: the engine's start refusals plus the CLI's own. */

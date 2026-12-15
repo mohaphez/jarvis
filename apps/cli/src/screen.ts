@@ -103,6 +103,12 @@ export class Screen {
         return;
       case "activity":
         return;
+      case "check-in":
+        if (this.#out.interactive) {
+          this.#out.write("\u0007");
+        }
+        this.line("Do you want to keep talking? Say yes to continue or no to disconnect.");
+        return;
     }
   }
 
