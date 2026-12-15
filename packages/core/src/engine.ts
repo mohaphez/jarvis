@@ -8,6 +8,7 @@ import {
 
 import { SESSION_BOUNDS } from "./bounds.js";
 import { type MonotonicClock, systemClock, type Timer } from "./clock.js";
+import { SessionIdle } from "./idle.js";
 import { bindCapture, bindPlayback } from "./media.js";
 import type {
   ActivitySignal,
@@ -80,12 +81,15 @@ export type SessionEvent =
     }
   | { readonly type: "transcript"; readonly session: number; readonly speaker: Speaker; readonly text: string }
   | { readonly type: "activity"; readonly session: number; readonly activity: SessionActivity }
+  | { readonly type: "check-in"; readonly session: number }
   | {
       readonly type: "ended";
       readonly session: number;
       readonly reason: EndReason;
       readonly failure: ProviderFailure | null;
       readonly finalization: Finalization;
+      /** Connected elapsed time, excluding connection setup and close teardown. */
+      readonly connectedMs: number;
     };
 
 export type SessionListener = (event: SessionEvent) => void;
@@ -125,6 +129,8 @@ export interface SessionEngineOptions {
   readonly voice: LocalVoice;
   readonly providers: VoiceProviderResolver;
   readonly policy: ConnectionPolicy;
+  /** Emit one local check-in five seconds before idle expiry. Off by default. */
+  readonly checkIn?: boolean;
   readonly clock?: MonotonicClock;
 }
 
@@ -143,12 +149,11 @@ interface LiveSession {
   readonly deadlines: Timer[];
   readonly transcript: TranscriptLog;
   readonly work: Set<OpenWork>;
-  idleTimer: Timer | undefined;
+  readonly idle: SessionIdle;
   capture: AudioCapture | undefined;
   playback: AudioPlayback | undefined;
   connection: VoiceConnection | undefined;
   started: boolean;
-  lastActivityAt: number;
   playbackPending: boolean;
   userSpeaking: boolean;
   failure: ProviderFailure | null;
@@ -180,8 +185,8 @@ const FAILURES: ReadonlySet<string> = new Set<ProviderFailure>([
  *   order. Provider close is then bounded by the close deadlines.
  * - Events, activity, work results and connections from an ended session are discarded.
  * - Nothing reconnects automatically. Only `start` or a local wake opens a session.
- * - The maximum duration is absolute from start. Idle counts only real local activity,
- *   transcripts, interaction and completed work, and waits for playback and pending work.
+ * - The maximum duration is absolute from start. Idle counts only genuine user activity and
+ *   audible playback. Transcript fragments, silent media and pending work never extend it.
  */
 export class SessionEngine {
   readonly #profile: Profile;
@@ -189,6 +194,7 @@ export class SessionEngine {
   readonly #providers: VoiceProviderResolver;
   readonly #policy: ConnectionPolicy;
   readonly #clock: MonotonicClock;
+  readonly #checkIn: boolean;
   readonly #listeners = new Set<SessionListener>();
 
   #state: EngineState = "disarmed";
@@ -224,6 +230,7 @@ export class SessionEngine {
     this.#providers = options.providers;
     this.#policy = options.policy;
     this.#clock = options.clock ?? systemClock;
+    this.#checkIn = options.checkIn ?? false;
   }
 
   get state(): EngineState {
@@ -303,7 +310,7 @@ export class SessionEngine {
     }
   }
 
-  /** Record a user interaction with the client as session activity. */
+  /** Record a genuine client interaction or bounded whole user phrase as session activity. */
   interact(): void {
     const live = this.#live;
     if (live?.started === true) {
@@ -398,21 +405,34 @@ export class SessionEngine {
       return this.#interrupted();
     }
 
-    const now = this.#clock.now();
+    const generation = ++this.#generation;
     const live: LiveSession = {
-      generation: ++this.#generation,
+      generation,
       invalidation: new Set(),
       destination,
       abort: new AbortController(),
       deadlines: [],
       transcript: new TranscriptLog(),
       work: new Set(),
-      idleTimer: undefined,
+      idle: new SessionIdle({
+        clock: this.#clock,
+        idleMs: this.#idleMs(),
+        checkIn: this.#checkIn,
+        onCheckIn: () => {
+          if (this.#live?.generation === generation) {
+            this.#emit({ type: "check-in", session: generation });
+          }
+        },
+        onIdle: () => {
+          if (this.#live?.generation === generation) {
+            this.#endIfCurrent(this.#live, "idle");
+          }
+        },
+      }),
       capture: undefined,
       playback: undefined,
       connection: undefined,
       started: false,
-      lastActivityAt: now,
       playbackPending: false,
       userSpeaking: false,
       failure: null,
@@ -532,9 +552,8 @@ export class SessionEngine {
           return;
         }
         live.started = true;
-        this.#touch(live);
+        live.idle.start();
         this.#setState("active", "started", live.generation);
-        this.#scheduleIdleCheck(live, this.#idleMs());
         return;
       case "transcript":
         if (!live.started) {
@@ -545,7 +564,6 @@ export class SessionEngine {
           void this.#end("transcript_limit");
           return;
         }
-        this.#touch(live);
         this.#emit({ type: "transcript", session: live.generation, speaker: event.speaker, text: event.text });
         return;
       case "closed":
@@ -626,33 +644,9 @@ export class SessionEngine {
           return false;
         }
         entry.timer.cancel();
-        this.#touch(live);
         return true;
       },
     };
-  }
-
-  #scheduleIdleCheck(live: LiveSession, delayMs: number): void {
-    live.idleTimer?.cancel();
-    live.idleTimer = this.#clock.setTimer(delayMs, () => {
-      this.#checkIdle(live);
-    });
-  }
-
-  #checkIdle(live: LiveSession): void {
-    if (!this.#isCurrent(live)) {
-      return;
-    }
-    const idleMs = this.#idleMs();
-    const remaining = live.lastActivityAt + idleMs - this.#clock.now();
-    if (remaining > 0) {
-      this.#scheduleIdleCheck(live, remaining);
-    } else if (live.playbackPending || live.work.size > 0) {
-      // Waiting for playback or work is not idleness; its end is activity.
-      this.#scheduleIdleCheck(live, idleMs);
-    } else {
-      void this.#end("idle");
-    }
   }
 
   #endIfCurrent(live: LiveSession, reason: EndReason): void {
@@ -673,6 +667,7 @@ export class SessionEngine {
       complete = resolve;
     });
     this.#ending = ending;
+    const connectedMs = live.idle.connectedMs();
     this.#live = undefined;
     this.#generation++;
     this.#transition++;
@@ -684,7 +679,7 @@ export class SessionEngine {
     for (const deadline of live.deadlines) {
       deadline.cancel();
     }
-    live.idleTimer?.cancel();
+    live.idle.cancel();
     // 2. Local privacy revocation: release capture, then flush playback.
     this.#safely(() => live.capture?.release());
     this.#safely(() => live.playback?.flush());
@@ -709,20 +704,20 @@ export class SessionEngine {
       }
       complete();
     };
-    this.#finalize(live, reason).then(settle, () => {
+    this.#finalize(live, reason, connectedMs).then(settle, () => {
       this.#faults++;
       settle();
     });
     return ending;
   }
 
-  async #finalize(live: LiveSession, reason: EndReason): Promise<void> {
+  async #finalize(live: LiveSession, reason: EndReason, connectedMs: number): Promise<void> {
     let finalization: Finalization = "not_connected";
     if (live.connection !== undefined) {
       finalization = (await this.#closeConnection(live.connection)) ? "confirmed" : "unconfirmed";
     }
     this.#safely(() => live.playback?.release());
-    this.#emit({ type: "ended", session: live.generation, reason, failure: live.failure, finalization });
+    this.#emit({ type: "ended", session: live.generation, reason, failure: live.failure, finalization, connectedMs });
     this.#rest(reason);
   }
 
@@ -852,7 +847,7 @@ export class SessionEngine {
   }
 
   #touch(live: LiveSession): void {
-    live.lastActivityAt = this.#clock.now();
+    live.idle.activity();
   }
 
   #idleMs(): number {

@@ -26,7 +26,15 @@ import {
   type VoiceMetrics,
 } from "@jarvis/voice";
 
-import { type ControlCounters, emptyControlCounters, PhraseControls, type SpokenControl } from "./controls.js";
+import {
+  type ControlCounters,
+  emptyControlCounters,
+  isCheckInRefusal,
+  normalizePhrase,
+  PhraseControls,
+  type PhraseTurn,
+  type SpokenControl,
+} from "./controls.js";
 import { EventFeed } from "./feed.js";
 import { ReplyWait, type WaitCounters, type WaitOutcome } from "./reply-wait.js";
 
@@ -76,6 +84,8 @@ export interface ConversationHostOptions {
   readonly savedConnections?: readonly ProviderDestination[];
   /** Trusted local conversation-capture decision for engine-initiated wake starts. */
   readonly authorizeWakeConversation?: () => Promise<boolean>;
+  /** One local terminal check-in before idle expiry. Never generates provider content. */
+  readonly checkIn?: boolean;
   readonly clock?: MonotonicClock;
 }
 
@@ -86,6 +96,8 @@ export interface SessionEnd {
   readonly failure: ProviderFailure | null;
   /** `unconfirmed` means the provider did not acknowledge the close in time. */
   readonly finalization: Finalization;
+  /** Connected elapsed time; setup and close teardown are excluded. */
+  readonly connectedMs: number;
 }
 
 /**
@@ -96,6 +108,7 @@ export type ConversationEvent =
   | { readonly type: "state"; readonly state: EngineState; readonly reason: StateReason; readonly session: number | null }
   | { readonly type: "transcript"; readonly session: number; readonly speaker: Speaker; readonly text: string }
   | { readonly type: "activity"; readonly session: number; readonly activity: SessionActivity }
+  | { readonly type: "check-in"; readonly session: number }
   | { readonly type: "waiting"; readonly session: number; readonly waiting: true }
   | { readonly type: "waiting"; readonly session: number; readonly waiting: false; readonly outcome: WaitOutcome }
   | { readonly type: "control"; readonly session: number; readonly control: SpokenControl }
@@ -169,6 +182,8 @@ interface HostSession {
   readonly wait: ReplyWait;
   /** This session reported a typed end of local speech. */
   speechBoundaries: boolean;
+  /** When the engine's one local check-in began; only a later fresh turn may answer it. */
+  checkInAt: number | undefined;
 }
 
 /**
@@ -255,7 +270,14 @@ export class ConversationHost {
 
     const engineVoice =
       options.authorizeWakeConversation === undefined ? voice : gateWakeConversation(voice, options.authorizeWakeConversation);
-    this.#engine = new SessionEngine({ profile: profile.value, voice: engineVoice, providers, policy: this.consent, clock });
+    this.#engine = new SessionEngine({
+      profile: profile.value,
+      voice: engineVoice,
+      providers,
+      policy: this.consent,
+      clock,
+      checkIn: options.checkIn ?? false,
+    });
     this.#unsubscribe = this.#engine.subscribe((event) => {
       this.#onEngineEvent(event);
     });
@@ -298,7 +320,7 @@ export class ConversationHost {
     return owner !== undefined && this.#stopTalking(owner);
   }
 
-  /** Record a client interaction as session activity (keeps an attended session from idling). */
+  /** Record a genuine client interaction as activity; status and polling commands must not call this. */
   interact(): void {
     this.#engine.interact();
   }
@@ -502,12 +524,21 @@ export class ConversationHost {
         }
         return;
       }
+      case "check-in": {
+        const owner = this.#owner(event.session);
+        if (owner !== undefined) {
+          owner.checkInAt = this.#clock.now();
+          this.#emit({ type: "check-in", session: owner.id }, owner);
+        }
+        return;
+      }
       case "ended":
         this.#lastEnd = Object.freeze({
           session: event.session,
           reason: event.reason,
           failure: event.failure,
           finalization: event.finalization,
+          connectedMs: event.connectedMs,
         });
         this.#emit({ type: "ended", ...this.#lastEnd });
         return;
@@ -518,9 +549,17 @@ export class ConversationHost {
     const owner: HostSession = {
       id,
       speechBoundaries: false,
-      controls: new PhraseControls(this.#clock, this.#controlCounters, (control) => {
-        this.#onControl(owner, control);
-      }),
+      checkInAt: undefined,
+      controls: new PhraseControls(
+        this.#clock,
+        this.#controlCounters,
+        (control) => {
+          this.#onControl(owner, control);
+        },
+        (turn) => {
+          this.#onTurn(owner, turn);
+        },
+      ),
       wait: new ReplyWait(this.#clock, this.#waitCounters, (waiting, outcome) => {
         if (waiting || outcome === null) {
           this.#emit({ type: "waiting", session: owner.id, waiting: true }, owner);
@@ -563,6 +602,32 @@ export class ConversationHost {
     }
     owner.wait.userTurnStarted();
     owner.wait.userTurnEnded();
+  }
+
+  /** Only a fresh turn may answer the cue or prove text-only activity; every fresh outcome retires it. */
+  #onTurn(owner: HostSession, turn: PhraseTurn): void {
+    if (!this.#isCurrent(owner)) {
+      return;
+    }
+    const freshText = !owner.speechBoundaries || turn.localSpeech;
+    const checkInAt = owner.checkInAt;
+    const freshAnswer = checkInAt !== undefined && freshText && turn.startedAt >= checkInAt;
+    const freshSpeech =
+      checkInAt !== undefined && turn.speechStartedAt !== undefined && turn.speechStartedAt >= checkInAt;
+    let continuedCheckIn = false;
+    if (freshAnswer || freshSpeech) {
+      owner.checkInAt = undefined;
+      if (freshAnswer && turn.control === undefined && isCheckInRefusal(turn.phrase)) {
+        void this.#engine.stop();
+        return;
+      }
+      continuedCheckIn = freshAnswer;
+    }
+    if (freshText && turn.control === undefined && (continuedCheckIn || !owner.speechBoundaries)) {
+      if (normalizePhrase(turn.phrase).length > 0) {
+        this.#engine.interact();
+      }
+    }
   }
 
   #onActivity(owner: HostSession, activity: SessionActivity): void {

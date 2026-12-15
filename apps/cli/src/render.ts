@@ -29,6 +29,7 @@ export function endLines(end: {
   readonly reason: EndReason;
   readonly failure: ProviderFailure | null;
   readonly finalization: Finalization;
+  readonly connectedMs: number;
 }): string[] {
   const failure = end.failure === null ? "" : ` (${FAILURE_TEXT[end.failure]})`;
   const lines = [`Conversation ended: ${END_TEXT[end.reason]}${failure}.`];
@@ -38,10 +39,8 @@ export function endLines(end: {
   if (end.reason === "provider_failed" || end.reason === "protocol_violation") {
     lines.push("With diagnostics on, jarvis diagnostics shows where the connection stopped.");
   }
-  const warning = FINALIZATION_TEXT[end.finalization];
-  if (warning !== null) {
-    lines.push(warning);
-  }
+  lines.push(`Connected time: ${(end.connectedMs / 1000).toFixed(1)} seconds.`);
+  lines.push(FINALIZATION_TEXT[end.finalization]);
   return lines;
 }
 

@@ -23,6 +23,7 @@ const host = new ConversationHost({
   providers: { kind: "live", credentials: new SecretServiceCredentials() },
   consentPrompt, // optional trusted local ConsentPrompt; without it only host.consent.grant(...) allows
   savedConnections, // optional exact voice destinations explicitly loaded from saved permissions
+  checkIn: true, // optional one-shot local idle check-in; false by default
 });
 ```
 
@@ -44,6 +45,8 @@ const host = new ConversationHost({
 - `authorizeWakeConversation`: trusted local conversation-capture decision for a wake-triggered
   start. Manual and control clients authorize before `start`; this callback closes the engine's
   wake path. Releasing standby invalidates an unanswered decision, so a late yes cannot start it.
+- `checkIn`: emit one `check-in` event five seconds before idle expiry. It is off by default,
+  uses no provider generation and never moves the deadline. The client owns the visible or audible cue.
 - `clock`: an optional `MonotonicClock`. All timers use it.
 
 The constructor throws a `TypeError` for an invalid profile and lets `VoiceError` from
@@ -67,9 +70,10 @@ The constructor throws a `TypeError` for an invalid profile and lets `VoiceError
 - `status(): ConversationStatus` is always safe to show. It has no text or identifiers:
   `state`, `session`, `standby`, `muted`, `userSpeaking`, `assistantAudible`,
   `waitingForReply`, `openWork`, `lastEnd` and `shutDown`.
-  - `lastEnd` has `session`, `reason`, `failure` and `finalization`.
+  - `lastEnd` has `session`, `reason`, `failure`, `finalization` and `connectedMs`.
   - `finalization` is `confirmed`, `unconfirmed` (the provider did not acknowledge the close in
-    time) or `not_connected`.
+    time) or `not_connected`. `connectedMs` measures provider-started time until local invalidation,
+    excluding connection setup and close teardown; it is not a billing measurement.
 - `diagnostics(): ConversationDiagnostics | null` returns numeric counters only, and only when
   the profile enables diagnostics:
   - engine: generation, open work, transcript size, stale events, late connections and faults;
@@ -96,6 +100,8 @@ The constructor throws a `TypeError` for an invalid profile and lets `VoiceError
 - `transcript`: private text. Keep it in memory only.
 - `activity`: `user-speech-started`, `user-speech-ended`, `assistant-audible` or
   `assistant-drained`. Emitted once per transition.
+- `check-in`: the local idle check-in is due. It contains no conversation text and occurs at most
+  once in a session when enabled.
 - `waiting`: `{ waiting: true }`, then `{ waiting: false, outcome }`, where `outcome` is
   `answered`, `cancelled`, `muted` or `ended`.
 - `control`: `sleep` or `stop-talking`.
@@ -104,6 +110,28 @@ The constructor throws a `TypeError` for an invalid profile and lets `VoiceError
 
 ## Behavior
 
+- **Idle and optional check-in:** the core engine owns one monotonic inactivity deadline per
+  session. Confirmed local speech, audible playback or drain, and bounded whole phrases in the
+  text-only fallback count as activity. A fresh check-in continuation also counts when its bounded
+  turn completes. Assistant or partial transcripts, silent media, work completion and status polls
+  do not. Once local speech boundaries are available, text without a fresh local-speech turn neither
+  renews idle nor answers a cue. Open work and stalled speech/playback indications cannot hold the
+  session past the idle deadline; genuine continuous signals can. The absolute deadline never renews.
+  - With `checkIn` enabled, one local event is emitted five seconds before the current idle
+    deadline. Only the first genuinely fresh user turn after that event may answer it; a phrase
+    completing after the cue is not necessarily fresh. Every fresh turn outcome retires eligibility,
+    including over-limit, unrecognized and non-ending-control turns. A complete "yes" or another
+    request continues. A complete unnegated "no" in English or Persian, "sleep", or silence at the
+    original deadline ends the session. Pre-cue or stale text, later unrelated "no", assistant text,
+    negations and partial phrases never use this disconnect path. Text buffered before a later
+    speech signal keeps its older origin: the new speech retires the cue but cannot make that prefix
+    an answer or idle activity. Consequently, a genuine transcript delivered just before its own
+    speech signal is conservatively ineligible after speech boundaries exist; in-turn and
+    adjacent-to-speech-end fragments remain eligible. Whole-phrase controls still use the same
+    bounded text, so negation and overflow protection do not truncate a prefix or trigger early.
+    Normal sleep and stop-talking keep their existing meanings.
+  - The cue grants no permission and cannot reconnect. Late answers and timers are rejected with
+    their ended session. Session work is still cancelled on every end.
 - **Waiting notice:** shown 5 s (`REPLY_NOTICE_MS`) after local speech ends without a reply, or after the last eligible user fragment in text-only fallback.
   - A turn opens when local speech starts and ends at the typed end of local speech. Thinking
     pauses and resumed speech cancel or postpone the notice; no timer runs during open speech.

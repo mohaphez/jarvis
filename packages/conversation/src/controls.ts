@@ -69,6 +69,26 @@ export function matchControl(phrase: string): SpokenControl | undefined {
   return phrase.length > PHRASE_LIMIT ? undefined : CONTROL_PHRASES.get(normalizePhrase(phrase));
 }
 
+const CHECK_IN_REFUSALS: ReadonlySet<string> = new Set(
+  ["no", "nope", "nah", "no thanks", "نه", "نه ممنون", "نه خیر", "نه متشکرم"].map((phrase) => normalizePhrase(phrase)),
+);
+
+/** Only a complete, unnegated refusal in an active check-in asks to disconnect. */
+export function isCheckInRefusal(phrase: string): boolean {
+  return phrase.length <= PHRASE_LIMIT && CHECK_IN_REFUSALS.has(normalizePhrase(phrase));
+}
+
+/** One bounded user turn, with its origin preserved until every outcome is known. */
+export interface PhraseTurn {
+  readonly phrase: string;
+  readonly startedAt: number;
+  /** True only when every buffered fragment originated after local speech began. */
+  readonly localSpeech: boolean;
+  /** When this turn's local speech began, independently of any older buffered text. */
+  readonly speechStartedAt: number | undefined;
+  readonly control: SpokenControl | undefined;
+}
+
 /** Outcome counts for diagnostics. Numbers only. */
 export interface ControlCounters {
   sleep: number;
@@ -90,32 +110,47 @@ export function emptyControlCounters(): ControlCounters {
  * - Only user text enters. Assistant text, including an echo of the user's words, never does.
  * - A phrase completes once no user fragment arrived for {@link PHRASE_GAP_MS} and no local
  *   speech segment is in progress. Speech that resumes before then extends the same phrase, so
- *   a negation split from its command by a short pause still reads as one phrase.
+ *   a negation split from its command by a short pause still reads as one phrase. That control
+ *   assembly never rewrites the origin of text that was already buffered before the speech.
  * - A phrase over {@link PHRASE_LIMIT} or {@link PHRASE_FRAGMENT_LIMIT} stops collecting text and
  *   completes as no control: a burst of fragments can never leave a control-shaped suffix.
  * - At most one timer and {@link PHRASE_LIMIT} code units are held. `clear` drops everything.
+ * - The optional completion callback receives every bounded turn outcome, including over-limit,
+ *   unrecognized and control turns, with its start time and local-speech provenance.
  */
 export class PhraseControls {
   readonly #counters: ControlCounters;
   readonly #clock: MonotonicClock;
   readonly #onControl: (control: SpokenControl) => void;
+  readonly #onComplete: ((turn: PhraseTurn) => void) | undefined;
   #text = "";
   #fragments = 0;
   #overLimit = false;
+  #turnOpen = false;
+  #startedAt = 0;
+  #speechStartedAt: number | undefined;
+  #textBeforeSpeech = false;
   #userSpeaking = false;
   #timer: Timer | undefined;
   #cleared = false;
 
-  constructor(clock: MonotonicClock, counters: ControlCounters, onControl: (control: SpokenControl) => void) {
+  constructor(
+    clock: MonotonicClock,
+    counters: ControlCounters,
+    onControl: (control: SpokenControl) => void,
+    onComplete?: (turn: PhraseTurn) => void,
+  ) {
     this.#clock = clock;
     this.#counters = counters;
     this.#onControl = onControl;
+    this.#onComplete = onComplete;
   }
 
   userText(text: string): void {
     if (this.#cleared || text.length === 0) {
       return;
     }
+    this.#openTurn(false);
     this.#fragments++;
     if (!this.#overLimit) {
       if (this.#fragments > PHRASE_FRAGMENT_LIMIT || this.#text.length + text.length > PHRASE_LIMIT) {
@@ -132,6 +167,7 @@ export class PhraseControls {
     if (this.#cleared) {
       return;
     }
+    this.#openTurn(true);
     this.#userSpeaking = true;
     this.#cancelTimer();
   }
@@ -141,7 +177,9 @@ export class PhraseControls {
       return;
     }
     this.#userSpeaking = false;
-    if (this.#fragments > 0) {
+    if (this.#turnOpen) {
+      // Leave the existing bounded gap for transcript fragments adjacent to speech-end. An empty
+      // turn then completes as unrecognized instead of staying eligible for a later unrelated turn.
       this.#schedule();
     }
   }
@@ -152,6 +190,19 @@ export class PhraseControls {
     this.#cancelTimer();
     this.#reset();
     this.#userSpeaking = false;
+  }
+
+  #openTurn(localSpeech: boolean): void {
+    if (!this.#turnOpen) {
+      this.#turnOpen = true;
+      this.#startedAt = this.#clock.now();
+    }
+    if (localSpeech) {
+      this.#speechStartedAt ??= this.#clock.now();
+    } else if (this.#speechStartedAt === undefined) {
+      // Later speech is a separate activity signal; it cannot retroactively make this text fresh.
+      this.#textBeforeSpeech = true;
+    }
   }
 
   #schedule(): void {
@@ -167,28 +218,35 @@ export class PhraseControls {
 
   #complete(): void {
     const overLimit = this.#overLimit;
-    const phrase = this.#text;
+    const control = overLimit ? undefined : matchControl(this.#text);
+    const turn: PhraseTurn = {
+      phrase: this.#text,
+      startedAt: this.#startedAt,
+      localSpeech: this.#speechStartedAt !== undefined && !this.#textBeforeSpeech && this.#fragments > 0,
+      speechStartedAt: this.#speechStartedAt,
+      control,
+    };
     this.#reset();
     if (overLimit) {
       this.#counters.overLimit++;
-      return;
-    }
-    const control = matchControl(phrase);
-    if (control === undefined) {
-      return;
-    }
-    if (control === "sleep") {
+    } else if (control === "sleep") {
       this.#counters.sleep++;
-    } else {
+      this.#onControl(control);
+    } else if (control === "stop-talking") {
       this.#counters.stopTalking++;
+      this.#onControl(control);
     }
-    this.#onControl(control);
+    this.#onComplete?.(turn);
   }
 
   #reset(): void {
     this.#text = "";
     this.#fragments = 0;
     this.#overLimit = false;
+    this.#turnOpen = false;
+    this.#startedAt = 0;
+    this.#speechStartedAt = undefined;
+    this.#textBeforeSpeech = false;
   }
 
   #cancelTimer(): void {

@@ -1,6 +1,12 @@
 import { isAbsolute, normalize } from "node:path";
 
-import { destinationOf, type MicrophoneUse, type ProviderDestination, type ProviderSelection } from "@jarvis/configuration";
+import {
+  destinationOf,
+  type MicrophoneUse,
+  type ProviderDestination,
+  type ProviderSelection,
+  SESSION_LIMITS,
+} from "@jarvis/configuration";
 import { ConversationHost } from "@jarvis/conversation";
 import { voiceCapabilitiesFor } from "@jarvis/providers";
 import { acquireProfileOwnership, type ConnectionConsent, type ConsentPrompt, serveControl } from "@jarvis/security";
@@ -30,6 +36,10 @@ export interface RunOptions {
   readonly standby: boolean;
   /** Absolute directory with the approved "Hey Jarvis" model files. */
   readonly wakeModels: string | undefined;
+  /** Requested idle seconds; capped to the profile. The CLI default is 20. */
+  readonly idleSeconds?: number;
+  /** Ask once locally before idle expiry. Off by default. */
+  readonly checkIn?: boolean;
 }
 
 /** Longest wait for the whole shutdown; the host's own bounds are 3 s (provider) and 4 s (voice). */
@@ -38,6 +48,7 @@ const SHUTDOWN_MS = 10_000;
 const DISPLAY_DRAIN_MS = 1_000;
 const PERMISSION_SETTLE_MS = 2_000;
 const LOCAL_ANSWER_MS = 60_000;
+const DEFAULT_IDLE_SECONDS = 20;
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 type StopCause = "command" | "input_closed" | "signal" | "fault";
@@ -68,6 +79,11 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
     ports.stderr.line(wake);
     return 2;
   }
+  const idleSeconds = idleOption(options);
+  if (typeof idleSeconds === "string" || (options.checkIn !== undefined && typeof options.checkIn !== "boolean")) {
+    ports.stderr.line(typeof idleSeconds === "string" ? idleSeconds : "--check-in needs a boolean value.");
+    return 2;
+  }
   const location = await locateProfile(ports.environment);
   if (!location.ok) {
     ports.stderr.line(location.message);
@@ -85,6 +101,10 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
       return 1;
     }
     const profile = loaded.profile;
+    const effectiveProfile = {
+      ...profile,
+      session: { ...profile.session, idleSeconds: Math.min(idleSeconds, profile.session.idleSeconds) },
+    };
     const destination = destinationOf(profile, "voice");
     if (profile.voice === null || destination === null) {
       ports.stderr.line(REFUSAL_TEXT.not_configured);
@@ -123,12 +143,13 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
     let host: ConversationHost;
     try {
       host = new ConversationHost({
-        profile,
+        profile: effectiveProfile,
         voice: voiceSource,
         providers: ports.providers(ports.credentials()),
         consentPrompt: owner.consentPrompt,
         savedConnections: permissions.connections,
         authorizeWakeConversation: () => owner.authorizeWakeConversation(),
+        checkIn: options.checkIn ?? false,
       });
       let wakeOnceSession = false;
       host.subscribe((event) => {
@@ -167,6 +188,15 @@ function wakeOption(options: RunOptions): WakeOption | string {
     return "--wake-models needs an absolute directory path.";
   }
   return { mode: "hey-jarvis", modelDirectory: options.wakeModels };
+}
+
+function idleOption(options: RunOptions): number | string {
+  const value = options.idleSeconds ?? DEFAULT_IDLE_SECONDS;
+  const limits = SESSION_LIMITS.idleSeconds;
+  if (!Number.isInteger(value) || value < limits.minimum || value > limits.maximum) {
+    return `--idle-seconds needs a whole number from ${String(limits.minimum)} to ${String(limits.maximum)}.`;
+  }
+  return value;
 }
 
 /** One running Jarvis: its terminal, its command handling and its stop. */
@@ -447,7 +477,6 @@ class Owner {
   }
 
   #dispatch(command: SessionCommand): void {
-    this.#host?.interact();
     void this.execute(command).then(
       (response) => {
         // A started conversation and a shutdown report themselves through their own events.

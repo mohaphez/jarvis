@@ -94,6 +94,7 @@ const statusSchema = z.strictObject({
       reason: keyOf(END_TEXT),
       failure: keyOf(FAILURE_TEXT).nullable(),
       finalization: keyOf(FINALIZATION_TEXT),
+      connectedMs: z.number().min(0),
     })
     .nullable(),
   shutDown: z.boolean(),
