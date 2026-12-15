@@ -8,6 +8,7 @@ import {
   SESSION_LIMITS,
 } from "@jarvis/configuration";
 import { ConversationHost } from "@jarvis/conversation";
+import type { EndReason } from "@jarvis/core";
 import { voiceCapabilitiesFor } from "@jarvis/providers";
 import { acquireProfileOwnership, type ConnectionConsent, type ConsentPrompt, serveControl } from "@jarvis/security";
 import { loadInputPreferences } from "@jarvis/configuration/files";
@@ -25,11 +26,11 @@ import {
 } from "./contract.js";
 import { EVIDENCE_TEXT, INPUT_PREFERENCES_ERROR_TEXT, PATH_ERROR_TEXT, REFUSAL_TEXT, VOICE_ERROR_TEXT } from "./copy.js";
 import { type LineEvent, type TerminalInput } from "./input.js";
-import { PermissionStorageError, PermissionStore, permissionAnswer } from "./permissions.js";
+import { PermissionStorageError, PermissionStore, permissionAnswer, type PermissionAnswer } from "./permissions.js";
 import type { CliPorts } from "./ports.js";
 import { locateProfile, readProfile } from "./profile-access.js";
 import { responseLines, routeLabel } from "./render.js";
-import { Screen } from "./screen.js";
+import { Screen, type CheckInCue } from "./screen.js";
 
 export interface RunOptions {
   /** Arm local wake detection at start. Needs `wakeModels`. */
@@ -124,8 +125,9 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
     if (!inputPreferences.ok) {
       ports.stderr.line(`${INPUT_PREFERENCES_ERROR_TEXT[inputPreferences.error.code]} Automatic input volume is off.`);
     }
-    const owner = new Owner(ports, input, profile.voice, wake.mode !== "manual", permissions);
     const source = ports.voice(wake);
+    const checkInCue: CheckInCue = source.kind === "linux" && wake.mode === "hey-jarvis" ? "local-hands-free" : "terminal-bell";
+    const owner = new Owner(ports, input, { voice: profile.voice, wakeAvailable: wake.mode !== "manual", permissions, checkInCue });
     let standbyGeneration = 0;
     const readySource =
       source.kind === "linux"
@@ -173,7 +175,6 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
         authorizeWakeConversation: () => owner.authorizeWakeConversation(),
         checkIn: options.checkIn ?? false,
       });
-      let wakeOnceSession = false;
       host.subscribe((event) => {
         if (event.type !== "state") {
           return;
@@ -183,16 +184,13 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
         } else if (event.state === "connecting") {
           // Wake capture has actually been released for this attempt. Remember to suppress
           // automatic return to standby when the session ends.
-          wakeOnceSession = permissions.finish("wake") || wakeOnceSession;
+          owner.wakeCaptureReleased(event.session);
         } else if (event.state === "muted" || (event.state === "disarmed" && event.reason !== "unmute")) {
           permissions.finish("wake");
         }
       });
-      host.onSessionEnd(() => {
-        if (wakeOnceSession) {
-          wakeOnceSession = false;
-          void host.leaveStandby();
-        }
+      host.onSessionEnd((session) => {
+        owner.leaveSpentWakeStandby(session);
       });
     } catch (error) {
       ports.stderr.line(error instanceof VoiceError ? VOICE_ERROR_TEXT[error.code] : "Jarvis could not start its voice host.");
@@ -254,14 +252,24 @@ class Owner {
   /** The open consent question: the next typed line answers it, nothing earlier. */
   #answer: ((event: LineEvent) => void) | undefined;
   #localAbort: AbortController | undefined;
+  #wakeOnceSession: number | null = null;
 
-  constructor(ports: CliPorts, input: TerminalInput, voice: ProviderSelection, wakeAvailable: boolean, permissions: PermissionStore) {
+  constructor(
+    ports: CliPorts,
+    input: TerminalInput,
+    options: {
+      readonly voice: ProviderSelection;
+      readonly wakeAvailable: boolean;
+      readonly permissions: PermissionStore;
+      readonly checkInCue: CheckInCue;
+    },
+  ) {
     this.#ports = ports;
     this.#input = input;
-    this.#voice = voice;
-    this.#wakeAvailable = wakeAvailable;
-    this.#permissions = permissions;
-    this.#screen = new Screen(ports.stdout, voice);
+    this.#voice = options.voice;
+    this.#wakeAvailable = options.wakeAvailable;
+    this.#permissions = options.permissions;
+    this.#screen = new Screen(ports.stdout, options.voice, options.checkInCue);
     this.#stopped = new Promise((resolve) => {
       let requested = false;
       this.#requestStop = (cause) => {
@@ -344,6 +352,18 @@ class Owner {
     const status = this.#host?.status();
     if (status?.state === "standby" && !status.muted && !status.shutDown) {
       this.#screen.wakeReady();
+    }
+  }
+
+  wakeCaptureReleased(session: number | null): void {
+    if (session !== null && this.#permissions.finish("wake")) {
+      this.#wakeOnceSession = session;
+    }
+  }
+
+  leaveSpentWakeStandby(session: number): void {
+    if (this.#wakeOnceSession === session) {
+      void this.#host?.leaveStandby();
     }
   }
 
@@ -462,9 +482,23 @@ class Owner {
     this.#localAbort = pending;
     const signal = AbortSignal.any([pending.signal, AbortSignal.timeout(LOCAL_ANSWER_MS)]);
     try {
-      const result = await this.#permissions.authorize(use, signal, (answerSignal) => this.#askLocal(use, answerSignal));
-      if (result.allowed && result.saved) {
-        this.#screen.line(`Saved this ${use === "wake" ? "wake" : "conversation"} microphone choice. Review it with: jarvis permissions list`);
+      let selected: PermissionAnswer | undefined;
+      const result = await this.#permissions.authorize(use, signal, async (answerSignal) => {
+        selected = await this.#askLocal(use, answerSignal);
+        return selected;
+      });
+      if (result.allowed) {
+        if (result.saved) {
+          this.#screen.line(
+            use === "wake"
+              ? "Saved wake standby permission for future launches. Revoke with: jarvis permissions revoke wake"
+              : "Saved this conversation microphone choice. Review it with: jarvis permissions list",
+          );
+        } else if (use === "wake" && selected === "once") {
+          this.#screen.line("Wake standby approved once. It ends when this listener is released.");
+        } else if (use === "wake" && selected === "process") {
+          this.#screen.line("Wake standby approved until Jarvis stops; it can listen again after each conversation in this run.");
+        }
       }
       return result.allowed
         ? { allowed: true, newOnce: result.newOnce }
@@ -485,6 +519,21 @@ class Owner {
   async #display(host: ConversationHost): Promise<void> {
     for await (const event of host.events()) {
       this.#screen.show(event);
+      if (event.type === "ended" && event.session === this.#wakeOnceSession) {
+        this.#wakeOnceSession = null;
+        const status = host.status();
+        if (
+          this.#wakeAvailable &&
+          this.#answer === undefined &&
+          status.state === "disarmed" &&
+          !status.standby &&
+          !status.muted &&
+          !status.shutDown &&
+          showsSpentWakeGuidance(event.reason)
+        ) {
+          this.#screen.wakeReleased();
+        }
+      }
     }
   }
 
@@ -545,6 +594,10 @@ class Owner {
     if (use === "wake") {
       this.#screen.line("Jarvis wants to listen on this computer for “Hey Jarvis”. Nothing is sent before a wake.");
       this.#screen.line("This choice is only for wake standby. It never permits a conversation or a hosted connection.");
+      this.#screen.line("Once (yes means once) ends when this listener is released, including a wake, mute, standby off or a wake fault.");
+      this.#screen.line("Process allows local listening again after conversations until this Jarvis run exits.");
+      this.#screen.line("Always remembers wake across launches and allows standby to resume. Revoke with: jarvis permissions revoke wake");
+      this.#screen.line("Deny is the default: a blank or unknown answer, no answer, cancellation or a failed save leaves the microphone closed.");
     } else {
       this.#screen.line("Jarvis wants to open the microphone for a conversation on this computer.");
       this.#screen.line("A separate question covers the exact hosted destination. Local permission never permits an upload.");
@@ -704,6 +757,10 @@ function urgentCommand(text: string): SessionCommand | undefined {
     default:
       return undefined;
   }
+}
+
+function showsSpentWakeGuidance(reason: EndReason): boolean {
+  return reason === "idle" || reason === "stop" || reason === "provider_closed" || reason === "max_duration" || reason === "transcript_limit";
 }
 
 function volumeReason(reason: InputVolumeErrorCode): string {
