@@ -1,0 +1,39 @@
+# TypeScript feature records
+
+Start here to change Jarvis. [CLI commands](../typescript-cli.md) describe the user interface. [Architecture](../architecture/overview.md) describes the target, not necessarily running code. [Release gates](../DEFINITION_OF_DONE.md) require their own evidence.
+
+## Current behavior
+
+| Feature | Status | Where to start |
+| --- | --- | --- |
+| Microphone checks and saved input levels | Implemented on Linux. Local playback and saving a level reported on one setup. | [Input levels](input-levels.md) |
+| Echo control and speech detection | Implemented. Synthetic checks only for room and delay coverage. | [Echo control](echo-control.md) |
+| Interruptions, playback recovery and diagnostics | Implemented. Recovery verified at a synthetic output pipe, not a physical speaker. | [Playback](playback.md) |
+| Local wake, permissions and hosted disconnect | Optional standby and timeouts implemented. Hands-free behavior on real hardware not verified. | [Wake and idle](wake-and-idle.md) |
+| Jobs, notifications and history | Session-bound library present. No CLI job dispatch, independent callbacks or persistent recall. | [Background work and memory](background-work.md) |
+
+## Proposed priorities
+
+Order reflects the cost of leaving a voice session open. These are proposals, not commands or grants. Counts are implementation roles, not the number of runtime jobs Jarvis may start.
+
+| Priority | Deliverable and approach | Workers / independent reviewers | Acceptance signal |
+| --- | --- | --- | --- |
+| P0.1 | Make local wake easy to set up and check offline. In parallel, isolate the voice idle policy from background activity. | 2 / 2 | No hosted connection before authorized activation. One wake, one session. Silence returns to local standby or disarmed. |
+| P0.2 | Add explicit session usage limits and a local usage view. Keep voice and paid agent usage separate. | 1 / 1 | No automatic retry. Refuse starts beyond the approved allowance. Distinguish elapsed time from confirmed charges. |
+| P1.1 | Freeze job identity, permission and checkpoint transitions. Add independent jobs with a bounded local store. | 1 / 1 | A slow approved job can finish with the voice connection closed. Restart cannot repeat an uncertain effect. |
+| P1.2 | Add an inbox and optional local announcements. Build read-only job lookup separately against the same frozen interface. | 2 / 2 | Deliver at a pause or queue locally. A duplicate completion makes no second announcement or hosted call. |
+| P1.3 | Add opt-in summary storage and date/topic recall. Keep it separate from operational job state. | 1 / 1 | A saved item can be found, inspected and forgotten. Private sessions leave no searchable record. |
+| P2 | Connect a permission-checked module through the SDK and executor, then demonstrate a read-only weather lookup with a fake source. | 2 / 2 after interface approval | An installed module cannot grant access. A weather request can complete without using a live voice session as a waiting room. |
+| P3 | Expand to community modules, tutoring, desktop controls and other providers using the [release sequence](../ROADMAP.md). | Scope each separately | Publish only demonstrated capabilities and supported platforms. |
+
+Use at most two simultaneous implementation workers, with disjoint files. Freeze shared contracts first. One coordinator owns integration. Each feature gets an independent review. At the end, one CLI journey tester and one independent verification reviewer check the integrated result. Additional test writing needs separate approval.
+
+## Record checklist
+
+Use stable Markdown headings, searchable feature names, relative links and actual identifiers. Write for someone opening a fresh checkout without chat history.
+
+1. **Status and scope.** State the milestone, last checked revision or date, user outcome and what is not supported. Separate proposals from working behavior.
+2. **Entry points and ownership.** Link the command, public interface, source of truth and relevant consumers. Include units, defaults and state transitions where they change behavior.
+3. **Invariants and decisions.** Explain why the approach was chosen, what must never happen, permissions, retained data, cancellation and recovery. Link authoritative policies rather than copying them.
+4. **Verification.** Give a reproducible synthetic journey, expected and observed results, limitations, and the next check. Use the [evidence statuses](../DEFINITION_OF_DONE.md). Never publish user conversations, credentials, device IDs, private paths or raw logs.
+5. **Extension point.** Identify the smallest place to change next, the consumers to check and any decision that would overturn the current design. Update user-facing docs and links in the same change.

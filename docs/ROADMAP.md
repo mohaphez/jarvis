@@ -1,6 +1,6 @@
 # Implementation order
 
-Start with the [shared handoff](handoffs/README.md). Each linked milestone owns one release gate in the [definition of done](DEFINITION_OF_DONE.md). The order below is the default integration order. Only the design is under review. No runtime milestone has passed.
+Start with the [TypeScript feature records and current priorities](milestones/README.md) for what works, what needs evidence and what comes next. The original design sequence below maps [handoffs](handoffs/README.md) to [release gates](DEFINITION_OF_DONE.md). Its Python foundation is historical, not the current runtime. Partial implementations do not establish release readiness.
 
 | Gate | Handoff | Dependency and decision |
 | --- | --- | --- |

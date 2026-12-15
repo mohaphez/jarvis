@@ -2,7 +2,7 @@
 
 `jarvis` is the command-line client of the TypeScript engine (`apps/cli`). It sets up a voice model and runs plain voice conversation in English and Persian, with no modules. It also controls a running Jarvis from another terminal.
 
-**Status: early development.** Every check of this client so far used synthetic voice, a synthetic provider and a stub keyring. No live provider session, real microphone, real speaker or real keyring has been tested with it. One earlier live trial on the `opencode / hosted / gpt-live-1.1` route produced a session with audio and transcripts; that is the only live evidence for any route. See [the live transport decision](providers/typescript-live.md).
+**Status: early development.** Users have reported live English conversation on `opencode / hosted / gpt-live-1.1` and local microphone playback. Automated checks used synthetic audio, a fake provider and a stub keyring. Live wake accuracy, billing and reliable recovery on physical speakers remain unverified. See the [feature records](milestones/README.md) and [live transport decision](providers/typescript-live.md).
 
 ## What it does and does not do
 
