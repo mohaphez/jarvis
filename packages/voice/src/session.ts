@@ -47,6 +47,10 @@ export interface SessionDevices {
   readonly fault: (source: "capture" | "playback", code: VoiceFaultCode) => void;
   /** Called once when both directions are released. */
   readonly onClosed: (session: SessionAudio) => void;
+  /** Earlier outside output must exit before this session creates its player. Capture never waits. */
+  readonly outputWait?: Promise<void>;
+  /** Audible provider media revokes any older outside cue before its output can delay a reply. */
+  readonly onProviderAudio?: () => void;
 }
 
 /**
@@ -71,6 +75,8 @@ export class SessionAudio {
   #playback: SessionPlayback | undefined;
   /** For the reply-delay metric only: cleared at the first audible frame after speech. */
   #speechEndedAt: number | undefined;
+  #cueGeneration = 0;
+  #cueSettlement: { readonly generation: number; readonly resolve: () => void } | undefined;
 
   constructor(devices: SessionDevices, activity: ActivitySink) {
     this.#devices = devices;
@@ -105,9 +111,38 @@ export class SessionAudio {
     }
     const playback = new SessionPlayback(this.#devices, activity, () => {
       this.#closedIfDone();
+    }, () => {
+      this.#cueGeneration++;
+      this.#cueSettlement?.resolve();
+      this.#cueSettlement = undefined;
     });
     this.#playback = playback;
     return playback;
+  }
+
+  /** Bind delayed cue rendering to this session and invalidate an older delayed render. */
+  beginCue(): number {
+    this.#cueGeneration++;
+    this.#playback?.cancelCue();
+    return this.#cueGeneration;
+  }
+
+  /** Queue a local cue on this session's only player; provider audio and user speech win. */
+  playCue(frames: readonly Int16Array[], generation: number): Promise<void> | undefined {
+    if (generation !== this.#cueGeneration || this.#playback?.playCue(frames) !== true) {
+      return undefined;
+    }
+    return new Promise((resolve) => {
+      this.#cueSettlement = { generation, resolve };
+    });
+  }
+
+  /** Invalidate pending or playing local audio without touching provider playback state. */
+  cancelCue(): void {
+    this.#cueGeneration++;
+    this.#cueSettlement?.resolve();
+    this.#cueSettlement = undefined;
+    this.#playback?.cancelCue();
   }
 
   #tick(captured: Int16Array): void {
@@ -116,8 +151,9 @@ export class SessionAudio {
     const playback = this.#playback?.open === true ? this.#playback : undefined;
     let rendered = SILENCE;
     if (playback !== undefined) {
-      rendered = playback.render(this.#speechEndedAt, this.#openedAt);
-      if (!isSilent(rendered)) {
+      const output = playback.render(this.#speechEndedAt, this.#openedAt);
+      rendered = output.samples;
+      if (output.provider && !isSilent(rendered)) {
         // The reply delay is measured once, at the first audible frame after speech.
         this.#speechEndedAt = undefined;
       }
@@ -274,8 +310,9 @@ class SessionPlayback implements AudioPlayback {
   readonly #devices: SessionDevices;
   readonly #activity: ActivitySink;
   readonly #playout = new PlayoutBuffer();
-  readonly #player: PwCatPlayer;
+  #player: PwCatPlayer | undefined;
   readonly #onReleased: () => void;
+  readonly #onCueInvalidated: () => void;
   #open = true;
   #audiblePending = false;
   /** Samples pushed and consumed (rendered or discarded) since open; never reset. */
@@ -300,24 +337,39 @@ class SessionPlayback implements AudioPlayback {
   #localSpeech = false;
   #voicedAt = Number.NEGATIVE_INFINITY;
   #localSpeechEndedAt: number | undefined;
+  #localCue: { readonly frames: readonly Int16Array[]; index: number } | undefined;
 
-  constructor(devices: SessionDevices, activity: ActivitySink, onReleased: () => void) {
+  constructor(devices: SessionDevices, activity: ActivitySink, onReleased: () => void, onCueInvalidated: () => void) {
     this.#devices = devices;
     this.#activity = activity;
     this.#onReleased = onReleased;
-    this.#player = new PwCatPlayer(devices.playback, (code) => {
-      if (this.#open) {
-        this.#discard();
-        devices.fault("playback", code);
-      }
-    });
-    this.exited = this.#player.exited;
+    this.#onCueInvalidated = onCueInvalidated;
+    this.exited = this.#openPlayer(devices);
     setVoiceMetric(
       devices.metrics,
       devices.lifetimeMetrics,
       "targetMs",
       this.#playout.targetFrames * AUDIO_FORMAT.frameMs,
     );
+  }
+
+  async #openPlayer(devices: SessionDevices): Promise<void> {
+    try {
+      await devices.outputWait;
+    } catch {
+      // An earlier advisory output cannot prevent the real session output from opening.
+    }
+    if (!this.#open) {
+      return;
+    }
+    const player = new PwCatPlayer(devices.playback, (code) => {
+      if (this.#open) {
+        this.#discard();
+        devices.fault("playback", code);
+      }
+    });
+    this.#player = player;
+    await player.exited;
   }
 
   get open(): boolean {
@@ -329,6 +381,34 @@ class SessionPlayback implements AudioPlayback {
     return this.#audiblePending;
   }
 
+  /** Local cues bypass provider activity, reply timing, interruption and drop accounting. */
+  playCue(frames: readonly Int16Array[]): boolean {
+    if (
+      !this.#open ||
+      frames.length === 0 ||
+      frames.length > 100 ||
+      frames.some((frame) => !(frame instanceof Int16Array) || frame.length !== FRAME_SAMPLES) ||
+      this.#localSpeech ||
+      this.#audiblePending ||
+      this.#gateClosed
+    ) {
+      return false;
+    }
+    if (this.#pushedSamples !== this.#consumedSamples) {
+      // Only silent transport can be pending here. Drop that backlog without a drop/activity metric.
+      this.#playout.clear();
+      this.#consumedSamples = this.#pushedSamples;
+      setVoiceMetric(this.#devices.metrics, this.#devices.lifetimeMetrics, "bufferedMs", 0);
+    }
+    this.#localCue = { frames, index: 0 };
+    return true;
+  }
+
+  cancelCue(): void {
+    this.#onCueInvalidated();
+    this.#clearLocalCue();
+  }
+
   enqueue(frame: AudioFrame): boolean {
     if (!this.#open || !(frame.samples instanceof Int16Array) || frame.samples.length === 0) {
       return false;
@@ -336,6 +416,16 @@ class SessionPlayback implements AudioPlayback {
     const metrics = this.#devices.metrics;
     const lifetime = this.#devices.lifetimeMetrics;
     const audible = !isSilent(frame.samples);
+    if (audible) {
+      this.#devices.onProviderAudio?.();
+      this.#onCueInvalidated();
+      this.#clearLocalCue();
+    } else if (this.#localCue !== undefined) {
+      // Silent transport keeps its real-time cadence without displacing or queuing behind a cue.
+      this.#pushedSamples += frame.samples.length;
+      this.#consumedSamples += frame.samples.length;
+      return true;
+    }
     if (audible && !this.#gateClosed && this.#localSpeech) {
       const now = performance.now();
       if (this.#voicing(now)) {
@@ -406,6 +496,8 @@ class SessionPlayback implements AudioPlayback {
 
   /** A confirmed local speech frame (from the capture tick). */
   localVoice(now: number): void {
+    this.#onCueInvalidated();
+    this.#clearLocalCue();
     this.#localSpeech = true;
     this.#voicedAt = now;
     if (!this.#gateClosed && this.#audiblePending) {
@@ -422,12 +514,16 @@ class SessionPlayback implements AudioPlayback {
 
   /** Capture closed or failed: no local speech evidence remains. */
   localSpeechCleared(): void {
+    this.#onCueInvalidated();
+    this.#clearLocalCue();
     this.#localSpeech = false;
     this.#voicedAt = Number.NEGATIVE_INFINITY;
   }
 
   /** Stop the reply that is playing (spoken "stop talking"): hold it like an interruption. */
   silence(): void {
+    this.#onCueInvalidated();
+    this.#clearLocalCue();
     if (this.#open && (this.#audiblePending || this.#gateClosed)) {
       this.#hold(performance.now());
       this.#stopHeld = true;
@@ -440,7 +536,7 @@ class SessionPlayback implements AudioPlayback {
     }
     this.#discard();
     this.#open = false;
-    this.#player.release();
+    this.#player?.release();
     this.#onReleased();
   }
 
@@ -477,12 +573,21 @@ class SessionPlayback implements AudioPlayback {
     return now - this.#lastStaleAudibleAt >= (staleStoppedFirst ? REPLY_END_QUIET_MS : INTERRUPTION_GAP_MS);
   }
 
-  render(speechEndedAt: number | undefined, openedAt: number): Int16Array {
+  render(speechEndedAt: number | undefined, openedAt: number): { readonly samples: Int16Array; readonly provider: boolean } {
+    const player = this.#player;
+    if (player === undefined) {
+      // Deferred teardown never consumes provider audio or supplies an unwritten echo reference.
+      return { samples: SILENCE, provider: true };
+    }
+    const local = this.#renderLocalCue(player);
+    if (local !== undefined) {
+      return { samples: local, provider: false };
+    }
     const metrics = this.#devices.metrics;
     const lifetime = this.#devices.lifetimeMetrics;
     const underrunsBefore = this.#playout.underruns;
     const rendered = this.#playout.render();
-    const written = this.#player.write(rendered.samples);
+    const written = player.write(rendered.samples);
     if (!written) {
       incrementVoiceMetric(metrics, lifetime, "playbackWriteDrops");
     }
@@ -517,10 +622,37 @@ class SessionPlayback implements AudioPlayback {
         setVoiceMetric(metrics, lifetime, "lastResponseDelayMs", Math.round(now - speechEndedAt));
       }
     }
-    return rendered.samples;
+    return { samples: rendered.samples, provider: true };
+  }
+
+  #renderLocalCue(player: PwCatPlayer): Int16Array | undefined {
+    const cue = this.#localCue;
+    if (!this.#open || cue === undefined) {
+      return undefined;
+    }
+    const frame = cue.frames[cue.index];
+    if (frame === undefined) {
+      this.#localCue = undefined;
+      return undefined;
+    }
+    cue.index++;
+    if (cue.index === cue.frames.length) {
+      this.#localCue = undefined;
+      this.#onCueInvalidated();
+    }
+    // The same player and exact returned samples feed the echo reference in SessionAudio.#tick.
+    // Cue write drops are deliberately absent from provider playback diagnostics.
+    // Only written PCM may become the echo reference.
+    return player.write(frame) ? frame : SILENCE;
+  }
+
+  #clearLocalCue(): void {
+    this.#localCue = undefined;
   }
 
   #discard(): void {
+    this.#onCueInvalidated();
+    this.#clearLocalCue();
     this.#playout.clear();
     this.#consumedSamples = this.#pushedSamples;
     setVoiceMetric(this.#devices.metrics, this.#devices.lifetimeMetrics, "bufferedMs", 0);

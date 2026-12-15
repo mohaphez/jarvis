@@ -43,6 +43,38 @@ code. Other options:
   Callback failures are contained and do not change detection or cleanup. If any readiness or
   score observer releases its listener, dispatch stops immediately: no later observer or wake runs.
 
+### Hands-free local cues
+
+Conversation standby using this adapter with `wake.mode: "hey-jarvis"` has short local cues for
+first valid scoring, actual detection, provider-active connection, the optional existing check-in,
+failed startup and ordinary session end. Detection feedback precedes the local conversation-consent
+decision. Only the provider's `started` transition enables the connected cue; consent, capture and
+connecting never do. Consent denial, mute and disarm stay silent. Manual mode, injected adapters,
+`wake check`, `wake test`, `wake calibrate` and `audio check` do not start these cues.
+
+Every cue has a distinct generated signed-16-bit PCM fallback, so an ordinary install needs no
+speech software. When `/usr/bin/espeak-ng` is installed, Jarvis uses only that fixed offline binary
+for `connected` ("I'm here") and `check-in` ("Do you want to keep talking?"). It writes WAV to
+stdout; Jarvis accepts only mono 16-bit PCM and resamples it to 48 kHz. The invocation has no shell,
+inherited environment, arbitrary text, microphone input or device selection. Output is limited to
+256 KiB and two seconds, production to 1.5 seconds, with bounded cancellation and child reaping.
+Missing, malformed, silent, oversized, failed or stalled output selects the fallback while current;
+cancellation accepts no late or partial bytes. Nothing is downloaded, recorded, persisted or
+logged, and speech failure never becomes a provider or device fault.
+
+Outside a session one bounded replay owns the speaker. Wake activation is deferred during an
+outside cue and for 200 ms afterward so its reflected sound cannot wake Jarvis. Capture and
+connection never wait for advisory sound. On a fast wake, detection audio can finish before the
+session player opens; capture starts immediately and player ownership transfers only after the old
+child exits. Session-local cue completion, not elapsed wall time, orders the next cue. During
+capture the current session's only player renders cue frames and exactly the frames written are
+the echo reference. Fresh user speech or audible provider audio takes priority; silent transport
+keeps its cadence without displacing a cue or filling the provider queue. Local cues never enter
+the provider queue or microphone input and produce no assistant activity, idle renewal, reply
+waiting, interruption/drop counts or first-audible timing. A local cue also leaves the pending
+speech-end timestamp for the real reply. Lifecycle changes invalidate pending synthesis before
+awaiting cleanup; cue output failures are contained.
+
 `voice.metrics()` returns cumulative numeric counters: drops, underruns, interruptions, gate
 recoveries, output and reply timing. Its counters keep their lifetime meaning (including audio-check
 capture-drop deltas); timing and gauge fields describe the latest session. `voice.conversationMetrics()`
@@ -81,6 +113,7 @@ exited, so the microphone is closed first. It is paced in real time, bounded by 
 - **Session:** each 20 ms capture frame is one device tick. It renders one playback frame and
   writes it to the output, removes the echo of that rendered audio from the capture, detects
   speech, then queues the capture for its single reader.
+  Local cue frames use this same render path but stay outside provider playback accounting.
 - **Echo:** the rendered audio is the reference.
   - One echo path with a delay up to 500 ms and a gain up to +12 dB is found by correlation,
     subtracted from its first highly correlated proposal, then confirmed and tracked.
