@@ -1,4 +1,4 @@
-# Wake readiness and one-shot local detector trial
+# Wake readiness, local trial and sensitivity calibration
 
 **M1 and M3 · implemented · checked 2026-12-15 with synthetic inputs.** The CLI can inspect approved wake assets, run a freshly consented detector trial, and measure one quiet control plus three separate attempts offline. Standby now distinguishes warmup from the first valid score. No physical microphone, live provider, real profile or model download has been exercised. Recognition accuracy and false-wake rates remain unknown.
 
@@ -10,6 +10,8 @@
 - `jarvis wake calibrate --wake-models <absolute-directory>` uses the same ownership, fresh-consent and terminal rules. One quiet control and three individually prompted attempts each use a fresh detector arm and a nine-second absolute bound; measurement starts only at the first valid score. The maximum microphone time is 36 seconds. Numeric-only aggregation and conservative selection live in [wake calibration](../../packages/voice/src/wake-calibration.ts).
 - [CLI parsing](../../apps/cli/src/cli.ts) accepts the model option only for `run` and wake commands. `run`, `wake test` and `wake calibrate` accept one strict `--wake-threshold <decimal>` from 0.10 through 0.99; `wake check` stays read-only and rejects it. Missing models, duplicates, malformed values and conflicting modes are usage errors. Omission keeps 0.5 and no value is persisted. See [wake and idle](wake-and-idle.md) for runtime policy.
 - The optional [Linux listener-ready hook](../../packages/voice/src/linux-voice.ts) runs once per arm after the first valid score, including rearm, and never merely for worker readiness. Optional arm observations provide warmups, drops, score and chunk level; measurement mode suppresses activation. Core `LocalVoice` and non-Linux adapters remain source-compatible through the existing one-argument call.
+
+The [calibration result](../../apps/cli/src/wake-calibration.ts) tells the user how to reuse the same model directory for an offline trial and then standby. It never echoes the path or chooses a directory for them. The [standby guide](../typescript-cli.md#standby) gives the commands.
 
 ## Invariants and decisions
 

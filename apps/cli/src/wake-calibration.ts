@@ -307,16 +307,16 @@ class WakeCalibration {
         `No conservative threshold is supported by these measurements. Keep ${String(this.#threshold)}; ` +
           "retry with a quiet control and three clear, separate attempts. Missing scores, noise, drops or an outlier prevent a recommendation.",
       );
-      this.#ports.stdout.line("Retry offline: jarvis wake calibrate --wake-models /absolute/path/to/models");
+      this.#ports.stdout.line("To retry offline, run the same wake calibrate command again.");
       return 1;
     }
     const value = String(recommendation);
     this.#ports.stdout.line(`Consistent local measurements support threshold ${value}. Nothing was saved and input gain was not changed.`);
     this.#ports.stdout.line(
-      `Try it offline first: jarvis wake test --wake-models /absolute/path/to/models --wake-threshold ${value}`,
+      `Try it offline first: replace “wake calibrate” with “wake test”. Keep --wake-models and set --wake-threshold ${value}.`,
     );
     this.#ports.stdout.line(
-      `Only after that trial: jarvis run --standby --wake-models /absolute/path/to/models --wake-threshold ${value}`,
+      "Only after that trial, replace “wake test” with “run --standby” and keep the same directory and threshold.",
     );
     this.#ports.stdout.line("A lower threshold can open paid sessions accidentally. Confirm the offline trial before enabling standby.");
     return 0;

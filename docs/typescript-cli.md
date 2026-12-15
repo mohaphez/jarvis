@@ -124,19 +124,30 @@ Type a command in the Jarvis terminal: `start` (or Enter alone), `stop`, `stop-t
 
 ### Standby
 
-Install the three [approved model files](../packages/voice/README.md#wake-model-files) in one directory and replace the example path below. Jarvis does not download them. The “Hey Jarvis” model is for non-commercial use only. The first two commands work offline without a provider key:
+Put the three [approved model files](../packages/voice/README.md#wake-model-files) in one directory. Jarvis does not download them. The “Hey Jarvis” model is for non-commercial use only. If you installed the files elsewhere, change `models` once to point to that directory. Run these commands in the same shell:
 
 ```sh
-jarvis wake check --wake-models /absolute/path/to/models
-jarvis wake test --wake-models /absolute/path/to/models
+models="$HOME/.local/share/jarvis/wake-models"
+jarvis wake check --wake-models "$models"
+jarvis wake test --wake-models "$models"
 ```
 
 `wake check` checks the files, voice selection and saved permissions without opening a microphone, reading keys or changing settings. It cannot verify accuracy. If a permission save is pending, the check leaves it alone and reports no saved choice.
 
-Stop any running Jarvis before `wake test`. Type `yes` at the new prompt, then say “Hey Jarvis”. It listens locally for up to 15 seconds, releases the microphone and exits. It does not save approval, adjust volume, start a conversation or listen again. To use standby for conversations, run:
+Stop any running Jarvis before `wake test`. Type `yes` at the new prompt. Wait until the detector is ready, then say “Hey Jarvis”. The trial lasts up to 15 seconds including warmup. It reports the peak score and threshold when available, releases the microphone and exits.
+
+If you have to repeat yourself, measure sensitivity offline first:
 
 ```sh
-jarvis run --standby --wake-models /absolute/path/to/models --check-in
+jarvis wake calibrate --wake-models "$models"
+```
+
+Stay quiet for the first measurement. For each of three attempts, press Enter when prompted, wait for “Scoring ready” and say “Hey Jarvis” once. Both local trials ask for fresh consent. Neither opens a provider connection, saves audio or changes the microphone level. Standby can apply a saved input level, so compare at the level you intend to use.
+
+The threshold defaults to `0.5`. If calibration recommends a value, add `--wake-threshold` followed by that value to `wake test`. Try both the wake phrase and ordinary background noise. Lower values can start paid conversations by mistake. Only after a successful trial, pass the same option to `run` if you want to use it. The CLI accepts `0.10` through `0.99` and does not save the choice. Without that option, start standby at the default:
+
+```sh
+jarvis run --standby --wake-models "$models" --check-in
 ```
 
 Say “Hey Jarvis”, answer any permission prompts and **wait for “Connected” before your request**. Jarvis discards wake audio and opens fresh conversation capture. Words spoken during connection can be lost. Once connected, the provider may charge for the session.
