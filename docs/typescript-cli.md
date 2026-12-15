@@ -17,7 +17,7 @@
 - Node.js 22.13 or newer and pnpm 12.28.
 - PipeWire's `pw-cat` at `/usr/bin/pw-cat` for the microphone and speaker. Jarvis uses the desktop's default devices. Saving or applying input levels also needs WirePlumber's `wpctl` at `/usr/bin/wpctl`; ordinary conversation without automatic volume does not.
 - A Secret Service keyring (GNOME Keyring, KWallet or compatible) and libsecret's `secret-tool` at `/usr/bin/secret-tool`, in a session with `DBUS_SESSION_BUS_ADDRESS`. Without them Jarvis cannot store or read a key. There is no plaintext fallback.
-- An API key for the provider you select: OpenCode for the `opencode / hosted` routes, or OpenAI for the `openai / direct` routes. Conversations may be billed by that provider. Jarvis shows no cost and sets no budget.
+- An API key for the provider you select: OpenCode for the `opencode / hosted` routes, or OpenAI for the `openai / direct` routes. Conversations may be billed by that provider. Jarvis shows no confirmed cost. Optional start and duration limits are local controls, not a monetary budget.
 - Optional, for "Hey Jarvis" standby: the three approved openWakeWord model files in one directory you own. See [Wake model files](../packages/voice/README.md#wake-model-files) for names, digests and licenses. Jarvis does not download them.
 
 ## Build
@@ -120,7 +120,48 @@ Specify each `run` or `wake` option only once. Speaking and audible playback kee
 
 At the end, Jarvis shows connected time, excluding setup and teardown, and whether closure was confirmed, unconfirmed or never connected. Unconfirmed means Jarvis stopped locally without confirmation from the provider. Elapsed time does not establish what the provider charged.
 
-Type a command in the Jarvis terminal: `start` (or Enter alone), `stop`, `stop-talking`, `mute`, `unmute`, `standby`, `status`, `diagnostics`, `help` or `quit`. Ctrl-D, Ctrl-C, `SIGTERM` and `SIGHUP` also stop Jarvis. A second signal during shutdown exits at once.
+Type a command in the Jarvis terminal: `start` (or Enter alone), `stop`, `stop-talking`, `mute`, `unmute`, `standby`, `status`, `usage`, `diagnostics`, `help` or `quit`. Ctrl-D, Ctrl-C, `SIGTERM` and `SIGHUP` also stop Jarvis. A second signal during shutdown exits at once.
+
+### Limit voice starts and inspect usage
+
+```sh
+jarvis run --max-starts 2 --max-session-seconds 120
+jarvis usage
+```
+
+`--max-starts` accepts a whole number from 1 to 10000, for this run only. Omit it for the
+existing uncapped behavior. A slot is consumed when the engine accepts a start, before
+hosted consent. Hosted denial, connection failure, cancellation and timeout still use it.
+Declining local microphone permission before the engine starts uses none. Busy or otherwise
+refused preconditions use none. There is no automatic retry or refund.
+
+`--max-session-seconds` accepts 60 to 900 and can only shorten the profile's maximum. Its
+deadline starts at accepted start and includes setup. Speech and check-in never extend it.
+The effective quiet limit must be below it; a conflict rejects before voice opens. Both
+options reject duplicate, missing, signed, fractional, unsafe or out-of-range values. Neither
+option changes the stored profile or grants.
+
+Startup shows the effective limits. Type `usage` in the running terminal or use `jarvis usage`
+from another terminal to read the same validated local result. It shows accepted starts used,
+limit and remaining or explicitly uncapped, effective limits, cumulative connected time
+including the live conversation, and latest completed closure evidence. Setup and teardown
+do not count as connected time. Reading usage works with diagnostics off, opens no provider,
+does not renew idle and saves no counters. Restarting Jarvis resets them.
+
+You can type `usage` during either permission question. It prints the counters without
+answering or extending that question. Wait for the prompt to reappear before typing a fresh
+answer; queued or pasted approval text is discarded. Blank or unknown fresh answers still
+deny, and the original timeout and urgent stop/mute/shutdown controls still apply.
+If input cannot be refreshed, the question stays pending and replies remain blocked. Type
+`usage` to retry, then answer only after the prompt reappears. A failed retry never approves
+or denies the question, and there is no automatic retry loop. The original deadline and
+urgent controls or EOF still cancel it.
+
+The final allowed session keeps its normal deadlines. After it ends, standby is off and
+further starts or standby requests refuse before permission prompts or provider work.
+Unmute cannot restore the spent allowance. Saved choices remain unchanged. These counts
+are not charged calls, and no confirmed monetary totals or zero-cost claim are available.
+Reasoning and job budgets are separate. See [voice usage](milestones/voice-usage.md).
 
 ### Standby
 
@@ -168,6 +209,7 @@ The same commands work from a second terminal of the same user while `jarvis run
 
 ```sh
 jarvis status
+jarvis usage
 jarvis start          # the approval question still appears in the Jarvis terminal
 jarvis stop-talking
 jarvis mute

@@ -73,6 +73,7 @@ export const FINALIZATION_TEXT: Readonly<Record<Finalization, string>> = {
 export type Refusal = StartRejection | "shut_down" | "no_wake" | "no_conversation" | "permission_denied";
 
 export const REFUSAL_TEXT: Readonly<Record<Refusal, string>> = {
+  usage_exhausted: "This run has used every allowed voice start. Standby is off; no further conversation can start in this run. Type usage for details.",
   muted: "The microphone is muted. Unmute it first.",
   busy: "A conversation is already open or ending.",
   not_configured: "No voice model is selected. Run: jarvis setup",

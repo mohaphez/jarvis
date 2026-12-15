@@ -1,5 +1,6 @@
-import type { ProviderSelection } from "@jarvis/configuration";
+import { type ProviderSelection, SESSION_LIMITS } from "@jarvis/configuration";
 import type { ConversationStatus } from "@jarvis/conversation";
+import { VOICE_START_LIMITS } from "@jarvis/core";
 import type { ParseResult } from "@jarvis/sdk";
 import { validate } from "@jarvis/sdk/validation";
 import { freezeDestination } from "@jarvis/security";
@@ -20,6 +21,7 @@ export const SESSION_COMMANDS = {
   unmute: "Allow the microphone again. It opens only for a conversation or standby; this never starts one.",
   standby: "Listen on this computer for “Hey Jarvis” (needs --wake-models).",
   status: "Show the current state.",
+  usage: "Show this run's accepted starts, limits, connected time and latest closure; no charge estimate.",
   diagnostics: "Show numeric diagnostics, when they are enabled.",
   shutdown: "End any conversation and stop Jarvis.",
 } as const satisfies Readonly<Record<string, string>>;
@@ -78,6 +80,27 @@ const diagnosticsSchema = z.strictObject({
 
 export type Diagnostics = z.output<typeof diagnosticsSchema>;
 
+const sessionEndSchema = z.strictObject({
+  session: z.int().min(0),
+  reason: keyOf(END_TEXT),
+  failure: keyOf(FAILURE_TEXT).nullable(),
+  finalization: keyOf(FINALIZATION_TEXT),
+  connectedMs: z.number().min(0),
+});
+
+const usageSchema = z.strictObject({
+  startsUsed: z.int().min(0),
+  maxStarts: z.int().min(VOICE_START_LIMITS.minimum).max(VOICE_START_LIMITS.maximum).nullable(),
+  startsRemaining: z.int().min(0).max(VOICE_START_LIMITS.maximum).nullable(),
+  maxSessionSeconds: z.int().min(SESSION_LIMITS.maxSessionSeconds.minimum).max(SESSION_LIMITS.maxSessionSeconds.maximum),
+  idleSeconds: z.int().min(SESSION_LIMITS.idleSeconds.minimum).max(SESSION_LIMITS.idleSeconds.maximum),
+  connectedMs: z.number().min(0),
+  lastEnd: sessionEndSchema.nullable(),
+}).refine((value) => value.idleSeconds < value.maxSessionSeconds &&
+  (value.maxStarts === null ? value.startsRemaining === null :
+    value.startsUsed <= value.maxStarts && value.startsRemaining === value.maxStarts - value.startsUsed),
+{ error: "invalid_usage" });
+
 const statusSchema = z.strictObject({
   voice: voiceSchema.nullable(),
   state: keyOf(STATE_TEXT),
@@ -88,15 +111,7 @@ const statusSchema = z.strictObject({
   assistantAudible: z.boolean(),
   waitingForReply: z.boolean(),
   openWork: z.int().min(0),
-  lastEnd: z
-    .strictObject({
-      session: z.int().min(0),
-      reason: keyOf(END_TEXT),
-      failure: keyOf(FAILURE_TEXT).nullable(),
-      finalization: keyOf(FINALIZATION_TEXT),
-      connectedMs: z.number().min(0),
-    })
-    .nullable(),
+  lastEnd: sessionEndSchema.nullable(),
   shutDown: z.boolean(),
 });
 
@@ -108,6 +123,7 @@ const resultSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("refused"), reason: keyOf<Refusal>(REFUSAL_TEXT) }),
   z.strictObject({ kind: z.literal("done") }),
   z.strictObject({ kind: z.literal("diagnostics"), diagnostics: diagnosticsSchema.nullable() }),
+  z.strictObject({ kind: z.literal("usage"), usage: usageSchema }),
   z.strictObject({ kind: z.literal("shutting_down") }),
 ]);
 

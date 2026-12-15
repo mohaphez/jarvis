@@ -2,7 +2,7 @@ import type { ProviderSelection } from "@jarvis/configuration";
 import type { ConversationEvent } from "@jarvis/conversation";
 import type { Speaker } from "@jarvis/core";
 
-import { FAULT_TEXT } from "./copy.js";
+import { FAULT_TEXT, REFUSAL_TEXT } from "./copy.js";
 import { type TerminalOutput, terminalSafe } from "./output.js";
 import { endLines, routeLabel } from "./render.js";
 
@@ -29,7 +29,7 @@ export class Screen {
   /** The speaker whose transcript line is open (no newline yet). */
   #speaker: Speaker | null = null;
   /** A question is on screen without its newline; other lines wait until it is answered. */
-  #prompting = false;
+  #question: { readonly prompt: string; visible: boolean } | undefined;
   readonly #held: string[] = [];
   /** The waiting notice is the last line on screen. */
   #notice = false;
@@ -41,7 +41,7 @@ export class Screen {
   }
 
   line(text: string): void {
-    if (this.#prompting) {
+    if (this.#question !== undefined) {
       if (this.#held.length >= MAX_HELD_LINES) {
         this.#held.shift();
       }
@@ -62,9 +62,32 @@ export class Screen {
   /** A question whose answer is typed on the same line. */
   prompt(text: string): void {
     this.#breakLine();
+    this.#question = { prompt: text, visible: true };
     this.#out.write(text);
-    this.#prompting = true;
     this.#notice = false;
+  }
+
+  /** Show a local read immediately. Restore only this question after a fresh input barrier. */
+  showReadOnly(texts: readonly string[]): () => void {
+    const question = this.#question;
+    if (question === undefined) {
+      this.lines(texts);
+      return () => undefined;
+    }
+    if (question.visible) {
+      this.#out.line();
+      question.visible = false;
+    }
+    for (const text of texts) {
+      this.#out.line(text);
+    }
+    this.#notice = false;
+    return () => {
+      if (this.#question === question && !question.visible) {
+        question.visible = true;
+        this.#out.write(question.prompt);
+      }
+    };
   }
 
   /** The typed answer ended the question (the terminal echoed its newline): `reply`, then held lines. */
@@ -74,7 +97,7 @@ export class Screen {
 
   /** The question was withdrawn without an answer: end its line, `reply`, then held lines. */
   withdrawn(reply: string): void {
-    if (this.#prompting) {
+    if (this.#question?.visible === true) {
       this.#out.line();
     }
     this.#endQuestion(reply);
@@ -88,7 +111,7 @@ export class Screen {
       case "waiting":
         if (event.waiting) {
           this.line(WAITING_TEXT);
-          this.#notice = !this.#prompting;
+          this.#notice = this.#question === undefined;
         } else {
           this.#clearNotice();
         }
@@ -131,6 +154,10 @@ export class Screen {
         this.line("Microphone muted. Type unmute to turn it back on.");
         return;
       case "disarmed":
+        if (event.reason === "usage_exhausted") {
+          this.line(REFUSAL_TEXT.usage_exhausted);
+          return;
+        }
         this.line(
           event.reason === "unmute"
             ? "Unmuted. The microphone opens when a conversation starts. Press Enter to talk."
@@ -171,7 +198,7 @@ export class Screen {
   }
 
   #endQuestion(reply: string): void {
-    this.#prompting = false;
+    this.#question = undefined;
     this.lines([reply, ...this.#held.splice(0)]);
   }
 

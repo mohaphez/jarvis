@@ -2,10 +2,9 @@ import { parseProfile, type Profile, type ProviderDestination } from "@jarvis/co
 import {
   type EndReason,
   type EngineState,
-  type Finalization,
+  effectiveVoiceLimits,
   type LocalVoice,
   type MonotonicClock,
-  type ProviderFailure,
   SessionEngine,
   type SessionActivity,
   type SessionEvent,
@@ -14,6 +13,9 @@ import {
   type StateReason,
   systemClock,
   type VoiceProviderResolver,
+  type VoiceSessionEnd,
+  type VoiceUsage,
+  type VoiceUsageOptions,
 } from "@jarvis/core";
 import { createVoiceProviderResolver, type Fetch, type LiveAttemptDiagnostics, type SecretReader } from "@jarvis/providers";
 import { type ConsentPrompt, ConsentPolicy } from "@jarvis/security";
@@ -77,7 +79,7 @@ export type ProviderSource =
   | { readonly kind: "live"; readonly credentials: ConsentBoundCredentials; readonly fetch?: Fetch }
   | { readonly kind: "injected"; readonly resolver: VoiceProviderResolver };
 
-export interface ConversationHostOptions {
+export interface ConversationHostOptions extends VoiceUsageOptions {
   readonly profile: Profile;
   readonly voice: VoiceSource;
   readonly providers: ProviderSource;
@@ -93,15 +95,7 @@ export interface ConversationHostOptions {
 }
 
 /** How the last session ended. No text. */
-export interface SessionEnd {
-  readonly session: number;
-  readonly reason: EndReason;
-  readonly failure: ProviderFailure | null;
-  /** `unconfirmed` means the provider did not acknowledge the close in time. */
-  readonly finalization: Finalization;
-  /** Connected elapsed time; setup and close teardown are excluded. */
-  readonly connectedMs: number;
-}
+export type SessionEnd = VoiceSessionEnd;
 
 /**
  * Events for a client. Transcript events carry private text: keep them in memory only. The
@@ -214,7 +208,6 @@ export class ConversationHost {
   readonly #unsubscribe: () => void;
   #live: HostSession | undefined;
   #endCueSession: number | undefined;
-  #lastEnd: SessionEnd | null = null;
   #providerAttempt: Readonly<LiveAttemptDiagnostics> | null = null;
   #shutdown: Promise<void> | undefined;
   #hookFaults = 0;
@@ -226,6 +219,7 @@ export class ConversationHost {
     if (!profile.ok) {
       throw new TypeError("ConversationHost requires a valid profile");
     }
+    effectiveVoiceLimits(profile.value, options);
     const clock = options.clock ?? systemClock;
     this.#clock = clock;
     this.#diagnosticsEnabled = profile.value.diagnostics.enabled;
@@ -278,11 +272,13 @@ export class ConversationHost {
 
     this.#engine = new SessionEngine({
       profile: profile.value,
-      voice: gateWakeConversation(voice, options.authorizeWakeConversation, this.#voiceCues),
+      voice: gateWakeConversation(voice, options.authorizeWakeConversation, this.#voiceCues, () => !this.#engine.startsExhausted),
       providers,
       policy: this.consent,
       clock,
       checkIn: options.checkIn ?? false,
+      ...(options.maxStarts === undefined ? {} : { maxStarts: options.maxStarts }),
+      ...(options.maxSessionSeconds === undefined ? {} : { maxSessionSeconds: options.maxSessionSeconds }),
     });
     this.#unsubscribe = this.#engine.subscribe((event) => {
       this.#onEngineEvent(event);
@@ -293,6 +289,15 @@ export class ConversationHost {
   start(): HostStartResult {
     this.#voiceCues?.cancelCue();
     return this.#shutdown === undefined ? this.#engine.start() : { accepted: false, reason: "shut_down" };
+  }
+
+  get startsExhausted(): boolean {
+    return this.#engine.startsExhausted;
+  }
+
+  /** Read-only run-local usage, independent of diagnostics and provider work. */
+  usage(): VoiceUsage {
+    return this.#engine.usage();
   }
 
   /** Enter local standby: wake detection only (none with manual wake), nothing leaves the device. */
@@ -347,7 +352,7 @@ export class ConversationHost {
       assistantAudible: snapshot.playbackPending,
       waitingForReply: this.#live?.wait.waiting ?? false,
       openWork: snapshot.openWork,
-      lastEnd: this.#lastEnd,
+      lastEnd: this.#engine.lastEnd,
       shutDown: this.#shutdown !== undefined,
     });
   }
@@ -557,14 +562,7 @@ export class ConversationHost {
         return;
       }
       case "ended":
-        this.#lastEnd = Object.freeze({
-          session: event.session,
-          reason: event.reason,
-          failure: event.failure,
-          finalization: event.finalization,
-          connectedMs: event.connectedMs,
-        });
-        this.#emit({ type: "ended", ...this.#lastEnd });
+        this.#emit({ ...event });
         if (this.#endCueSession !== event.session) {
           return;
         }
@@ -764,7 +762,12 @@ export class ConversationHost {
 }
 
 /** Gate only wake-initiated sessions; manual start is authorized by the client before `host.start`. */
-function gateWakeConversation(voice: LocalVoice, authorize: (() => Promise<boolean>) | undefined, cues: CueVoice | undefined): LocalVoice {
+function gateWakeConversation(
+  voice: LocalVoice,
+  authorize: (() => Promise<boolean>) | undefined,
+  cues: CueVoice | undefined,
+  canStart: () => boolean,
+): LocalVoice {
   if (authorize === undefined && cues === undefined) {
     return voice;
   }
@@ -779,7 +782,7 @@ function gateWakeConversation(voice: LocalVoice, authorize: (() => Promise<boole
       const owner = ++generation;
       let pending = false;
       const handle = arm(() => {
-        if (pending) {
+        if (pending || !canStart()) {
           return;
         }
         pending = true;

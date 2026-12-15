@@ -13,6 +13,7 @@ import {
   REFUSAL_TEXT,
   STATE_TEXT,
 } from "./copy.js";
+import { usageLines } from "./usage.js";
 
 /** How a route appears everywhere: `provider / environment / model`. */
 export function routeLabel(selection: ProviderSelection): string {
@@ -123,6 +124,10 @@ export function responseLines(command: SessionCommand, response: CommandResponse
       return result.diagnostics === null
         ? ["Diagnostics are off. Turn them on with: jarvis diagnostics on (then restart Jarvis)."]
         : diagnosticsLines(result.diagnostics);
+    case "usage":
+      return [...usageLines(result.usage), ...(result.usage.lastEnd === null
+        ? ["No completed closure evidence yet."]
+        : endLines(result.usage.lastEnd).map((line) => `  Latest closure: ${line}`))];
     case "done":
       return command === "status" ? statusLines(response.status) : [doneText(command, response.status)];
   }
@@ -143,6 +148,7 @@ function doneText(command: SessionCommand, status: StatusView): string {
     case "start":
     case "status":
     case "diagnostics":
+    case "usage":
     case "shutdown":
       return `State: ${STATE_TEXT[status.state]}.`;
   }

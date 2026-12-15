@@ -12,16 +12,17 @@ Start here to change Jarvis. [CLI commands](../typescript-cli.md) describe the u
 | Local wake setup | Check files, try the detector and measure sensitivity offline. Real detector accuracy not verified. | [Wake readiness](wake-readiness.md) |
 | Hands-free sounds | Linux plays local cues for readiness, detection, connection, check-in and disconnect. Synthetic audio verified, not physical speakers. | [Voice cues](voice-cues.md) |
 | Standby, permissions and hosted disconnect | Repeat wake with `process` or `always`. The default quiet timeout is 20 seconds. Optional check-in and close reporting implemented. Billing not verified. | [Wake and idle](wake-and-idle.md) |
+| Voice usage and run limits | Optional accepted-start allowance, shorter session maximum and read-only local usage. Synthetic verification only; no confirmed monetary totals. | [Voice usage](voice-usage.md) |
 | Jobs, notifications and history | Session-bound library present. No CLI job dispatch, independent callbacks or persistent recall. | [Background work and memory](background-work.md) |
 
 ## Priorities
 
-P0.1 is implemented with synthetic evidence. The remaining items are proposals, not commands or grants. Counts are implementation roles, not the number of runtime jobs Jarvis may start.
+P0.1 and P0.2 are implemented with synthetic evidence. Physical wake and live billing remain unverified. P1 through P3 are proposals, not commands or grants. Counts are implementation roles, not the number of runtime jobs Jarvis may start.
 
 | Priority | Deliverable and approach | Workers / independent reviewers | Acceptance signal |
 | --- | --- | --- | --- |
 | P0.1 | Verify local wake and quiet disconnect on approved hardware. | 2 / 2 | Check false wakes and first words. One authorized wake starts one session. Silence returns to local standby or disarmed. |
-| P0.2 | Add explicit session usage limits and a local usage view. Keep voice and paid agent usage separate. | 1 / 1 | No automatic retry. Refuse starts beyond the approved allowance. Distinguish elapsed time from confirmed charges. |
+| P0.2 | [Run-local voice limits and usage](voice-usage.md), implemented with synthetic verification. | 1 / 1 | Accepted starts consume one slot. Exhaustion refuses before new prompts or provider work. Connected time is separate from charges. |
 | P1.1 | Freeze job identity, permission and checkpoint transitions. Add independent jobs with a bounded local store. | 1 / 1 | A slow approved job can finish with the voice connection closed. Restart cannot repeat an uncertain effect. |
 | P1.2 | Add an inbox and optional local announcements. Build read-only job lookup separately against the same frozen interface. | 2 / 2 | Deliver at a pause or queue locally. A duplicate completion makes no second announcement or hosted call. |
 | P1.3 | Add opt-in summary storage and date/topic recall. Keep it separate from operational job state. | 1 / 1 | A saved item can be found, inspected and forgotten. Private sessions leave no searchable record. |

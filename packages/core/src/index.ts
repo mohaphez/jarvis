@@ -2,6 +2,15 @@ export { AUDIO_FORMAT, SESSION_BOUNDS } from "./bounds.js";
 export { systemClock, type MonotonicClock, type Timer } from "./clock.js";
 export { CHECK_IN_LEAD_MS } from "./idle.js";
 export {
+  effectiveVoiceLimits,
+  validateVoiceUsageOptions,
+  VOICE_START_LIMITS,
+  type VoiceLimits,
+  type VoiceSessionEnd,
+  type VoiceUsage,
+  type VoiceUsageOptions,
+} from "./usage.js";
+export {
   SessionEngine,
   type EndReason,
   type EngineSnapshot,
