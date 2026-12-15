@@ -10,11 +10,13 @@ export {
 export { privateRuntimeDirectory, type LocalPathError, type PathResult } from "./local-paths.js";
 export {
   acquireProfileOwnership,
+  claimIndependentWriter,
   locateControl,
   type ControlLocation,
   type OwnershipError,
   type OwnershipResult,
   type ProfileOwnership,
+  type IndependentWriterLease,
 } from "./ownership.js";
 export {
   CONTROL_REQUEST_MAX_BYTES,

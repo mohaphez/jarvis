@@ -1,13 +1,13 @@
 # @jarvis/agents
 
-Bounded, cancellable jobs that run while a voice conversation continues. A job belongs to one
+Bounded, cancellable jobs. The session runner belongs to one
 engine session. It has an absolute deadline, typed progress, duplicate suppression and exactly
 one terminal outcome, delivered once to a narrow sink. Two job kinds are included: an MCP tool
 call through the local executor, and model work behind its own destination, consent and budget.
 
 Nothing runs on import. Only trusted local code starts a job. Nothing in a transcript, model
-output, manifest or server starts, grants or extends one. Jobs never start jobs, and no job runs
-after its session ends.
+output, manifest or server starts, grants or extends one. Session jobs never start jobs or run
+after their session ends. Separately approved local work uses `IndependentJobRunner` below.
 
 ## Use
 
@@ -150,6 +150,160 @@ as `unknown` in `executor.unresolved()`, and the person reconciles it there.
 `JOB_LIMITS`: 4 active jobs, 8 outstanding callbacks, 32 retained records, 60 s longest job,
 4 operation tickets per job (one open), 16 progress deliveries per job, 4 KiB text, 64 KiB data.
 
+## Independent local jobs
+
+`IndependentJobRunner.open({ ownership, profilePath, adapter, approval, clock?, wallNow? })`
+opens one checkpoint writer under an authentic `ProfileOwnership` from `@jarvis/security`.
+It does not acquire or release the application's owner. A second writer, copied owner or
+different profile spelling is refused. Independent checkpoints reject directory symlinks,
+including links before missing nested directories, so lock identity and destination cannot
+refer to different spellings of the same store. Ordinary profile handling keeps its existing
+trusted-directory link rules. The existing owner must stay held until `stop` drains
+the writer. The Linux owner lock requires every process to use the same private runtime root.
+If ownership is released during initialization, opening rejects after draining the lease;
+the caller never receives a runner that needs stopping to finish that release.
+
+The host injects one trusted read-only local adapter with `id`, `version`, `inputFields` and
+`run({ inputs, operationId, signal, resultBytes })`. Requests cannot choose code or tools.
+This process does not sandbox injected code: never pass modules, shell, network, providers or
+blocking code to this interface. The next tool adapter must use the existing executor and OS
+restrictions, not this local seam.
+
+`start(request)` returns a reserved `{ job, requestId, state: "approving" }` immediately, or a
+refusal. It does not mean work was approved or dispatched. Required request fields:
+
+```ts
+{
+  requestId, operationId, // separate random UUID v4 values, no personal text
+  label: "lookup", // short code, not a goal or transcript
+  inputs: { place: "synthetic" }, // only the adapter's allowlisted string fields
+  expiresAt: Date.now() + 30_000,
+  retention: { contentMs: 60_000, metadataMs: 120_000 }, // explicit opt-in, no default
+  limits: { timeoutMs: 30_000, operations: 1, resultBytes: 128 }
+}
+```
+
+The trusted `approval.approve(intent, signal)` receives a frozen copy of the exact request,
+profile digest and adapter identity. Only literal `true` from local approval permits work.
+`approval.isAllowed()` must reflect the current unlocked, unrevoked, non-private host state.
+No voice response, session grant, checkpoint, result or remembered approval grants access.
+The host must call `stop("locked" | "revoked" | "emergency_stop" | "shutdown")` synchronously
+when that condition begins, then await it before releasing ownership. `stop` invalidates and
+aborts immediately, drains storage and releases only the writer lease. It never waits for a
+callback that ignores abort. Voice sleep and voice connection closure do not call `stop`.
+
+One writer serializes claim, cancellation, settlement, expiry and recovery. Approval and work
+run outside it. A durable version-1 claim precedes the single adapter call. Version-2 settlement
+stores the validated result and random `pendingResult` identity in the same replacement.
+The pair is present together or absent together; an inconsistent checkpoint is corrupt.
+After the final policy and clock callbacks, pure current-state checks precede dispatch.
+Late approval answers cannot change a cancelled or expired reservation.
+Adapter output is untrusted data: `{ status: "succeeded", text }`, `{ status: "failed", code }`
+or `{ status: "unknown" }`. Unknown fields, accessors, invalid controls or oversized UTF-8
+results become `failed/invalid_result`. Never interpret result text as instructions.
+
+- `inspect()` returns at most 32 immutable durable records under current policy. It also
+  expires retained content. This content-bearing method is for a trusted local owner; it does
+  not authorize voice delivery, provider context or memory writes. The returned view applies
+  retention again after the final policy/clock callbacks, using the same rule as storage pruning.
+- `cancel(job)` aborts pending/active work immediately and persists its observed state. A
+  dispatched but unobserved operation stays `unresolved`, including cancellation or timeout.
+- `delete(job)` cancels live work and clears result content and pending delivery. Minimal
+  replay metadata remains until its deadline. It returns true only after a committed deletion;
+  an interrupted commit returns false or an operational error. Late callbacks cannot restore content.
+- `snapshot()` exposes numeric counts and `closed`, `storageFault`, `sealed`, never inputs or
+  result text. Expected refusal codes are returned by `start`; operational failures throw
+  `IndependentJobError` with a content-free code. Saturated storage queues throw `busy`.
+
+Public queue saturation can reject new storage requests. Cancellation, deadline expiry,
+settlement and retention sweeps share one coalesced mandatory writer slot, so those transitions
+still drain after admitted requests. Each bounded live job holds at most one pending terminal
+transition; cancellation overrides a pending result. Stop drains the same slot and all already
+admitted operations before releasing its lease. Cancellation, subsequent inspection, replay
+and recovery therefore observe the same durable terminal state.
+
+Identical retained request IDs observe the same job. Changed arguments conflict. An operation
+ID cannot be reserved twice. An unresolved operation blocks new requests for the adapter,
+including a different request ID; it is never evicted to make room. Restart turns durable
+claims into `unknown`, preserves known terminal results within retention and never dispatches
+or restores approval. A failed write poisons the writer, including a failure after rename.
+Reopen under ownership to inspect the actual durable state; never overwrite it from the old
+snapshot. Corrupt, unsafe, oversized and wrong-profile checkpoints fail closed without reset.
+
+Inputs and approval live only in bounded memory; checkpoints hold identity hashes, opaque IDs,
+short codes, timing/budget metadata, state and explicitly retained result text. Content expires
+separately from metadata while the owner runs and on the next open/inspection. An offline
+application cannot erase files on schedule; expired content is never returned after reopen.
+When unresolved metadata expires, its identifiers are removed and
+a content-free `sealed` flag refuses all new work for that profile. This slice deliberately
+has no reconciliation or reset method. A later trusted reconciliation design must resolve
+that flag before more work can run; deleting content alone does not authorize retries.
+Deadlines use monotonic elapsed time and a wall-time high-water mark. Clock rollback cannot
+extend a running job; reopening with wall time below persisted time is refused.
+
+`INDEPENDENT_JOB_LIMITS` fixes 4 active reservations, 8 unsettled callbacks (including ignored
+approval/abort), 32 records/reservations, 60 seconds per job, one operation, 16 input fields,
+4 KiB serialized inputs and 4 KiB result text. Content retention is at most 24 hours; metadata
+at most seven days. The checkpoint ceiling is 256 KiB. The writer queue holds at most 64
+operations plus one shared mandatory-maintenance slot, including shutdown. Known pre-claim
+terminal reservations remain replayable until admission time plus their approved `metadataMs`.
+After that finite window, the next timer, inspection or admission reclaims their slots only
+after their callback has settled. Unsettled callbacks and unresolved durable protection are
+never evicted to make room. A full store refuses new work instead.
+
+### Synthetic replay
+
+From the workspace root, build with `pnpm --filter @jarvis/agents run check`. This Node ESM
+example uses only synthetic input and removes its disposable profile. Its approval stub is
+for this offline demonstration only; a real host needs trusted human approval.
+
+```js
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { IndependentJobRunner } from "./packages/agents/dist/index.js";
+import { acquireProfileOwnership } from "./packages/security/dist/index.js";
+
+const directory = await mkdtemp("/tmp/jjobs.");
+await mkdir(`${directory}/runtime`, { mode: 0o700 });
+const profilePath = `${directory}/profile/profile.json`;
+const owner = await acquireProfileOwnership(`${directory}/runtime`, profilePath);
+if (!owner.ok) throw new Error(owner.error.code);
+let runner;
+let calls = 0;
+let complete;
+const delayed = new Promise((resolve) => { complete = resolve; });
+try {
+  runner = await IndependentJobRunner.open({
+    ownership: owner.ownership, profilePath,
+    approval: { isAllowed: () => true, approve: async () => true },
+    adapter: { id: "synthetic", version: "v1", inputFields: [],
+      run: async () => { calls++; return delayed; } },
+  });
+  runner.start({ requestId: randomUUID(), operationId: randomUUID(), label: "lookup", inputs: {},
+    expiresAt: Date.now() + 1000, retention: { contentMs: 1000, metadataMs: 2000 },
+    limits: { timeoutMs: 1000, operations: 1, resultBytes: 128 } });
+  // There is no voice connection to keep open while this result is delayed.
+  complete({ status: "succeeded", text: "Synthetic result" });
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const records = await runner.inspect();
+    if (records[0]?.state === "succeeded") {
+      console.log({ calls, results: records.length, pending: records[0].pendingResult !== null });
+      break; // expected: { calls: 1, results: 1, pending: true }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+} finally {
+  await runner?.stop("shutdown");
+  await owner.ownership.release();
+  await rm(directory, { recursive: true });
+}
+```
+
+The [feature record](../../docs/milestones/background-work.md) lists broader verification
+and release gaps. P1.2 consumes `IndependentRecord.job`, `version`, `pendingResult`, provenance,
+expiry and untrusted text. It still needs a reviewed delivery transition; this slice neither
+claims inbox delivery nor opens a microphone, emits a notification or makes a hosted call.
+
 ## Integration gaps and unsupported capabilities
 
 - **`ConversationHost` does not expose `beginWork`.** `attach` needs a work source bound to the
@@ -160,9 +314,10 @@ as `unknown` in `executor.unresolved()`, and the person reconciles it there.
   has detached the ended session before anything is delivered.
 - **No production model worker.** No reasoning provider adapter exists. With no route, model
   work is unavailable. Model cost units are not modelled; the budget counts handoffs only.
-- **No work past session end.** Results of an ended session are discarded, not kept for later.
+- **Session runner:** results of an ended session are discarded, not kept for later.
 - **Job grants exist only for tool jobs.** Local callbacks are trusted caller code and run in
   this process. They are not sandboxed and must not block the event loop.
-- **No persistence.** Jobs, keys and results live in memory for one session.
+- **Session runner:** jobs, keys and results live in memory for one session. Independent local
+  work uses the separately approved checkpoint path above; CLI wiring remains absent.
 - **No live verification.** Every journey used a synthetic engine session, synthetic voice and
   provider adapters, a synthetic stdio MCP server and a synthetic model worker.
