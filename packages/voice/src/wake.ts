@@ -110,7 +110,10 @@ export interface WakeListenerOptions {
   readonly threshold: number;
   readonly metrics: VoiceMetrics;
   readonly onWake: () => void;
-  readonly onReady: () => void;
+  /** `detected` suppresses an obsolete readiness cue on the threshold-crossing frame. */
+  readonly onReady: (detected: boolean) => void;
+  /** Local cue playback can defer activation until its reflections have left the detector. */
+  readonly allowWake: () => boolean;
   readonly fault: (code: VoiceFaultCode) => void;
   readonly onReleased: (listener: WakeListener) => void;
   readonly arm: WakeArmOptions;
@@ -128,6 +131,8 @@ export interface WakeScoreSample {
  */
 export interface WakeArmOptions {
   readonly mode?: "detect" | "measure";
+  /** Internal Linux standby opt-in; local trials and calibration leave this unset. */
+  readonly cues?: boolean;
   readonly onReady?: () => void;
   readonly onWarming?: () => void;
   readonly onDrop?: () => void;
@@ -265,6 +270,7 @@ export class WakeListener implements Releasable {
       case "score": {
         const onScore = this.#options.arm.onScore;
         const score = message.value;
+        const detected = this.#options.arm.mode !== "measure" && score >= this.#options.threshold;
         if (!Number.isFinite(score) || score < 0 || score > 1 || (onScore !== undefined && signal === undefined)) {
           this.#fail("invalid_score");
           return;
@@ -272,7 +278,9 @@ export class WakeListener implements Releasable {
         this.#options.metrics.wakeChunks++;
         if (!this.#scoreReady) {
           this.#scoreReady = true;
-          if (this.#notify(this.#options.onReady)) {
+          if (this.#notify(() => {
+            this.#options.onReady(detected);
+          })) {
             return;
           }
           if (this.#notify(this.#options.arm.onReady)) {
@@ -286,7 +294,7 @@ export class WakeListener implements Releasable {
             return;
           }
         }
-        if (this.#options.arm.mode !== "measure" && score >= this.#options.threshold) {
+        if (detected && this.#options.allowWake()) {
           this.#finished = true;
           this.#recorder.release();
           this.#options.onWake();

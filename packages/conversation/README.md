@@ -46,7 +46,8 @@ const host = new ConversationHost({
   start. Manual and control clients authorize before `start`; this callback closes the engine's
   wake path. Releasing standby invalidates an unanswered decision, so a late yes cannot start it.
 - `checkIn`: emit one `check-in` event five seconds before idle expiry. It is off by default,
-  uses no provider generation and never moves the deadline. The client owns the visible or audible cue.
+  uses no provider generation and never moves the deadline. The client owns its visible cue. A
+  Linux hey-jarvis source also plays the host's brief local cue; manual and injected sources do not.
 - `clock`: an optional `MonotonicClock`. All timers use it.
 
 The constructor throws a `TypeError` for an invalid profile and lets `VoiceError` from
@@ -132,6 +133,15 @@ The constructor throws a `TypeError` for an invalid profile and lets `VoiceError
     Normal sleep and stop-talking keep their existing meanings.
   - The cue grants no permission and cannot reconnect. Late answers and timers are rejected with
     their ended session. Session work is still cancelled on every end.
+- **Hands-free local audio:** for the existing Linux source in hey-jarvis mode, first valid scoring
+  and actual detection have distinct local sounds. Detection is signaled before the trusted local
+  conversation decision. A short fixed "I'm here" or generated PCM fallback plays only after the
+  provider's active transition, never for connecting or consent. The existing check-in event can
+  speak its fixed question locally. Failed startup and ordinary end have separate nonverbal sounds;
+  denial, mute and disarm have none. No cue requests a greeting, provider turn or reconnection.
+  These sounds use the Linux adapter's current output, not provider playback or a second session
+  player. They supply no transcript, activity, reply, interruption or idle credit. Cancellation,
+  replacement, mute, shutdown and faults invalidate pending cue work before cleanup.
 - **Waiting notice:** shown 5 s (`REPLY_NOTICE_MS`) after local speech ends without a reply, or after the last eligible user fragment in text-only fallback.
   - A turn opens when local speech starts and ends at the typed end of local speech. Thinking
     pauses and resumed speech cancel or postpone the notice; no timer runs during open speech.

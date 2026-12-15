@@ -18,11 +18,13 @@ import {
 import { createVoiceProviderResolver, type Fetch, type LiveAttemptDiagnostics, type SecretReader } from "@jarvis/providers";
 import { type ConsentPrompt, ConsentPolicy } from "@jarvis/security";
 import {
+  armWakeObserved,
   createLinuxVoice,
   type LinuxVoice,
   type LinuxVoiceOptions,
   type VoiceFault,
   type VoiceFaultSource,
+  type VoiceCue,
   type VoiceMetrics,
 } from "@jarvis/voice";
 
@@ -39,6 +41,7 @@ import { EventFeed } from "./feed.js";
 import { ReplyWait, type WaitCounters, type WaitOutcome } from "./reply-wait.js";
 
 type ConversationVoiceMetrics = NonNullable<ReturnType<LinuxVoice["conversationMetrics"]>>;
+type CueVoice = Pick<LinuxVoice, "cue" | "cancelCue">;
 
 /**
  * Source of local audio.
@@ -202,6 +205,7 @@ export class ConversationHost {
   readonly #closeVoice: (() => Promise<void>) | undefined;
   readonly #voiceMetrics: (() => VoiceMetrics) | undefined;
   readonly #voiceConversationMetrics: (() => ConversationVoiceMetrics | null) | undefined;
+  readonly #voiceCues: CueVoice | undefined;
   readonly #listeners = new Set<ConversationListener>();
   readonly #hooks = new Set<SessionEndHook>();
   readonly #feed = new EventFeed<ConversationEvent>();
@@ -209,6 +213,7 @@ export class ConversationHost {
   readonly #waitCounters: WaitCounters = { notices: 0 };
   readonly #unsubscribe: () => void;
   #live: HostSession | undefined;
+  #endCueSession: number | undefined;
   #lastEnd: SessionEnd | null = null;
   #providerAttempt: Readonly<LiveAttemptDiagnostics> | null = null;
   #shutdown: Promise<void> | undefined;
@@ -241,6 +246,9 @@ export class ConversationHost {
       this.#closeVoice = () => linux.close();
       this.#voiceMetrics = () => linux.metrics();
       this.#voiceConversationMetrics = () => linux.conversationMetrics();
+      if (options.voice.options.wake.mode === "hey-jarvis") {
+        this.#voiceCues = linux;
+      }
     } else {
       voice = options.voice.voice;
       this.#closeVoice = options.voice.close;
@@ -268,11 +276,9 @@ export class ConversationHost {
       providers = options.providers.resolver;
     }
 
-    const engineVoice =
-      options.authorizeWakeConversation === undefined ? voice : gateWakeConversation(voice, options.authorizeWakeConversation);
     this.#engine = new SessionEngine({
       profile: profile.value,
-      voice: engineVoice,
+      voice: gateWakeConversation(voice, options.authorizeWakeConversation, this.#voiceCues),
       providers,
       policy: this.consent,
       clock,
@@ -285,26 +291,31 @@ export class ConversationHost {
 
   /** Open a session now. Progress arrives as events. */
   start(): HostStartResult {
+    this.#voiceCues?.cancelCue();
     return this.#shutdown === undefined ? this.#engine.start() : { accepted: false, reason: "shut_down" };
   }
 
   /** Enter local standby: wake detection only (none with manual wake), nothing leaves the device. */
   standby(): boolean {
+    this.#voiceCues?.cancelCue();
     return this.#shutdown === undefined && this.#engine.arm();
   }
 
   /** Leave local standby and end any session. */
   leaveStandby(): Promise<void> {
+    this.#revokeCues();
     return this.#engine.disarm();
   }
 
   /** End the session (also the spoken "sleep"). Standby stays as it was. Repeated calls share one end. */
   stop(): Promise<void> {
+    this.#voiceCues?.cancelCue();
     return this.#engine.stop();
   }
 
   /** Close capture, wake detection included, and end any session. */
   mute(): Promise<void> {
+    this.#revokeCues();
     return this.#engine.mute();
   }
 
@@ -437,7 +448,13 @@ export class ConversationHost {
     return this.#shutdown;
   }
 
+  #revokeCues(): void {
+    this.#endCueSession = undefined;
+    this.#voiceCues?.cancelCue();
+  }
+
   async #shutDown(): Promise<void> {
+    this.#revokeCues();
     this.consent.revokeAll();
     try {
       await this.#engine.disarm();
@@ -489,7 +506,12 @@ export class ConversationHost {
     switch (event.type) {
       case "state":
         if (event.state === "connecting" && event.session !== null) {
+          this.#endCueSession = event.session;
           this.#live = this.#openSession(event.session);
+        } else if (event.state === "active" && event.session !== null) {
+          if (this.#owner(event.session) !== undefined) {
+            this.#voiceCues?.cue("connected");
+          }
         } else if (event.state === "revoking" && event.session !== null) {
           this.#sessionInvalidated(event.session, event.reason);
         }
@@ -503,6 +525,7 @@ export class ConversationHost {
         // Session state first, publication last: a listener may end this session, and nothing
         // of it may run after that.
         if (event.speaker === "assistant") {
+          this.#voiceCues?.cancelCue();
           owner.wait.assistantOutput();
         } else {
           owner.controls.userText(event.text);
@@ -528,6 +551,7 @@ export class ConversationHost {
         const owner = this.#owner(event.session);
         if (owner !== undefined) {
           owner.checkInAt = this.#clock.now();
+          this.#voiceCues?.cue("check-in");
           this.#emit({ type: "check-in", session: owner.id }, owner);
         }
         return;
@@ -541,6 +565,14 @@ export class ConversationHost {
           connectedMs: event.connectedMs,
         });
         this.#emit({ type: "ended", ...this.#lastEnd });
+        if (this.#endCueSession !== event.session) {
+          return;
+        }
+        this.#endCueSession = undefined;
+        const cue = endCue(event.reason);
+        if (cue !== undefined) {
+          this.#voiceCues?.cue(cue);
+        }
         return;
     }
   }
@@ -633,6 +665,7 @@ export class ConversationHost {
   #onActivity(owner: HostSession, activity: SessionActivity): void {
     switch (activity) {
       case "user-speech-started":
+        this.#voiceCues?.cancelCue();
         owner.controls.speechStarted();
         owner.wait.userTurnStarted();
         return;
@@ -642,6 +675,7 @@ export class ConversationHost {
         owner.wait.userTurnEnded();
         return;
       case "assistant-audible":
+        this.#voiceCues?.cancelCue();
         owner.wait.assistantOutput();
         return;
       case "assistant-drained":
@@ -655,6 +689,7 @@ export class ConversationHost {
    * or its replacement.
    */
   #sessionInvalidated(session: number, reason: StateReason): void {
+    this.#voiceCues?.cancelCue();
     this.consent.endSession();
     const owner = this.#owner(session);
     this.#live = undefined;
@@ -688,11 +723,13 @@ export class ConversationHost {
   }
 
   #stopTalking(owner: HostSession): boolean {
+    this.#voiceCues?.cancelCue();
     owner.wait.cancel();
     return this.#isCurrent(owner) && this.#engine.silenceReply();
   }
 
   #onVoiceFault(fault: VoiceFault): void {
+    this.#voiceCues?.cancelCue();
     this.#voiceFaults++;
     // Act before publishing, so a listener cannot redirect the fault to another session.
     if (fault.source === "wake") {
@@ -727,13 +764,21 @@ export class ConversationHost {
 }
 
 /** Gate only wake-initiated sessions; manual start is authorized by the client before `host.start`. */
-function gateWakeConversation(voice: LocalVoice, authorize: () => Promise<boolean>): LocalVoice {
+function gateWakeConversation(voice: LocalVoice, authorize: (() => Promise<boolean>) | undefined, cues: CueVoice | undefined): LocalVoice {
+  if (authorize === undefined && cues === undefined) {
+    return voice;
+  }
+  const arm = (onWake: () => void) =>
+    cues === undefined ? voice.armWake(onWake) : armWakeObserved(voice, onWake, { cues: true });
   let generation = 0;
   return {
     armWake(onWake) {
+      if (authorize === undefined) {
+        return arm(onWake);
+      }
       const owner = ++generation;
       let pending = false;
-      const handle = voice.armWake(() => {
+      const handle = arm(() => {
         if (pending) {
           return;
         }
@@ -763,4 +808,25 @@ function gateWakeConversation(voice: LocalVoice, authorize: () => Promise<boolea
     openCapture: (activity) => voice.openCapture(activity),
     openPlayback: (activity) => voice.openPlayback(activity),
   };
+}
+
+function endCue(reason: EndReason): VoiceCue | undefined {
+  switch (reason) {
+    case "stop":
+    case "idle":
+    case "max_duration":
+    case "provider_closed":
+      return "ended";
+    case "device_failed":
+    case "connect_failed":
+    case "start_timeout":
+    case "protocol_violation":
+    case "provider_failed":
+    case "transcript_limit":
+      return "start-failed";
+    case "mute":
+    case "disarm":
+    case "consent_denied":
+      return undefined;
+  }
 }
