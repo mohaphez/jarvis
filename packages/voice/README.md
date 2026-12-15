@@ -37,7 +37,7 @@ code. Other options:
   capture release conditionally restores; manual changes, recycled IDs, monitors and ambiguous
   sources are never overwritten, and mute/routing stay untouched. Resolution/tool failure falls
   back to ordinary unadjusted capture. `close` waits for bounded process reaping and restoration.
-- `onWakeReady`: optional local notification for the next listener-ready cue. It runs once per
+- `onWakeReady`: optional scoring notification, independent of local sounds. It runs once per
   current arm after the first finite score in 0..1, including after a rearm. Worker startup and
   warmup replies do not call it, and released, stale or faulty listeners cannot call it later.
   Callback failures are contained and do not change detection or cleanup. If any readiness or
@@ -184,8 +184,9 @@ thread, offline.
 ### Check files and try detection locally
 
 ```sh
-jarvis wake check --wake-models /absolute/path/to/models
-jarvis wake test --wake-models /absolute/path/to/models
+models="$HOME/.local/share/jarvis/wake-models"
+jarvis wake check --wake-models "$models"
+jarvis wake test --wake-models "$models"
 ```
 
 `wake check` is read-only and does not open a microphone or contact a provider. It verifies the

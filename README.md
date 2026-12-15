@@ -14,7 +14,7 @@ Jarvis is a voice assistant for the Linux desktop that you talk to in English or
 
 Jarvis keeps track of the current conversation for follow-ups. It cannot browse, sign in to accounts, remember earlier conversations or take actions, and it says so when asked.
 
-Press Enter to talk, or [check and try “Hey Jarvis” offline](docs/typescript-cli.md#standby) before enabling standby. Standby audio stays on your computer. Wait for “Connected” before speaking your request. By default the CLI disconnects after 20 seconds of quiet. `--check-in` adds a local terminal prompt five seconds before that deadline. Connected time is not a bill or a spending limit.
+Press Enter to talk, or [try and tune “Hey Jarvis” offline](docs/typescript-cli.md#standby) before enabling standby. Choose `process` for repeated wakes during this run. Standby audio stays on your computer. Wait for “I'm here”, the rising connection tones or the terminal's “Connected” before speaking your request. The CLI disconnects after 20 seconds of quiet by default. `--check-in` adds a local prompt five seconds before that deadline. Connected time is not a bill or a spending limit.
 
 Wake listening, conversation capture and connecting to a specific hosted voice model have separate permissions. You can choose how long each approval lasts and revoke saved choices. Keys live in the system keyring. See the [security model](docs/security/threat-model.md).
 

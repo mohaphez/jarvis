@@ -1,6 +1,6 @@
 # Hands-free local voice cues
 
-**M1 and M3 · implemented · checked 2026-12-15 with synthetic inputs at base `767ed6b` plus working changes.** Linux hey-jarvis standby gives local audible state feedback without a hosted greeting or extra model request. Physical speaker audibility, room echo, wake accuracy and provider behavior remain unverified. Manual and injected sources retain their previous behavior.
+**M1 and M3 · implemented · checked 2026-12-15 with synthetic inputs.** Linux hey-jarvis standby gives local audible state feedback without a hosted greeting or extra model request. Physical speaker audibility, room echo, wake accuracy and provider behavior remain unverified. Manual and injected sources retain their previous behavior.
 
 ## Entry points and ownership
 
@@ -24,6 +24,8 @@ The [speech decoder](../../packages/voice/src/cue-speech.ts) accepts the canonic
 The Linux source selects wake sounds independently of the optional conversation authorization callback. The CLI still supplies that callback. Cancelling detection clears its pending completion and cue identity together. An immediate reply can interrupt the detection sound without suppressing a later check-in.
 
 ## Verification
+
+The compiled CLI ran two simulated wake conversations without intervening keypresses. With saved grants and continuous silent provider packets, the output contained readiness, detection, connection, check-in and end tones in order. The first conversation ended after 20 seconds of quiet. The next ended on “sleep”. Each closed once and returned to local scoring. No duplicate terminal bell, overlapping playback or post-release capture frames were observed. The [saved gain transition](input-levels.md) has a separate limitation.
 
 **PASS, synthetic only:** the compiled Linux adapter and conversation host ran 24 extended journeys with a fake recorder, worker, monotonic clock, provider and PCM sink. They verified first-score readiness; same-frame and warm detection; immediate saved-permission wake; held/denied local and hosted consent; active, failure, denial, check-in and idle-end transitions; two sleep/idle rearm cycles; transition mute; manual start over an outside cue; no cues in detector trials or manual mode; and exact fallback PCM. Fixed offline WAV success plus malformed, failed, silent, oversized, stalled and partial-late-output cases selected fallback or cancellation as appropriate, with child reaping. Continuous silent transport preserved connected and check-in cues and real response timing. Reflected cues produced no wake, speech, transcript, check-in answer or idle credit; immediate reply, early speech and real output during delayed synthesis or outside detection won. Cue and no-cue metrics stayed unchanged, and outside-player overlap was absent.
 

@@ -116,7 +116,7 @@ Press Enter to talk. First Jarvis asks for local conversation microphone permiss
 
 Specify each `run` or `wake` option only once. Speaking and audible playback keep the conversation open. Silent media, status checks and pending work do not. When local speech timing is unavailable, complete user phrases count instead. Closing cancels session work. Jarvis never reconnects on a timer.
 
-`jarvis run --check-in` asks “Do you want to keep talking?” once per session, five seconds before idle expiry (after 15 seconds of quiet by default). This is terminal text and a bell where supported, not a spoken question or an extra model request. The first fresh answer can continue the conversation with “yes” or a new request, or end it with a complete “no” in English or Persian. The question grants no permission and adds no time. Say nothing and Jarvis disconnects at the deadline.
+`jarvis run --check-in` asks “Do you want to keep talking?” once per session, five seconds before idle expiry (after 15 seconds of quiet by default). The terminal shows the question. Linux hands-free mode plays a local prompt or tones instead of the terminal bell. The first fresh answer can continue the conversation with “yes” or a new request, or end it with a complete “no” in English or Persian. The question makes no model request, grants no permission and adds no time. Say nothing and Jarvis disconnects at the deadline.
 
 At the end, Jarvis shows connected time, excluding setup and teardown, and whether closure was confirmed, unconfirmed or never connected. Unconfirmed means Jarvis stopped locally without confirmation from the provider. Elapsed time does not establish what the provider charged.
 
@@ -150,9 +150,17 @@ The threshold defaults to `0.5`. If calibration recommends a value, add `--wake-
 jarvis run --standby --wake-models "$models" --check-in
 ```
 
-Say “Hey Jarvis”, answer any permission prompts and **wait for “Connected” before your request**. Jarvis discards wake audio and opens fresh conversation capture. Words spoken during connection can be lost. Once connected, the provider may charge for the session.
+For repeated wakes without pressing Enter, choose **`process`** at the wake microphone prompt. This lasts until Jarvis exits. Choose `always` to remember wake permission across launches. To forget it, quit Jarvis and run `jarvis permissions revoke wake`. Neither choice approves conversation capture or a hosted connection. Those have separate prompts. If either still asks, answer it in the terminal before you speak.
 
-Standby listens on this computer for "Hey Jarvis" and sends nothing before the wake. It has its own once, process or always local microphone choice, separate from conversation and hosted consent. A once wake choice ends when standby capture is released, including activation, mute, disarm or a wake fault; it never automatically reopens under that spent choice. Process and saved choices retain their documented resume lifetime. With `--wake-models` given, `standby` can also be turned on later. Without the model files there is no standby; Jarvis refuses instead of falling back.
+`yes` means `once` at the wake prompt. It expires as soon as the listener releases the microphone, including on activation, mute, disarm or a wake fault. To enable it again, type `standby` in the running Jarvis terminal and choose a new lifetime. Enter starts a manual conversation instead. Standby requires `--wake-models` at launch.
+
+#### What to listen for
+
+1. Wait for the short **ready** tone to finish, then say “Hey Jarvis”. Standby listens locally and sends nothing to the provider. Warming up is not ready.
+2. Two rising notes mean Jarvis heard the wake phrase. **Wait for “I'm here”, three rising notes or “Connected”** before asking your question. Jarvis discards wake audio and opens fresh conversation capture. Words spoken during connection can be lost. The provider may charge for a connected session.
+3. Say “sleep” or wait for the quiet timeout. A falling tone marks the local end, not confirmation from the provider. If wake permission still applies and standby remains enabled, wait for the next ready tone and say “Hey Jarvis” again. No provider connection opens just because standby resumes.
+
+Linux hands-free mode can say “I'm here” and the optional check-in question using `/usr/bin/espeak-ng` locally. If unavailable, it uses [distinct tones](milestones/voice-cues.md). No extra hosted greeting is requested. Your speech or a reply can interrupt the sounds. If you decline conversation access after a wake and the detector stops responding, restart standby by restarting Jarvis rather than relying on the listening status alone.
 
 ## Control from another terminal
 

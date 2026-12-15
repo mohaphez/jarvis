@@ -9,8 +9,9 @@ Start here to change Jarvis. [CLI commands](../typescript-cli.md) describe the u
 | Microphone checks and saved input levels | Implemented on Linux. Local playback and saving a level reported on one setup. | [Input levels](input-levels.md) |
 | Echo control and speech detection | Implemented. Synthetic checks only for room and delay coverage. | [Echo control](echo-control.md) |
 | Interruptions, playback recovery and diagnostics | Implemented. Recovery verified at a synthetic output pipe, not a physical speaker. | [Playback](playback.md) |
-| Local wake setup | Read-only readiness check and one-shot local trial implemented. Real detector accuracy not verified. | [Wake readiness](wake-readiness.md) |
-| Standby, permissions and hosted disconnect | The CLI disconnects after 20 seconds of quiet by default. Optional terminal check-in and close reporting implemented. Billing not verified. | [Wake and idle](wake-and-idle.md) |
+| Local wake setup | Check files, try the detector and measure sensitivity offline. Real detector accuracy not verified. | [Wake readiness](wake-readiness.md) |
+| Hands-free sounds | Linux plays local cues for readiness, detection, connection, check-in and disconnect. Synthetic audio verified, not physical speakers. | [Voice cues](voice-cues.md) |
+| Standby, permissions and hosted disconnect | Repeat wake with `process` or `always`. The default quiet timeout is 20 seconds. Optional check-in and close reporting implemented. Billing not verified. | [Wake and idle](wake-and-idle.md) |
 | Jobs, notifications and history | Session-bound library present. No CLI job dispatch, independent callbacks or persistent recall. | [Background work and memory](background-work.md) |
 
 ## Priorities
