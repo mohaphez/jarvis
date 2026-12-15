@@ -70,6 +70,34 @@ export const ATTEMPT_OUTCOMES = Object.freeze({
 
 export type AttemptOutcome = keyof typeof ATTEMPT_OUTCOMES;
 
+/** The last observed close result, or the first observed reason confirmation was impossible. */
+export const CLOSE_TERMINATIONS = Object.freeze({
+  /** `close` was not called before an abandoned startup attempt was reported. */
+  not_requested: 0,
+  /** A valid `session.closed` was observed, whether locally requested or provider-initiated. */
+  provider_confirmed: 1,
+  /** Media revocation did not complete in time, so the local peer was killed before a close request. */
+  media_revoke_killed: 2,
+  /** The session had not reached `session.started`; see `outcome` for the startup result. */
+  not_active: 3,
+  /** The local data channel had never opened. */
+  channel_unavailable: 4,
+  /** The caller aborted before or while waiting for acknowledgment. */
+  local_abort: 5,
+  /** The one-second provider acknowledgment deadline elapsed. */
+  acknowledge_timeout: 6,
+  /** The local peer failed or exited before or during close. */
+  peer_failed: 7,
+  /** A fatal provider error arrived before or during close; it is not a close acknowledgment. */
+  provider_fatal: 8,
+  /** A malformed provider event arrived while closing; it is not a close acknowledgment. */
+  provider_event_invalid: 9,
+  /** Local peer release finished without a more specific observed close result. */
+  local_release: 10,
+});
+
+export type CloseTermination = keyof typeof CLOSE_TERMINATIONS;
+
 /** Answer checks that reject the whole description, as attempt outcomes. */
 export type AnswerRejection = Extract<AttemptOutcome, `sdp_${string}`>;
 

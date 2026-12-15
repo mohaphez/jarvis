@@ -191,8 +191,14 @@ With diagnostics on (`jarvis diagnostics on`), every connection attempt reports 
 | `outcome` | How the attempt ended (table below). |
 | `httpStatus` | The create-session response status. `0`: no response arrived. |
 | `answerCandidates` / `answerCandidatesUsed` | ICE candidates in the answer, and how many of them the local peer received. |
+| `closeAttempts` | `1` when the engine called close, otherwise `0`. Repeated calls share the same close and do not increase it. |
+| `closeRequestsSent` | `session.close` messages handed to the local peer. This is not proof that the provider received them. |
+| `closeConfirmations` | `1` when a valid provider `session.closed` was observed, otherwise `0`. A provider-initiated close also counts. |
+| `closeAckWaitMs` | Milliseconds actually spent waiting for close acknowledgment, bounded to the one-second window. An immediate or synchronous acknowledgment reports `0`. |
+| `closeTermination` | The observed close result, or the first observed condition that prevented confirmation (table below). |
+| `peerFailures` | Local peer failure or exit notifications, including during close. |
 
-The other fields are the session counters (frames, playback, interruptions, transcripts, delegations, errors). The numbers below are stable: a number keeps its meaning, and new codes take unused numbers. The single source is `packages/providers/src/attempt.ts`.
+The other fields are the session counters (frames, playback, interruptions, transcripts, delegations and errors). `mediaRevokeKills` and `mediaSentAfterRevoke` distinguish revocation outcomes. The numbers below are stable: a number keeps its meaning, and new codes take unused numbers. The single source is `packages/providers/src/attempt.ts`.
 
 | Stage | Name | Reached when |
 | --- | --- | --- |
@@ -228,6 +234,24 @@ The other fields are the session counters (frames, playback, interruptions, tran
 | 41 | `start_identity_mismatch` | `session.started` named a different session from the answer. | `protocol` |
 | 42 | `start_provider_error` | The provider sent `error` before start. | the fatal code's failure, else `unavailable` |
 | 43 | `start_provider_closed` | The provider sent `session.closed` before start. | — (provider closed) |
+
+| Close termination | Name | Meaning |
+| --- | --- | --- |
+| 0 | `not_requested` | No close result was observed, usually because startup was abandoned before close. Check `closeAttempts` and `outcome`. |
+| 1 | `provider_confirmed` | A valid `session.closed` was observed. `closeRequestsSent` distinguishes locally requested from provider-initiated closure. |
+| 2 | `media_revoke_killed` | Media revocation did not complete within its local bound, so the peer was killed before a close request. |
+| 3 | `not_active` | The session had not started; `outcome` gives the startup result. |
+| 4 | `channel_unavailable` | The data channel was not open. |
+| 5 | `local_abort` | The caller aborted before or during the acknowledgment wait. Local cleanup still runs. |
+| 6 | `acknowledge_timeout` | The one-second acknowledgment deadline elapsed without a valid `session.closed`. |
+| 7 | `peer_failed` | The local peer failed or exited. This can accompany `mediaRevokeKills`. |
+| 8 | `provider_fatal` | A fatal provider error was observed. It is not a close acknowledgment. |
+| 9 | `provider_event_invalid` | A malformed provider event was observed while closing. It is not a close acknowledgment. |
+| 10 | `local_release` | Local peer release completed without a more specific observed result. |
+
+`closeConfirmations=1` is the only provider confirmation. Every other close state describes local observations, not provider-side release, delivery or billing. Local peer exit and cleanup are not provider acknowledgment. A failed or delayed media revoke takes priority over the close handshake because privacy bounds cannot be extended.
+
+To obtain these numbers, enable `jarvis diagnostics on`, start Jarvis again, complete or stop a conversation, then run `jarvis diagnostics` before quitting. The provider section contains only the latest attempt's numeric fields. No transcript, session identifier, endpoint, key or provider payload is shown or retained for this report. An earlier failed attempt cannot replace a later successful attempt; the monotonically increasing `attempt` field identifies the newer report.
 
 ## Startup failure on the hosted route, 14 December 2026
 
