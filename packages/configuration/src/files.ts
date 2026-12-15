@@ -56,6 +56,10 @@ export type LoadPermissionsResult =
   | { readonly ok: true; readonly permissions: SavedPermissions; readonly source: "file" | "absent" }
   | { readonly ok: false; readonly error: PermissionsFileError };
 
+export type InspectPermissionsResult =
+  | { readonly ok: true; readonly permissions: SavedPermissions; readonly source: "file" | "absent" }
+  | { readonly ok: false; readonly error: PermissionsFileError | { readonly code: "recovery_pending" } };
+
 export type SavePermissionsResult = { readonly ok: true } | { readonly ok: false; readonly error: PermissionsFileError };
 
 export type InputPreferencesFileError =
@@ -166,6 +170,55 @@ export async function loadPermissions(file: string): Promise<LoadPermissionsResu
   return parsed.ok
     ? { ok: true, permissions: parsed.value, source: "file" }
     : failure({ code: "invalid_permissions", issues: parsed.issues });
+}
+
+/**
+ * Inspect saved choices without recovery or any other write. Pending markers before or after
+ * the read, and decisions that change during inspection, fail closed. Repeating the bounded
+ * decisions read detects recovery that finishes between the two marker checks. Normal owners
+ * still use {@link loadPermissions}, which performs recovery under their lock.
+ */
+export async function inspectPermissions(file: string): Promise<InspectPermissionsResult> {
+  const pendingFile = pendingPermissionsPath(file);
+  const pending = await readPrivateFile(pendingFile, PERMISSIONS_MAX_BYTES);
+  if (!pending.ok) {
+    return failure(pending.error);
+  }
+  if (pending.text !== null) {
+    return failure({ code: "recovery_pending" });
+  }
+  const read = await readPrivateFile(file, PERMISSIONS_MAX_BYTES);
+  if (!read.ok) {
+    return failure(read.error);
+  }
+  let permissions: SavedPermissions;
+  let source: "file" | "absent";
+  if (read.text === null) {
+    permissions = emptyPermissions();
+    source = "absent";
+  } else {
+    const parsed = parsePermissionsJson(read.text);
+    if (!parsed.ok) {
+      return failure({ code: "invalid_permissions", issues: parsed.issues });
+    }
+    permissions = parsed.value;
+    source = "file";
+  }
+  const confirmed = await readPrivateFile(file, PERMISSIONS_MAX_BYTES);
+  if (!confirmed.ok) {
+    return failure(confirmed.error);
+  }
+  if (confirmed.text !== read.text) {
+    return failure({ code: "recovery_pending" });
+  }
+  const unchanged = await readPrivateFile(pendingFile, PERMISSIONS_MAX_BYTES);
+  if (!unchanged.ok) {
+    return failure(unchanged.error);
+  }
+  if (unchanged.text !== null) {
+    return failure({ code: "recovery_pending" });
+  }
+  return { ok: true, permissions, source };
 }
 
 /**
