@@ -37,3 +37,11 @@ export {
   type ModelWorker,
 } from "./model-job.js";
 export { toolJob, type JobExecutor, type OperationHost, type ToolJobOptions } from "./tool-job.js";
+export {
+  IndependentJobRunner, type IndependentRunnerOptions, type IndependentStart, type IndependentStatus,
+} from "./independent.js";
+export { IndependentJobError } from "./checkpoints.js";
+export {
+  INDEPENDENT_JOB_LIMITS, type IndependentApproval, type IndependentIntent, type IndependentLocalAdapter,
+  type IndependentRecord, type IndependentReport, type IndependentRequest, type IndependentState,
+} from "./independent-job.js";

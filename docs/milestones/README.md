@@ -13,17 +13,17 @@ Start here to change Jarvis. [CLI commands](../typescript-cli.md) describe the u
 | Hands-free sounds | Linux plays local cues for readiness, detection, connection, check-in and disconnect. Synthetic audio verified, not physical speakers. | [Voice cues](voice-cues.md) |
 | Standby, permissions and hosted disconnect | Repeat wake with `process` or `always`. The default quiet timeout is 20 seconds. Optional check-in and close reporting implemented. Billing not verified. | [Wake and idle](wake-and-idle.md) |
 | Voice usage and run limits | Optional accepted-start allowance, shorter session maximum and read-only local usage. Synthetic verification only; no confirmed monetary totals. | [Voice usage](voice-usage.md) |
-| Jobs, notifications and history | Session-bound library present. No CLI job dispatch, independent callbacks or persistent recall. | [Background work and memory](background-work.md) |
+| Jobs, notifications and history | Separate approved local jobs can checkpoint a bounded result with voice closed. Synthetic library evidence only; no CLI dispatch, announcements or persistent recall. | [Background work and memory](background-work.md) |
 
 ## Priorities
 
-P0.1 and P0.2 are implemented with synthetic evidence. Physical wake and live billing remain unverified. P1 through P3 are proposals, not commands or grants. Counts are implementation roles, not the number of runtime jobs Jarvis may start.
+P0.1, P0.2 and the P1.1 local library are implemented with synthetic evidence. Physical wake and live billing remain unverified. P1.2 through P3 remain proposals, not commands or grants. Counts are implementation roles, not the number of runtime jobs Jarvis may start.
 
 | Priority | Deliverable and approach | Workers / independent reviewers | Acceptance signal |
 | --- | --- | --- | --- |
 | P0.1 | Verify local wake and quiet disconnect on approved hardware. | 2 / 2 | Check false wakes and first words. One authorized wake starts one session. Silence returns to local standby or disarmed. |
 | P0.2 | [Run-local voice limits and usage](voice-usage.md), implemented with synthetic verification. | 1 / 1 | Accepted starts consume one slot. Exhaustion refuses before new prompts or provider work. Connected time is separate from charges. |
-| P1.1 | Freeze job identity, permission and checkpoint transitions. Add independent jobs with a bounded local store. | 1 / 1 | A slow approved job can finish with the voice connection closed. Restart cannot repeat an uncertain effect. |
+| P1.1 | [Independent local checkpoint library](background-work.md#implemented-local-checkpoint-interface), implemented with synthetic evidence. | 1 / 1 | A slow approved local job can finish with voice closed. Restart exposes unknown claims without dispatch. External adapters and CLI wiring remain absent. |
 | P1.2 | Add an inbox and optional local announcements. Build read-only job lookup separately against the same frozen interface. | 2 / 2 | Deliver at a pause or queue locally. A duplicate completion makes no second announcement or hosted call. |
 | P1.3 | Add opt-in summary storage and date/topic recall. Keep it separate from operational job state. | 1 / 1 | A saved item can be found, inspected and forgotten. Private sessions leave no searchable record. |
 | P2 | Connect a permission-checked module through the SDK and executor, then demonstrate a read-only weather lookup with a fake source. | 2 / 2 after interface approval | An installed module cannot grant access. A weather request can complete without using a live voice session as a waiting room. |

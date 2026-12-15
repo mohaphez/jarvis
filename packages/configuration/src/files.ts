@@ -87,6 +87,32 @@ const MAX_SYMLINK_HOPS = 16;
 const MAX_COMPONENTS = 64;
 const ROOT_UID = 0;
 
+export const INDEPENDENT_CHECKPOINT_MAX_BYTES = 256 * 1024;
+
+/** Fixed sibling of the normalized, owned profile; never accepts a checkpoint destination. */
+export function independentCheckpointPath(profile: string): string | null {
+  const location = splitProfilePath(profile);
+  return location === null ? null : join(location.directory, `${location.name}.independent-jobs.json`);
+}
+
+/** Schema validation and exclusive ownership belong to the agents writer. Missing is empty. */
+export async function readIndependentCheckpoint(profile: string): Promise<ReadResult> {
+  const file = independentCheckpointPath(profile);
+  return file === null ? failure({ code: "relative_path" }) : readPrivateFile(file, INDEPENDENT_CHECKPOINT_MAX_BYTES, "refuse");
+}
+
+/** Any failure may follow rename: the caller must poison its writer until reopen. */
+export async function writeIndependentCheckpoint(profile: string, text: string): Promise<WriteResult> {
+  const file = independentCheckpointPath(profile);
+  if (file === null) return failure({ code: "relative_path" });
+  if (typeof text !== "string" || Buffer.byteLength(text, "utf8") > INDEPENDENT_CHECKPOINT_MAX_BYTES) {
+    return failure({ code: "too_large" });
+  }
+  // Refuse an unsafe existing destination, even though replacement itself never follows it.
+  const existing = await readPrivateFile(file, INDEPENDENT_CHECKPOINT_MAX_BYTES, "refuse");
+  return existing.ok ? writePrivateFile(file, text, "refuse") : existing;
+}
+
 /**
  * The profile path under the XDG configuration directory, or `null` when neither an absolute
  * `XDG_CONFIG_HOME` nor an absolute `HOME` is available.
@@ -451,12 +477,12 @@ async function removePendingPermissions(file: string): Promise<PermissionRecover
  * file must be a regular file owned by the current user, unreadable by others, within the size
  * bound and valid UTF-8.
  */
-async function readPrivateFile(file: string, maxBytes: number): Promise<ReadResult> {
+async function readPrivateFile(file: string, maxBytes: number, links: "trusted" | "refuse" = "trusted"): Promise<ReadResult> {
   const location = splitProfilePath(file);
   if (location === null) {
     return failure({ code: "relative_path" });
   }
-  const directory = await trustedDirectory(location.directory, "inspect");
+  const directory = await trustedDirectory(location.directory, "inspect", links);
   if (directory === "absent") {
     return { ok: true, text: null };
   }
@@ -507,12 +533,12 @@ async function readPrivateFile(file: string, maxBytes: number): Promise<ReadResu
  * directory, is synced, then renamed over the destination. Never follows a symbolic link at
  * the destination.
  */
-async function writePrivateFile(file: string, text: string): Promise<WriteResult> {
+async function writePrivateFile(file: string, text: string, links: "trusted" | "refuse" = "trusted"): Promise<WriteResult> {
   const location = splitProfilePath(file);
   if (location === null) {
     return failure({ code: "relative_path" });
   }
-  const trusted = await trustedDirectory(location.directory, "create");
+  const trusted = await trustedDirectory(location.directory, "create", links);
   if (trusted === "absent") {
     return failure({ code: "not_directory" });
   }
@@ -575,6 +601,7 @@ function splitProfilePath(file: string): { directory: string; name: string } | n
 async function trustedDirectory(
   directory: string,
   mode: "inspect" | "create",
+  links: "trusted" | "refuse" = "trusted",
 ): Promise<{ readonly path: string } | "absent" | PrivateFileError> {
   const uid = process.getuid?.();
   if (uid === undefined) {
@@ -625,6 +652,7 @@ async function trustedDirectory(
       return { code: "untrusted_ancestor" };
     }
     if (stats.isSymbolicLink()) {
+      if (links === "refuse") return { code: "symlink" };
       if (++hops > MAX_SYMLINK_HOPS) {
         return { code: "symlink" };
       }

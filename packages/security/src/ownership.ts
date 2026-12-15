@@ -27,6 +27,47 @@ export interface ProfileOwnership {
   release(): Promise<void>;
 }
 
+/** An unforgeable, revocable lease for the independent checkpoint writer. */
+export interface IndependentWriterLease {
+  readonly signal: AbortSignal;
+  release(): void;
+}
+
+interface OwnerState {
+  readonly profile: string;
+  readonly abort: AbortController;
+  writer: AbortController | null;
+  writerDone: Promise<void>;
+  finishWriter: (() => void) | null;
+}
+
+const owners = new WeakMap<ProfileOwnership, OwnerState>();
+const writers = new Set<string>();
+
+/** Only a live owner returned here can open one writer for its exact profile spelling. */
+export function claimIndependentWriter(owner: ProfileOwnership, profile: string): IndependentWriterLease | null {
+  const state = owners.get(owner);
+  if (state?.profile !== profile || state.abort.signal.aborted || state.writer !== null || writers.has(profile)) {
+    return null;
+  }
+  const abort = new AbortController();
+  state.writerDone = new Promise((resolve) => { state.finishWriter = resolve; });
+  state.writer = abort;
+  writers.add(profile);
+  return Object.freeze({
+    signal: AbortSignal.any([state.abort.signal, abort.signal]),
+    release: () => {
+      if (state.writer === abort) {
+        state.writer = null;
+        writers.delete(profile);
+        abort.abort();
+        state.finishWriter?.();
+        state.finishWriter = null;
+      }
+    },
+  });
+}
+
 const TOKEN_FILE = "instance-token";
 const TOKEN_BYTES = 32;
 const TOKEN_PATTERN = /^[0-9a-f]{64}$/;
@@ -62,17 +103,22 @@ export async function acquireProfileOwnership(runtimeDirectory: string, profileP
     return { ok: false, error: stale };
   }
   let released: Promise<void> | undefined;
-  return {
-    ok: true,
-    ownership: {
-      controlPath: names.controlPath,
-      release: () =>
-        (released ??= (async () => {
-          await removeOwnSocket(names.controlPath);
-          await closeServer(lock);
-        })()),
+  const state: OwnerState = { profile: profilePath, abort: new AbortController(), writer: null, writerDone: Promise.resolve(), finishWriter: null };
+  const ownership: ProfileOwnership = {
+    controlPath: names.controlPath,
+    release: () => {
+      state.abort.abort();
+      return (released ??= (async () => {
+        // A revoked writer may already be inside rename/fsync. Keep the kernel lock until
+        // its serialized writes drain, so a new owner cannot be overwritten by that tail.
+        await state.writerDone;
+        await removeOwnSocket(names.controlPath);
+        await closeServer(lock);
+      })());
     },
   };
+  owners.set(ownership, state);
+  return { ok: true, ownership };
 }
 
 /**
