@@ -89,9 +89,10 @@ export async function wakeCheck(ports: CliPorts, directory: string): Promise<num
 function printGuidance(ports: CliPorts): void {
   ports.stdout.line(
     "Permission lifetime: a once wake choice ends when standby capture releases and never rearms; " +
-      "process or saved choices may rearm while their documented lifetime and policy still allow it.",
+      "process allows rearming until this run exits; always remembers wake across launches and allows standby to resume. " +
+      "A new question defaults to deny. Revoke saved wake with: jarvis permissions revoke wake",
   );
-  ports.stdout.line("Working example after prerequisites pass: jarvis run --standby --wake-models /absolute/path/to/models");
+  ports.stdout.line("After prerequisites pass, pass the absolute path of your existing approved model directory: jarvis run --standby --wake-models <directory>");
   ports.stdout.line("Manual start remains available without wake models: jarvis run");
   ports.stdout.line("Jarvis does not download models. The Hey Jarvis model is restricted to non-commercial use; check its license.");
   ports.stdout.line("Ready files do not prove device operation, detection accuracy, false-wake rate or audio quality; those need a separate local trial and hardware checks.");

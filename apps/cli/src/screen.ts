@@ -13,6 +13,8 @@ const ERASE_PREVIOUS_LINE = "\u001b[1A\u001b[2K";
 /** Lines held back while a question waits for its typed answer. */
 const MAX_HELD_LINES = 16;
 
+export type CheckInCue = "terminal-bell" | "local-hands-free";
+
 /**
  * The running Jarvis terminal. Writes go to the bounded, nonblocking output only.
  *
@@ -23,6 +25,7 @@ const MAX_HELD_LINES = 16;
 export class Screen {
   readonly #out: TerminalOutput;
   readonly #voice: ProviderSelection;
+  readonly #checkInCue: CheckInCue;
   /** The speaker whose transcript line is open (no newline yet). */
   #speaker: Speaker | null = null;
   /** A question is on screen without its newline; other lines wait until it is answered. */
@@ -31,9 +34,10 @@ export class Screen {
   /** The waiting notice is the last line on screen. */
   #notice = false;
 
-  constructor(out: TerminalOutput, voice: ProviderSelection) {
+  constructor(out: TerminalOutput, voice: ProviderSelection, checkInCue: CheckInCue) {
     this.#out = out;
     this.#voice = voice;
+    this.#checkInCue = checkInCue;
   }
 
   line(text: string): void {
@@ -104,7 +108,7 @@ export class Screen {
       case "activity":
         return;
       case "check-in":
-        if (this.#out.interactive) {
+        if (this.#checkInCue === "terminal-bell" && this.#out.interactive) {
           this.#out.write("\u0007");
         }
         this.line("Do you want to keep talking? Say yes to continue or no to disconnect.");
@@ -140,6 +144,10 @@ export class Screen {
 
   wakeReady(): void {
     this.line("Standby ready. Say “Hey Jarvis”, or press Enter to talk.");
+  }
+
+  wakeReleased(): void {
+    this.line("Standby is off because your one-use wake permission ended. Type standby to choose wake permission again, or press Enter for a manual conversation.");
   }
 
   #transcript(speaker: Speaker, text: string): void {

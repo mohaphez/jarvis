@@ -139,7 +139,7 @@ function doneText(command: SessionCommand, status: StatusView): string {
     case "stop-talking":
       return "Stopped any reply that was playing.";
     case "standby":
-      return "Standby on. Say “Hey Jarvis” to talk.";
+      return "Standby on. Wait for the ready message before saying “Hey Jarvis”.";
     case "start":
     case "status":
     case "diagnostics":
