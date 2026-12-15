@@ -10,7 +10,13 @@ import {
   type VoiceConnectRequest,
 } from "@jarvis/core";
 
-import { ATTEMPT_OUTCOMES, ATTEMPT_STAGES, type AttemptOutcome, type AttemptStage } from "./attempt.js";
+import {
+  ATTEMPT_OUTCOMES,
+  ATTEMPT_STAGES,
+  CLOSE_TERMINATIONS,
+  type AttemptOutcome,
+  type AttemptStage,
+} from "./attempt.js";
 import { NO_ACTION_COMMENTARY } from "./instructions.js";
 import { ReplyInterruption } from "./interruption.js";
 import type { PeerProcess } from "./peer-process.js";
@@ -48,6 +54,18 @@ export interface LiveSessionCounters {
   mediaRevokeKills: number;
   /** Close paths where the peer confirmed revocation but reported a send at or after it. */
   mediaSentAfterRevoke: number;
+  /** Whether close was called; repeated calls share one close and still report `1`. */
+  closeAttempts: number;
+  /** `session.close` messages handed to the local peer, not proof of provider delivery. */
+  closeRequestsSent: number;
+  /** Whether any valid provider `session.closed` was observed (`0` or `1`). */
+  closeConfirmations: number;
+  /** Bounded milliseconds actually spent waiting for provider close acknowledgment. */
+  closeAckWaitMs: number;
+  /** {@link CLOSE_TERMINATIONS} value. */
+  closeTermination: number;
+  /** Local peer failure/exit notifications, including during close. */
+  peerFailures: number;
   transcriptFragments: number;
   delegationsDeclined: number;
   delegationReplays: number;
@@ -108,6 +126,12 @@ export class LiveSession implements VoiceConnection {
     untimedUserFragments: 0,
     mediaRevokeKills: 0,
     mediaSentAfterRevoke: 0,
+    closeAttempts: 0,
+    closeRequestsSent: 0,
+    closeConfirmations: 0,
+    closeAckWaitMs: 0,
+    closeTermination: CLOSE_TERMINATIONS.not_requested,
+    peerFailures: 0,
     transcriptFragments: 0,
     delegationsDeclined: 0,
     delegationReplays: 0,
@@ -177,6 +201,8 @@ export class LiveSession implements VoiceConnection {
 
   /** The local peer failed or exited: before start that is the attempt's outcome. */
   peerFailed(): void {
+    this.counters.peerFailures++;
+    this.#noteCloseTermination("peer_failed");
     this.settle("peer_failed");
     this.fail("transport");
   }
@@ -209,6 +235,9 @@ export class LiveSession implements VoiceConnection {
     }
     const event = decodeServerEvent(text);
     if (event === undefined) {
+      if (this.#phase === "closing") {
+        this.#noteCloseTermination("provider_event_invalid");
+      }
       this.settle("start_event_invalid");
       this.fail("protocol");
       return;
@@ -276,7 +305,7 @@ export class LiveSession implements VoiceConnection {
         return;
       case "closed":
         this.settle("start_provider_closed");
-        this.#confirmed = true;
+        this.#confirmClose();
         this.#halted = true;
         this.#emit({ type: "closed" });
         this.#onFailure();
@@ -307,11 +336,12 @@ export class LiveSession implements VoiceConnection {
         this.#onDelegation(event.id, event.target);
         return;
       case "closed":
-        this.#confirmed = true;
+        this.#confirmClose();
         this.#halted = true;
         this.#emit({ type: "closed" });
         return;
       case "fatal":
+        this.#noteCloseTermination("provider_fatal");
         this.fail(event.failure);
         return;
       case "error":
@@ -354,11 +384,18 @@ export class LiveSession implements VoiceConnection {
     this.#request.playback.flush();
   }
 
+  #confirmClose(): void {
+    this.#confirmed = true;
+    this.counters.closeConfirmations = 1;
+    this.counters.closeTermination = CLOSE_TERMINATIONS.provider_confirmed;
+  }
+
   #whileClosing(event: ServerEvent): void {
     if (event.kind === "closed") {
-      this.#confirmed = true;
+      this.#confirmClose();
       this.#acknowledged?.();
     } else if (event.kind === "fatal") {
+      this.#noteCloseTermination("provider_fatal");
       this.#acknowledged?.();
     } else {
       this.counters.staleEvents++;
@@ -429,29 +466,53 @@ export class LiveSession implements VoiceConnection {
   }
 
   async #close(signal: AbortSignal): Promise<CloseOutcome> {
+    this.counters.closeAttempts = 1;
     const wasActive = this.#phase === "active";
     this.#phase = "closing";
     // Media first: nothing captured before this point may be sent once close begins.
     const revoked = this.#peer === undefined ? "killed" : await this.#peer.revokeMedia(MEDIA_REVOKE_MS);
     if (this.#peer !== undefined && revoked === "killed") {
       this.counters.mediaRevokeKills++;
+      this.#noteCloseTermination("media_revoke_killed");
     } else if (revoked === "sent_after_revoke") {
       this.counters.mediaSentAfterRevoke++;
     }
     const peerAlive = revoked !== "killed";
     if (peerAlive && wasActive && !this.#confirmed && this.#channelOpen && !signal.aborted) {
       this.#send(encodeClose);
+      this.counters.closeRequestsSent++;
       await this.#waitForAcknowledgment(signal);
+    } else if (!this.#confirmed) {
+      if (!wasActive) {
+        this.#noteCloseTermination("not_active");
+      } else if (!this.#channelOpen) {
+        this.#noteCloseTermination("channel_unavailable");
+      }
+    }
+    if (!this.#confirmed && signal.aborted) {
+      this.#noteCloseTermination("local_abort");
     }
     await this.#peer?.close(SESSION_BOUNDS.peerCloseMs, signal);
+    this.#noteCloseTermination("local_release");
     this.#phase = "ended";
     this.#report();
     return { confirmed: this.#confirmed };
   }
 
   #waitForAcknowledgment(signal: AbortSignal): Promise<void> {
+    if (this.#confirmed || signal.aborted) {
+      return Promise.resolve();
+    }
+    const startedAt = this.#clock.now();
     return new Promise((resolve) => {
       const done = (): void => {
+        this.counters.closeAckWaitMs = Math.min(
+          SESSION_BOUNDS.closeAcknowledgeMs,
+          Math.max(0, Math.round(this.#clock.now() - startedAt)),
+        );
+        if (!this.#confirmed) {
+          this.#noteCloseTermination(signal.aborted ? "local_abort" : "acknowledge_timeout");
+        }
         timer.cancel();
         signal.removeEventListener("abort", done);
         this.#acknowledged = undefined;
@@ -461,6 +522,12 @@ export class LiveSession implements VoiceConnection {
       const timer: Timer = this.#clock.setTimer(SESSION_BOUNDS.closeAcknowledgeMs, done);
       signal.addEventListener("abort", done, { once: true });
     });
+  }
+
+  #noteCloseTermination(reason: keyof typeof CLOSE_TERMINATIONS): void {
+    if (this.counters.closeTermination === CLOSE_TERMINATIONS.not_requested) {
+      this.counters.closeTermination = CLOSE_TERMINATIONS[reason];
+    }
   }
 
   /** Report this attempt once: at release, or when `connect` abandons it. */
