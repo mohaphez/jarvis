@@ -14,7 +14,7 @@ import { emptyMetrics, type VoiceMetrics } from "./metrics.js";
 import { childEnvironment, type PwCatSpec, type SourceEnvironment } from "./pw-cat.js";
 import { type ReplayOutcome, startReplay } from "./replay.js";
 import { SessionAudio } from "./session.js";
-import { WakeListener, readWakeModels } from "./wake.js";
+import { WakeListener, readWakeModels, type WakeArmOptions } from "./wake.js";
 import type { WakeModelBytes } from "./wake-protocol.js";
 
 /** The preview's default and accepted range for the wake threshold. */
@@ -39,6 +39,8 @@ export interface LinuxVoiceOptions {
   readonly wake: WakeOption;
   /** Receives device and wake faults after a resource opened. Called at most once per resource. */
   readonly onFault: VoiceFaultHandler;
+  /** Once per current arm after its first valid score; never for worker startup or after release. */
+  readonly onWakeReady?: () => void;
   /** PipeWire node serial or name for the microphone; the desktop default when omitted. */
   readonly inputTarget?: string;
   /** PipeWire node serial or name for the speaker; the desktop default when omitted. */
@@ -64,6 +66,8 @@ export interface ConversationVoiceMetrics {
 
 /** `LocalVoice` for the session engine, plus measurements and shutdown for the host. */
 export interface LinuxVoice extends LocalVoice {
+  /** Optional observations extend the core port without changing manual or other-platform adapters. */
+  armWake(onWake: () => void, options?: WakeArmOptions): Releasable;
   /** A copy of the cumulative measurements. Timing and gauge fields describe the latest session. */
   metrics(): VoiceMetrics;
   /** A copy of the active or latest completed conversation's measurements, or `null` before the first. */
@@ -112,6 +116,9 @@ export function createLinuxVoice(options: LinuxVoiceOptions): LinuxVoice {
   if (typeof options.onFault !== "function") {
     throw new VoiceError("invalid_option", "onFault");
   }
+  if (options.onWakeReady !== undefined && typeof options.onWakeReady !== "function") {
+    throw new VoiceError("invalid_option", "onWakeReady");
+  }
   const environment = childEnvironment(options.environment ?? process.env);
   const spec = (target: string | undefined, name: string): PwCatSpec => ({
     executable: pwCat,
@@ -131,7 +138,7 @@ export function createLinuxVoice(options: LinuxVoiceOptions): LinuxVoice {
           environment,
           onStatus: inputVolume.onStatus ?? (() => undefined),
         });
-  return new LinuxVoiceAdapter(capture, playback, wake, options.onFault, automation);
+  return new LinuxVoiceAdapter(capture, playback, wake, options.onFault, automation, options.onWakeReady);
 }
 
 function validTarget(target: unknown, name: string): string | undefined {
@@ -220,6 +227,7 @@ class LinuxVoiceAdapter implements LinuxVoice {
   readonly #wake: WakeConfiguration | undefined;
   readonly #onFault: VoiceFaultHandler;
   readonly #inputVolume: InputVolumeAutomation | undefined;
+  readonly #onWakeReady: (() => void) | undefined;
   readonly #metrics = emptyMetrics();
   #conversation: { readonly metrics: VoiceMetrics; active: boolean } | undefined;
   readonly #listeners = new Set<WakeListener>();
@@ -236,16 +244,25 @@ class LinuxVoiceAdapter implements LinuxVoice {
     wake: WakeConfiguration | undefined,
     onFault: VoiceFaultHandler,
     inputVolume: InputVolumeAutomation | undefined,
+    onWakeReady: (() => void) | undefined,
   ) {
     this.#capture = capture;
     this.#playback = playback;
     this.#wake = wake;
     this.#onFault = onFault;
     this.#inputVolume = inputVolume;
+    this.#onWakeReady = onWakeReady;
   }
 
-  armWake(onWake: () => void): Releasable {
+  armWake(onWake: () => void, arm: WakeArmOptions = {}): Releasable {
     this.#assertOpen();
+    const mode: unknown = arm.mode;
+    if (
+      (mode !== undefined && mode !== "detect" && mode !== "measure") ||
+      [arm.onReady, arm.onWarming, arm.onDrop, arm.onScore].some((callback) => callback !== undefined && typeof callback !== "function")
+    ) {
+      throw new VoiceError("invalid_option", "wake.arm");
+    }
     const wake = this.#wake;
     if (wake === undefined) {
       // Manual start: standby keeps the microphone closed.
@@ -257,6 +274,14 @@ class LinuxVoiceAdapter implements LinuxVoice {
       models: wake.models,
       threshold: wake.threshold,
       metrics: this.#metrics,
+      arm,
+      onReady: () => {
+        try {
+          this.#onWakeReady?.();
+        } catch {
+          // Readiness is advisory; host cue failures cannot interrupt detector cleanup.
+        }
+      },
       onWake: () => {
         try {
           onWake();

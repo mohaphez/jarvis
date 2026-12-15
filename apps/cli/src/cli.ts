@@ -2,6 +2,7 @@ import { isAbsolute, normalize } from "node:path";
 import { parseArgs } from "node:util";
 
 import { SESSION_LIMITS } from "@jarvis/configuration";
+import { WAKE_THRESHOLD } from "@jarvis/voice";
 
 import { audioCheck } from "./audio-check.js";
 import { audioCalibrate, audioProfiles, audioReset, audioSaveCurrent } from "./audio-commands.js";
@@ -12,6 +13,7 @@ import { permissionSettings } from "./permission-settings.js";
 import type { CliPorts } from "./ports.js";
 import { listModels, removeKey, selectModel, setDiagnostics, setKey, setup } from "./setup.js";
 import { wakeCheck, wakeTest } from "./wake-commands.js";
+import { wakeCalibrate } from "./wake-calibration.js";
 
 export type { CliPorts, CredentialStore } from "./ports.js";
 export { TerminalInput, type InputStream } from "./input.js";
@@ -21,7 +23,7 @@ const EXIT_USAGE = 2;
 /** A terminal output could not be opened nonblocking, so an interactive command was refused. */
 const EXIT_UNSAFE_TERMINAL = 4;
 /** Commands that show trusted prompts or run Jarvis: they need every terminal output writable without blocking. */
-const INTERACTIVE = new Set(["setup", "key set", "run", "wake test", "audio check", "audio save-current", "audio calibrate"]);
+const INTERACTIVE = new Set(["setup", "key set", "run", "wake test", "wake calibrate", "audio check", "audio save-current", "audio calibrate"]);
 
 const HELP = [
   "Jarvis: a voice assistant for the Linux terminal. Plain conversation in English and Persian.",
@@ -41,7 +43,7 @@ const HELP = [
   "                            Return microphone-check, conversation, wake, connections or all to ask.",
   "",
   "Run:",
-  "  run [--standby --wake-models <directory>] [--idle-seconds <10..60>] [--check-in]",
+  "  run [--standby --wake-models <directory> --wake-threshold <decimal>] [--idle-seconds <10..60>] [--check-in]",
   "                            Start Jarvis. Default idle is 20 s; a shorter profile limit still wins.",
   "                            --check-in gives one local cue 5 s before idle close (off by default).",
   "",
@@ -50,6 +52,9 @@ const HELP = [
   "                            Offline read-only model, route and saved-choice preflight; microphone closed.",
   "  wake test --wake-models <directory>",
   "                            Freshly consented one-shot local detector trial, at most 15 s; no rearm.",
+  "  wake calibrate --wake-models <directory>",
+  "                            Guided quiet/control and three local attempts; recommends only consistent thresholds.",
+  "                            --wake-threshold applies to run/test/calibrate. Lower values can open paid sessions accidentally.",
   "                            Approved models are not downloaded; Hey Jarvis is non-commercial only.",
   "",
   "Check the microphone (no setup or key needed; no audio is sent or saved):",
@@ -68,7 +73,7 @@ const HELP = [
   "  “stop talking” / «حرف نزن»       stops the reply.",
   "",
   "Exit status: 0 success, 1 refused or failed, 2 usage error, 3 Jarvis is not running,",
-  "4 the terminal cannot be written without blocking (setup, key set, run, wake test and interactive audio commands refuse to start).",
+  "4 the terminal cannot be written without blocking (setup, key set, run, wake test/calibrate and interactive audio commands refuse to start).",
 ];
 
 /**
@@ -84,6 +89,7 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
         help: { type: "boolean", short: "h" },
         standby: { type: "boolean" },
         "wake-models": { type: "string" },
+        "wake-threshold": { type: "string" },
         "idle-seconds": { type: "string" },
         "check-in": { type: "boolean" },
         playback: { type: "boolean" },
@@ -114,7 +120,10 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
     return usage(ports, "--standby, --idle-seconds and --check-in apply to jarvis run only.");
   }
   if (values["wake-models"] !== undefined && command !== "run" && command !== "wake") {
-    return usage(ports, "--wake-models applies to jarvis run and jarvis wake check/test only.");
+    return usage(ports, "--wake-models applies to jarvis run and jarvis wake check/test/calibrate only.");
+  }
+  if (values["wake-threshold"] !== undefined && command !== "run" && command !== "wake") {
+    return usage(ports, "--wake-threshold applies to jarvis run and wake test/calibrate only.");
   }
 
   const invocation =
@@ -154,9 +163,17 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
           `--idle-seconds needs a whole number from ${String(SESSION_LIMITS.idleSeconds.minimum)} to ${String(SESSION_LIMITS.idleSeconds.maximum)}.`,
         );
       }
+      const wakeThreshold = values["wake-threshold"] === undefined ? undefined : parseWakeThreshold(values["wake-threshold"]);
+      if (wakeThreshold === null) {
+        return usage(ports, thresholdUsage());
+      }
+      if (wakeThreshold !== undefined && values["wake-models"] === undefined) {
+        return usage(ports, "--wake-threshold requires --wake-models.");
+      }
       const options = {
         standby: values.standby === true,
         wakeModels: values["wake-models"],
+        ...(wakeThreshold === undefined ? {} : { wakeThreshold }),
         ...(idleSeconds === undefined ? {} : { idleSeconds }),
         ...(values["check-in"] === true ? { checkIn: true } : {}),
       };
@@ -164,18 +181,26 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
     }
     case "wake": {
       const directory = values["wake-models"];
+      const threshold = values["wake-threshold"] === undefined ? undefined : parseWakeThreshold(values["wake-threshold"]);
+      if (threshold === null) {
+        return usage(ports, thresholdUsage());
+      }
       if (
         rest.length === 1 &&
-        (rest[0] === "check" || rest[0] === "test") &&
+        (rest[0] === "check" || rest[0] === "test" || rest[0] === "calibrate") &&
         directory !== undefined &&
         isAbsolute(directory) &&
-        normalize(directory) === directory
+        normalize(directory) === directory &&
+        !(rest[0] === "check" && threshold !== undefined)
       ) {
-        return rest[0] === "check" ? wakeCheck(ports, directory) : wakeTest(ports, directory);
+        if (rest[0] === "check") {
+          return wakeCheck(ports, directory);
+        }
+        return rest[0] === "test" ? wakeTest(ports, directory, threshold) : wakeCalibrate(ports, directory, threshold);
       }
       return usage(
         ports,
-        "Usage: jarvis wake check --wake-models <absolute-directory> | jarvis wake test --wake-models <absolute-directory>",
+        "Usage: jarvis wake check --wake-models <absolute-directory> | jarvis wake test/calibrate --wake-models <absolute-directory> [--wake-threshold <decimal>]",
       );
     }
     case "permissions":
@@ -212,6 +237,18 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
     return usage(ports, "Unknown command. See: jarvis help");
   }
   return rest.length === 0 ? sendCommand(ports, session) : usage(ports, `jarvis ${session} takes no arguments.`);
+}
+
+function parseWakeThreshold(text: string): number | null {
+  if (!/^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(text)) {
+    return null;
+  }
+  const value = Number(text);
+  return Number.isFinite(value) && value >= WAKE_THRESHOLD.minimum && value <= WAKE_THRESHOLD.maximum ? value : null;
+}
+
+function thresholdUsage(): string {
+  return `--wake-threshold needs a decimal from ${String(WAKE_THRESHOLD.minimum)} to ${String(WAKE_THRESHOLD.maximum)}.`;
 }
 
 /**

@@ -121,7 +121,7 @@ export class Screen {
         this.line("Connected. Talk now. Say “sleep” to end, or “stop talking” to interrupt.");
         return;
       case "standby":
-        this.line("Standby. Say “Hey Jarvis”, or press Enter to talk.");
+        this.line("Standby is warming up; the detector is not ready to score yet. Press Enter to talk.");
         return;
       case "muted":
         this.line("Microphone muted. Type unmute to turn it back on.");
@@ -136,6 +136,10 @@ export class Screen {
       case "revoking":
         return;
     }
+  }
+
+  wakeReady(): void {
+    this.line("Standby ready. Say “Hey Jarvis”, or press Enter to talk.");
   }
 
   #transcript(speaker: Speaker, text: string): void {

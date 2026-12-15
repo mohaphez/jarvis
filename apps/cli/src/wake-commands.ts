@@ -2,7 +2,15 @@ import type { LocalVoice, Releasable } from "@jarvis/core";
 import { connectionSaved, destinationOf } from "@jarvis/configuration";
 import { inspectPermissions, loadProfile, permissionsPath, profilePath } from "@jarvis/configuration/files";
 import { voiceCapabilitiesFor } from "@jarvis/providers";
-import { createLinuxVoice, readWakeModels, VoiceError, type VoiceFaultCode } from "@jarvis/voice";
+import {
+  armWakeObserved,
+  createLinuxVoice,
+  readWakeModels,
+  VoiceError,
+  WAKE_THRESHOLD,
+  WakeScoreAccumulator,
+  type VoiceFaultCode,
+} from "@jarvis/voice";
 
 import { PERMISSIONS_ERROR_TEXT, PROFILE_ERROR_TEXT, VOICE_ERROR_TEXT } from "./copy.js";
 import { isYes, type TerminalInput } from "./input.js";
@@ -100,7 +108,7 @@ function modelFailure(error: unknown): string {
 }
 
 /** A separately consented, one-shot detector trial under the same profile ownership lock as run. */
-export async function wakeTest(ports: CliPorts, directory: string): Promise<number> {
+export async function wakeTest(ports: CliPorts, directory: string, threshold: number = WAKE_THRESHOLD.default): Promise<number> {
   const input = ports.stdin();
   if (!input.interactive) {
     ports.stderr.line("jarvis wake test needs a terminal: it asks for fresh consent before opening the microphone.");
@@ -113,7 +121,7 @@ export async function wakeTest(ports: CliPorts, directory: string): Promise<numb
     ports.stderr.line(location.message);
     return 1;
   }
-  const result = await whileOwned(location, () => new WakeTrial(ports, input, directory).run());
+  const result = await whileOwned(location, () => new WakeTrial(ports, input, directory, threshold).run());
   if (typeof result === "number") {
     return result;
   }
@@ -127,15 +135,21 @@ class WakeTrial {
   readonly #ports: CliPorts;
   readonly #input: TerminalInput;
   readonly #directory: string;
+  readonly #threshold: number;
+  readonly #scores = new WakeScoreAccumulator();
   readonly #stop = new AbortController();
   #fault: VoiceFaultCode | undefined;
   #startError: unknown;
   #settle: ((outcome: TrialOutcome) => void) | undefined;
+  #warmups = 0;
+  #drops = 0;
+  #observed = false;
 
-  constructor(ports: CliPorts, input: TerminalInput, directory: string) {
+  constructor(ports: CliPorts, input: TerminalInput, directory: string, threshold: number) {
     this.#ports = ports;
     this.#input = input;
     this.#directory = directory;
+    this.#threshold = threshold;
   }
 
   async run(): Promise<number> {
@@ -146,7 +160,11 @@ class WakeTrial {
     let outcome: TrialOutcome = "cancelled";
     let closeFailed = false;
     try {
-      const source = this.#ports.voice({ mode: "hey-jarvis", modelDirectory: this.#directory });
+      const source = this.#ports.voice({
+        mode: "hey-jarvis",
+        modelDirectory: this.#directory,
+        threshold: this.#threshold,
+      });
       if (source.kind === "linux") {
         // A detector trial never opts into saved input levels or applies volume.
         const voiceOptions = { ...source.options };
@@ -172,7 +190,7 @@ class WakeTrial {
             this.#stop.abort();
           }
         });
-        this.#ports.stdout.line("Listening locally for up to 15 seconds. Say “Hey Jarvis”; Ctrl-C or Ctrl-D cancels.");
+        this.#ports.stdout.line("Warming up the local detector for at most 15 seconds. Wait for scoring readiness; Ctrl-C or Ctrl-D cancels.");
         outcome = await this.#listenOnce(voice);
       }
     } catch (error) {
@@ -249,11 +267,36 @@ class WakeTrial {
           finish("cancelled");
           return;
         }
-        listener = voice.armWake(() => {
+        listener = armWakeObserved(voice, () => {
           // Defer a synchronous injected callback until armWake has returned its handle.
           queueMicrotask(() => {
             finish("detected");
           });
+        }, {
+          onReady: () => {
+            if (!settled) {
+              this.#observed = true;
+              this.#ports.stdout.line("Detector ready: the first valid score has completed. Listening for “Hey Jarvis”.");
+            }
+          },
+          onWarming: () => {
+            if (!settled) {
+              this.#observed = true;
+              this.#warmups++;
+            }
+          },
+          onDrop: () => {
+            if (!settled) {
+              this.#observed = true;
+              this.#drops++;
+            }
+          },
+          onScore: (sample) => {
+            if (!settled) {
+              this.#observed = true;
+              this.#scores.add(sample);
+            }
+          },
         });
         if (this.#fault !== undefined) {
           finish("failed");
@@ -268,9 +311,11 @@ class WakeTrial {
   #report(outcome: TrialOutcome): number {
     switch (outcome) {
       case "detected":
+        this.#printMeasurements();
         this.#ports.stdout.line("Wake detected once. Local audio is closed; no conversation or provider was started and nothing was saved.");
         return 0;
       case "timeout":
+        this.#printMeasurements();
         this.#ports.stdout.line("No wake detected within 15 seconds. Local audio is closed and the detector was not rearmed.");
         return 1;
       case "cancelled":
@@ -283,6 +328,22 @@ class WakeTrial {
         this.#ports.stderr.line(this.#failureText());
         return 1;
     }
+  }
+
+  #printMeasurements(): void {
+    if (!this.#observed) {
+      this.#ports.stdout.line(
+        `Detector measurement: numeric observations unavailable from this adapter; applied threshold ${String(this.#threshold)}.`,
+      );
+      return;
+    }
+    const summary = this.#scores.summary(this.#warmups, this.#drops);
+    const peak = summary.peakScore === null ? "none" : summary.peakScore.toFixed(3);
+    const signal = summary.peakSignalDbfs === null ? "unavailable" : `${summary.peakSignalDbfs.toFixed(1)} dBFS`;
+    this.#ports.stdout.line(
+      `Detector measurement: peak score ${peak}; applied threshold ${String(this.#threshold)}; ` +
+        `warmup replies ${String(summary.warmups)}; dropped chunks ${String(summary.drops)}; peak signal ${signal}.`,
+    );
   }
 
   #failureText(): string {

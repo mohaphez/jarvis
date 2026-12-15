@@ -37,4 +37,9 @@ export {
   type PhaseLevels,
 } from "./audio-check.js";
 export type { ReplayOutcome } from "./replay.js";
-export { APPROVED_WAKE_MODELS, readWakeModels } from "./wake.js";
+export { APPROVED_WAKE_MODELS, armWakeObserved, readWakeModels, type WakeArmOptions, type WakeScoreSample } from "./wake.js";
+export {
+  recommendWakeThreshold,
+  WakeScoreAccumulator,
+  type WakeScoreSummary,
+} from "./wake-calibration.js";
