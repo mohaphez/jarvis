@@ -37,6 +37,11 @@ code. Other options:
   capture release conditionally restores; manual changes, recycled IDs, monitors and ambiguous
   sources are never overwritten, and mute/routing stay untouched. Resolution/tool failure falls
   back to ordinary unadjusted capture. `close` waits for bounded process reaping and restoration.
+- `onWakeReady`: optional local notification for the next listener-ready cue. It runs once per
+  current arm after the first finite score in 0..1, including after a rearm. Worker startup and
+  warmup replies do not call it, and released, stale or faulty listeners cannot call it later.
+  Callback failures are contained and do not change detection or cleanup. If any readiness or
+  score observer releases its listener, dispatch stops immediately: no later observer or wake runs.
 
 `voice.metrics()` returns cumulative numeric counters: drops, underruns, interruptions, gate
 recoveries, output and reply timing. Its counters keep their lifetime meaning (including audio-check
@@ -62,6 +67,13 @@ exited, so the microphone is closed first. It is paced in real time, bounded by 
 ## Behavior
 
 - **Standby:** a dedicated pw-cat recorder feeds an inference worker in 80 ms chunks.
+  - Cold audio is not queued while model sessions start. Only the existing fixed chunk is kept;
+    these startup chunks are not counted as inference drops. Once ready, at most four chunks are
+    outstanding and later chunks are dropped and counted.
+  - Signal levels are scanned and score samples allocated only when an `onScore` consumer exists;
+    ordinary unobserved standby does not perform RMS work.
+  - Sixteen embeddings from real audio are required before the first score. `onWakeReady` reports
+    that scoring milestone, not merely worker startup.
   - The first score at or above the threshold wakes once and stops that recorder.
   - A score outside 0..1 is a fault, never a wake.
   - Standby audio is never passed to a session: each session starts a new recorder.
@@ -162,6 +174,22 @@ does not save a grant, apply input volume, read credentials, start a provider or
 conversation. No pre-wake audio, transcript, recording or upload is produced. A detected wake
 proves that adapter path only, not physical recognition accuracy. Ordinary `jarvis run` remains
 the manual-start path when models are absent.
+
+`wake test` and `run --standby` accept an explicit `--wake-threshold <decimal>` from 0.10 through
+0.99; equality wakes and omission keeps 0.5. The value is process-local and is never saved. A lower
+threshold can open paid sessions accidentally. Reports and guidance preserve the exact accepted
+decimal, including values with more than two decimal places.
+
+`wake calibrate --wake-models <absolute-directory>` freshly consents to one bounded quiet control
+and three separately prompted, freshly armed attempts. It waits for valid scoring before measuring,
+and tells the user to speak only after that readiness notification,
+uses measurement mode so even a threshold-crossing sample cannot activate, and keeps only bounded
+numeric summaries: score count and peak, threshold, warmups, drops and peak chunk level. A threshold
+is recommended only with at least four scores per interval, no drops, peak separation of at least
+0.15 from quiet, no more than 0.15 spread across attempts, and conservative quiet/peak margins.
+Otherwise the current threshold stays unchanged. The command leaves gain alone, saves nothing and
+prints an offline `wake test` command to try before standby. Non-Linux adapters remain compatible;
+adapters without score observations time out without a recommendation.
 
 A `once` standby choice is spent when wake capture releases and never automatically reopens.
 Process or saved choices can rearm only while their documented lifetime and policy still allow

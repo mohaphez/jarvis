@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 
-import type { Releasable } from "@jarvis/core";
+import type { LocalVoice, Releasable } from "@jarvis/core";
 
 import { VoiceError, type VoiceFaultCode } from "./errors.js";
 import type { VoiceMetrics } from "./metrics.js";
@@ -110,8 +110,36 @@ export interface WakeListenerOptions {
   readonly threshold: number;
   readonly metrics: VoiceMetrics;
   readonly onWake: () => void;
+  readonly onReady: () => void;
   readonly fault: (code: VoiceFaultCode) => void;
   readonly onReleased: (listener: WakeListener) => void;
+  readonly arm: WakeArmOptions;
+}
+
+/** One valid detector score and the level of its 80 ms input chunk. No audio is retained. */
+export interface WakeScoreSample {
+  readonly value: number;
+  readonly signalDbfs: number;
+}
+
+/**
+ * Optional wake observations. `onReady` fires once per arm, only after the first valid score.
+ * Measurement mode keeps scoring without activating, even at or above the threshold.
+ */
+export interface WakeArmOptions {
+  readonly mode?: "detect" | "measure";
+  readonly onReady?: () => void;
+  readonly onWarming?: () => void;
+  readonly onDrop?: () => void;
+  readonly onScore?: (sample: WakeScoreSample) => void;
+}
+
+/** Drive optional observations where supported; other LocalVoice adapters simply ignore them. */
+export function armWakeObserved(voice: LocalVoice, onWake: () => void, options: WakeArmOptions): Releasable {
+  const observable = voice as LocalVoice & {
+    armWake: (onWake: () => void, options?: WakeArmOptions) => Releasable;
+  };
+  return observable.armWake(onWake, options);
 }
 
 /**
@@ -129,6 +157,9 @@ export class WakeListener implements Releasable {
   readonly #chunk = new Int16Array(WAKE_CHUNK_SAMPLES);
   #chunkFrames = 0;
   #outstanding = 0;
+  readonly #signalLevels: number[] = [];
+  #workerReady = false;
+  #scoreReady = false;
   #finished = false;
   #released = false;
 
@@ -176,6 +207,7 @@ export class WakeListener implements Releasable {
     this.#recorder.release();
     this.#chunk.fill(0);
     this.#chunkFrames = 0;
+    this.#signalLevels.length = 0;
     void this.#worker.terminate();
     this.#options.onReleased(this);
   }
@@ -190,11 +222,20 @@ export class WakeListener implements Releasable {
       return;
     }
     this.#chunkFrames = 0;
+    if (!this.#workerReady) {
+      // Model startup is not an inference backlog. Keep only the current fixed chunk and start
+      // ordered inference once the worker can accept it, rather than queuing arbitrary cold audio.
+      return;
+    }
     if (this.#outstanding >= MAX_OUTSTANDING_CHUNKS) {
       this.#options.metrics.wakeDrops++;
+      this.#notify(this.#options.arm.onDrop);
       return;
     }
     this.#outstanding++;
+    if (this.#options.arm.onScore !== undefined) {
+      this.#signalLevels.push(signalDbfs(this.#chunk));
+    }
     const chunk = this.#chunk.slice();
     this.#worker.postMessage(chunk, [chunk.buffer]);
   }
@@ -207,24 +248,45 @@ export class WakeListener implements Releasable {
       this.#fail("wake_failed");
       return;
     }
+    if (message.type === "ready" && !this.#workerReady) {
+      this.#workerReady = true;
+      return;
+    }
+    if (message.type === "failed" || message.type === "ready" || this.#outstanding === 0) {
+      this.#fail("wake_failed");
+      return;
+    }
+    this.#outstanding--;
+    const signal = this.#signalLevels.shift();
     switch (message.type) {
-      case "ready":
-        return;
-      case "failed":
-        this.#fail("wake_failed");
-        return;
       case "warming":
-        this.#outstanding = Math.max(0, this.#outstanding - 1);
+        this.#notify(this.#options.arm.onWarming);
         return;
       case "score": {
-        this.#outstanding = Math.max(0, this.#outstanding - 1);
-        this.#options.metrics.wakeChunks++;
+        const onScore = this.#options.arm.onScore;
         const score = message.value;
-        if (!Number.isFinite(score) || score < 0 || score > 1) {
+        if (!Number.isFinite(score) || score < 0 || score > 1 || (onScore !== undefined && signal === undefined)) {
           this.#fail("invalid_score");
           return;
         }
-        if (score >= this.#options.threshold) {
+        this.#options.metrics.wakeChunks++;
+        if (!this.#scoreReady) {
+          this.#scoreReady = true;
+          if (this.#notify(this.#options.onReady)) {
+            return;
+          }
+          if (this.#notify(this.#options.arm.onReady)) {
+            return;
+          }
+        }
+        if (onScore !== undefined && signal !== undefined) {
+          if (this.#notify(() => {
+            onScore({ value: score, signalDbfs: signal });
+          })) {
+            return;
+          }
+        }
+        if (this.#options.arm.mode !== "measure" && score >= this.#options.threshold) {
           this.#finished = true;
           this.#recorder.release();
           this.#options.onWake();
@@ -244,4 +306,24 @@ export class WakeListener implements Releasable {
     void this.#worker.terminate();
     this.#options.fault(code);
   }
+
+  /** Returns the post-callback state so a reentrant release is a hard dispatch boundary. */
+  #notify(callback: (() => void) | undefined): boolean {
+    try {
+      callback?.();
+    } catch {
+      // Observation callbacks are host code and cannot interrupt inference or cleanup.
+    }
+    return this.#finished;
+  }
+}
+
+/** RMS level for one bounded chunk, clamped to the same digital-silence floor as audio checks. */
+function signalDbfs(chunk: Int16Array): number {
+  let squares = 0;
+  for (const sample of chunk) {
+    squares += (sample / 32_768) ** 2;
+  }
+  const rms = Math.sqrt(squares / chunk.length);
+  return rms === 0 ? -96 : Math.max(-96, 20 * Math.log10(rms));
 }

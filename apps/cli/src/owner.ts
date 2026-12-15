@@ -11,7 +11,7 @@ import { ConversationHost } from "@jarvis/conversation";
 import { voiceCapabilitiesFor } from "@jarvis/providers";
 import { acquireProfileOwnership, type ConnectionConsent, type ConsentPrompt, serveControl } from "@jarvis/security";
 import { loadInputPreferences } from "@jarvis/configuration/files";
-import { VoiceError, type InputVolumeErrorCode, type InputVolumeStatus, type WakeOption } from "@jarvis/voice";
+import { VoiceError, WAKE_THRESHOLD, type InputVolumeErrorCode, type InputVolumeStatus, type WakeOption } from "@jarvis/voice";
 
 import {
   commandNamed,
@@ -36,6 +36,8 @@ export interface RunOptions {
   readonly standby: boolean;
   /** Absolute directory with the approved "Hey Jarvis" model files. */
   readonly wakeModels: string | undefined;
+  /** Validated detector threshold for this process only; omitted keeps the adapter default. */
+  readonly wakeThreshold?: number;
   /** Requested idle seconds; capped to the profile. The CLI default is 20. */
   readonly idleSeconds?: number;
   /** Ask once locally before idle expiry. Off by default. */
@@ -124,22 +126,42 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
     }
     const owner = new Owner(ports, input, profile.voice, wake.mode !== "manual", permissions);
     const source = ports.voice(wake);
-    const voiceSource =
-      source.kind === "linux" && inputPreferences.ok && inputPreferences.preferences.automaticVolume
+    let standbyGeneration = 0;
+    const readySource =
+      source.kind === "linux"
         ? {
             ...source,
             options: {
               ...source.options,
+              onWakeReady: () => {
+                const scored = standbyGeneration;
+                try {
+                  source.options.onWakeReady?.();
+                } finally {
+                  if (scored === standbyGeneration) {
+                    owner.wakeReady();
+                  }
+                }
+              },
+            },
+          }
+        : source;
+    const voiceSource =
+      readySource.kind === "linux" && inputPreferences.ok && inputPreferences.preferences.automaticVolume
+        ? {
+            ...readySource,
+            options: {
+              ...readySource.options,
               inputVolume: {
                 profiles: inputPreferences.preferences.profiles,
-                ...(source.options.inputVolume?.wpCtl === undefined ? {} : { wpCtl: source.options.inputVolume.wpCtl }),
+                ...(readySource.options.inputVolume?.wpCtl === undefined ? {} : { wpCtl: readySource.options.inputVolume.wpCtl }),
                 onStatus: (status: InputVolumeStatus) => {
                   owner.showInputVolume(status);
                 },
               },
             },
           }
-        : source;
+        : readySource;
     let host: ConversationHost;
     try {
       host = new ConversationHost({
@@ -156,7 +178,9 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
         if (event.type !== "state") {
           return;
         }
-        if (event.state === "connecting") {
+        if (event.state === "standby") {
+          standbyGeneration++;
+        } else if (event.state === "connecting") {
           // Wake capture has actually been released for this attempt. Remember to suppress
           // automatic return to standby when the session ends.
           wakeOnceSession = permissions.finish("wake") || wakeOnceSession;
@@ -181,13 +205,29 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
 }
 
 function wakeOption(options: RunOptions): WakeOption | string {
+  if (
+    options.wakeThreshold !== undefined &&
+    (!Number.isFinite(options.wakeThreshold) ||
+      options.wakeThreshold < WAKE_THRESHOLD.minimum ||
+      options.wakeThreshold > WAKE_THRESHOLD.maximum)
+  ) {
+    return `--wake-threshold needs a decimal from ${String(WAKE_THRESHOLD.minimum)} to ${String(WAKE_THRESHOLD.maximum)}.`;
+  }
   if (options.wakeModels === undefined) {
-    return options.standby ? REFUSAL_TEXT.no_wake : { mode: "manual" };
+    return options.wakeThreshold !== undefined
+      ? "--wake-threshold requires --wake-models."
+      : options.standby
+        ? REFUSAL_TEXT.no_wake
+        : { mode: "manual" };
   }
   if (!isAbsolute(options.wakeModels) || normalize(options.wakeModels) !== options.wakeModels) {
     return "--wake-models needs an absolute directory path.";
   }
-  return { mode: "hey-jarvis", modelDirectory: options.wakeModels };
+  return {
+    mode: "hey-jarvis",
+    modelDirectory: options.wakeModels,
+    ...(options.wakeThreshold === undefined ? {} : { threshold: options.wakeThreshold }),
+  };
 }
 
 function idleOption(options: RunOptions): number | string {
@@ -297,6 +337,13 @@ class Owner {
       case "restore_skipped":
         this.#screen.line(`Input volume was not restored (${volumeReason(status.reason)}). Check your system input level.`);
         return;
+    }
+  }
+
+  wakeReady(): void {
+    const status = this.#host?.status();
+    if (status?.state === "standby" && !status.muted && !status.shutDown) {
+      this.#screen.wakeReady();
     }
   }
 
