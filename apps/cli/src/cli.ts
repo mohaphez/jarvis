@@ -90,6 +90,7 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
       },
       allowPositionals: true,
       strict: true,
+      tokens: true,
     });
   } catch {
     return usage(ports, "Unknown option or missing option value.");
@@ -101,6 +102,12 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
       ports.stdout.line(line);
     }
     return 0;
+  }
+  if (command === "run" || command === "wake") {
+    const options = parsed.tokens.filter((token) => token.kind === "option").map((token) => token.name);
+    if (new Set(options).size !== options.length) {
+      return usage(ports, "Specify each option only once.");
+    }
   }
   const runOnly = values.standby === true || values["idle-seconds"] !== undefined || values["check-in"] === true;
   if (runOnly && command !== "run") {

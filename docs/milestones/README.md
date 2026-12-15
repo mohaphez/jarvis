@@ -9,16 +9,17 @@ Start here to change Jarvis. [CLI commands](../typescript-cli.md) describe the u
 | Microphone checks and saved input levels | Implemented on Linux. Local playback and saving a level reported on one setup. | [Input levels](input-levels.md) |
 | Echo control and speech detection | Implemented. Synthetic checks only for room and delay coverage. | [Echo control](echo-control.md) |
 | Interruptions, playback recovery and diagnostics | Implemented. Recovery verified at a synthetic output pipe, not a physical speaker. | [Playback](playback.md) |
-| Local wake, permissions and hosted disconnect | Optional standby and timeouts implemented. Hands-free behavior on real hardware not verified. | [Wake and idle](wake-and-idle.md) |
+| Local wake setup | Read-only readiness check and one-shot local trial implemented. Real detector accuracy not verified. | [Wake readiness](wake-readiness.md) |
+| Standby, permissions and hosted disconnect | The CLI disconnects after 20 seconds of quiet by default. Optional terminal check-in and close reporting implemented. Billing not verified. | [Wake and idle](wake-and-idle.md) |
 | Jobs, notifications and history | Session-bound library present. No CLI job dispatch, independent callbacks or persistent recall. | [Background work and memory](background-work.md) |
 
-## Proposed priorities
+## Priorities
 
-Order reflects the cost of leaving a voice session open. These are proposals, not commands or grants. Counts are implementation roles, not the number of runtime jobs Jarvis may start.
+P0.1 is implemented with synthetic evidence. The remaining items are proposals, not commands or grants. Counts are implementation roles, not the number of runtime jobs Jarvis may start.
 
 | Priority | Deliverable and approach | Workers / independent reviewers | Acceptance signal |
 | --- | --- | --- | --- |
-| P0.1 | Make local wake easy to set up and check offline. In parallel, isolate the voice idle policy from background activity. | 2 / 2 | No hosted connection before authorized activation. One wake, one session. Silence returns to local standby or disarmed. |
+| P0.1 | Verify local wake and quiet disconnect on approved hardware. | 2 / 2 | Check false wakes and first words. One authorized wake starts one session. Silence returns to local standby or disarmed. |
 | P0.2 | Add explicit session usage limits and a local usage view. Keep voice and paid agent usage separate. | 1 / 1 | No automatic retry. Refuse starts beyond the approved allowance. Distinguish elapsed time from confirmed charges. |
 | P1.1 | Freeze job identity, permission and checkpoint transitions. Add independent jobs with a bounded local store. | 1 / 1 | A slow approved job can finish with the voice connection closed. Restart cannot repeat an uncertain effect. |
 | P1.2 | Add an inbox and optional local announcements. Build read-only job lookup separately against the same frozen interface. | 2 / 2 | Deliver at a pause or queue locally. A duplicate completion makes no second announcement or hosted call. |

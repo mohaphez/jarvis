@@ -113,7 +113,7 @@ Whether GPT-Live speaks the result, and when, is **unknown**. OpenAI's docs say 
 | Mute acknowledgments, `session.usage.updated` | Unverified | Documented |
 | Server-side barge-in, meaning the model stops when the user talks | Unverified | Documented as full duplex. Locally, the Python run cleared playback in 3 frames. |
 | Cancelling assistant speech by command | Not available | No such client event documented. Flush local playback instead. |
-| Maximum session duration | Unknown | Only the close reason `expired` is documented. Jarvis enforces 900 s / 60 s locally. |
+| Maximum session duration | Unknown | Only the close reason `expired` is documented. Jarvis caps sessions at 900 s. Idle defaults to 20 s in the CLI and 60 s in the library. |
 | Entitlement, price and billing for a given key | Unverified | Catalog presence does not prove entitlement. OpenAI bills 15 s at WebRTC initialization, credited once the session runs. OpenCode billing is unmeasured. |
 
 ## Node and Linux media path
@@ -175,14 +175,7 @@ These rules come from the Python driver, from the review of the first draft and 
   6. Send `session.close`.
 
   After that, the peer and data channel stay open only to receive `session.closed`, for at most 1 s. Capture is off and nothing more is played. Then the peer closes, forced after 2 s. A remote `session.closed` while active runs the same cleanup before release. Events, tool results and timers from an older generation are dropped. A delegation past its 60 s deadline is discarded, and a late call for it does not run.
-- **Idle:** inactivity is measured from local signals, not transcript gaps. These count as activity:
-  - Speech detected on local capture.
-  - Each queued playback frame, and the end of playback.
-  - Application interactions.
-  - Provider transcripts.
-  - The end of pending work.
-
-  The session closes as idle only after 60 s with none of those, with playback drained and no open delegation or pending continuation. V1 must supply the capture and playback signals. The replay uses synthetic ones.
+- **Idle:** the [current policy](../milestones/wake-and-idle.md) counts local speech, audible playback and drain. Complete user phrases provide a fallback without local speech timing. Silent packets, delayed transcripts after local speech, status polls and pending or completed work do not extend the session. The CLI defaults to 20 s and respects shorter profile limits. Its optional terminal cue never asks the provider to generate a reply. The earlier synthetic transport replay below used the previous work-aware policy.
 - **Deadlines:** 15 s to start, 1 s for the `session.close` acknowledgment, 2 s for the peer to close and 60 s per delegation. The hard maximum is 900 s from session creation. It is never re-armed, and it fires regardless of activity, playback or open work. No automatic reconnect. If `session.closed` is missing, finalization is recorded as unconfirmed. OpenCode uses 35 s to join, 5 s of grace after a disconnect and 1 s to close ([transport-machine.ts:3-10](https://github.com/anomalyco/opencode/blob/7766dad7c7ed7a3732a285a111c72575de6d1ede/packages/app/src/voice/transport-machine.ts#L3-L10)).
 - **Answer candidates:** remove each well-formed candidate that is not UDP, not component 1 or 2, of an unknown type, a name or outside the route's scope. Reject the answer for a malformed candidate line, for no remaining candidate, or for more than 16.
 - **Privacy:** send no audio before the local wake. Buffer the opening speech locally, within a bound, while the session connects, and deliver it after `session.started`. Keep transcripts in session memory only, and clear them on stop. Keep credentials in the parent process; the WebRTC child receives only the SDP answer. Diagnostics are numeric and off by default.
