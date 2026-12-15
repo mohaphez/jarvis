@@ -136,6 +136,38 @@ one directory you own. They are verified by SHA-256 against `APPROVED_WAKE_MODEL
 Inference runs in a worker thread on ONNX Runtime Web's WebAssembly backend (MIT), with one
 thread, offline.
 
+### Check files and try detection locally
+
+```sh
+jarvis wake check --wake-models /absolute/path/to/models
+jarvis wake test --wake-models /absolute/path/to/models
+```
+
+`wake check` is read-only and does not open a microphone or contact a provider. It verifies the
+three approved regular files without following final symlinks, rejects special files without
+waiting, enforces the 2 MiB per-file limit and checks each SHA-256 digest. It also reads the
+validated profile and saved permissions to explain whether the voice route is supported and
+which separate wake, conversation and exact hosted-destination choices would still prompt.
+Missing, unsafe or malformed configuration is not permission. Pending recovery or decisions that
+change during inspection suppress all saved choices without modifying either file; the normal
+owner still performs recovery under its lock. Saved choices do not prove that a process or grant
+is active. A successful file check does not measure device support, wake
+accuracy, false wakes or audio quality.
+
+`wake test` is separate from preflight and ordinary standby. Under the profile ownership lock,
+it asks for fresh typed `yes` consent, then arms one local detector for at most 15 seconds.
+Detection, timeout, denial, closed input, cancellation, signals or a fault release the detector
+and local audio without rearming; late or duplicate callbacks cannot start another trial. It
+does not save a grant, apply input volume, read credentials, start a provider or begin a
+conversation. No pre-wake audio, transcript, recording or upload is produced. A detected wake
+proves that adapter path only, not physical recognition accuracy. Ordinary `jarvis run` remains
+the manual-start path when models are absent.
+
+A `once` standby choice is spent when wake capture releases and never automatically reopens.
+Process or saved choices can rearm only while their documented lifetime and policy still allow
+it. See the [wake-readiness feature record](../../docs/milestones/wake-readiness.md) for current
+synthetic evidence and limitations.
+
 ## Limits
 
 - **Linux and PipeWire only.** The adapter needs `pw-cat` and a little-endian system.

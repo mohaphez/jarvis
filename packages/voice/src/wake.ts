@@ -43,7 +43,8 @@ const WORKER_HEAP_MB = 64;
 /**
  * Read and verify the three model files from an absolute directory. Each file is opened
  * without following a final symlink, must be a regular file of at most 2 MiB and must match
- * its digest. Errors name the file only.
+ * its digest. Nonblocking opens reject FIFOs and other special files without waiting for a
+ * producer. Errors name the file only.
  */
 export function readWakeModels(directory: string, models: WakeModelSet = APPROVED_WAKE_MODELS): WakeModelBytes {
   return {
@@ -56,7 +57,10 @@ export function readWakeModels(directory: string, models: WakeModelSet = APPROVE
 function readModel(directory: string, file: string, sha256: string): Uint8Array {
   let descriptor: number;
   try {
-    descriptor = openSync(join(directory, file), constants.O_RDONLY | constants.O_NOFOLLOW);
+    descriptor = openSync(
+      join(directory, file),
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | constants.O_NOCTTY,
+    );
   } catch {
     throw new VoiceError("wake_model_unavailable", file);
   }
