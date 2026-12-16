@@ -1,6 +1,13 @@
 # Offline adapters for approved work
 
-**M5 and M7 · step 1 of 3, a declared local MCP tool read through an in-memory peer, implemented with synthetic evidence only · checked December 16, 2026.** A trusted host can discover one declared `local` tool of one module from an in-memory MCP peer, show its exact identity, schema and fingerprint for review, enable it only with that fingerprint, and let the [independent runner](../../packages/agents/src/independent.ts) call it once per separately approved job. The job can finish after the conversation has closed. No module process starts, nothing leaves the machine, and no session grant is involved. Real installed modules still run only through the session `McpHost` and the sandbox; this path does not run them. The two later steps, a read-only synthetic public-page reader and an external-worker completion adapter, are proposals, not features.
+**M5 and M7 · offline MCP and page examples, synthetic evidence only · checked December 16, 2026.**
+
+- **Step 1, a declared local MCP tool read through an in-memory peer.** A trusted host can discover one declared `local` tool of one module from an in-memory MCP peer. It shows the tool's exact identity, schema and fingerprint for review and enables the tool only with that fingerprint. The [independent runner](../../packages/agents/src/independent.ts) then calls it once per separately approved job, and the job can finish after the conversation has closed. No module process starts, nothing leaves the machine and no session grant is involved. Real installed modules still run only through the session `McpHost` and the sandbox; this path does not run them.
+- **Step 2, supplied public-page fields.** Through the same path, a host-written peer can return approved fields of one entry from page data the host supplies. The page is one fixed `https://www.example.com/catalog` page with one known layout. This is computation over supplied data, an illustration of the offline exchange.
+
+**Not supported.** Jarvis cannot read real websites. There is no browsing, network access, page capture or account access.
+
+See [background work](background-work.md) for callback delivery and recovery. No real external worker is connected.
 
 ## Entry points
 
@@ -8,6 +15,7 @@
 - [`discovery.ts`](../../packages/mcp/src/discovery.ts): the one copy of the handshake, the tool-list checks, the fingerprint, the effective limits, the registration and the call-answer rules. The session [`McpHost`](../../packages/mcp/src/host.ts) and the offline path both use it.
 - The binding comes from [`ToolExecutor.bindIndependentTool`](../../packages/security/src/executor.ts) and is passed to `IndependentJobRunner.open({ tool })` as an [`IndependentToolSource`](../../packages/agents/src/independent-tool.ts). See [Executor-backed local tool](background-work.md#executor-backed-local-tool) for the runner side.
 - [`examples/offline-lookup.mjs`](../../packages/mcp/examples/offline-lookup.mjs): a runnable synthetic journey. No CLI command or production host uses this path.
+- [`projectPublicPage`](../../packages/mcp/src/public-page.ts) with `PUBLIC_PAGE` and `PUBLIC_PAGE_INPUT_SCHEMA`: the one page identity, layout, field selections and projection rules. Documented in the [package guide](../../packages/mcp/README.md#supplied-public-page-fields). Its caller is [`examples/offline-page.mjs`](../../packages/mcp/examples/offline-page.mjs), whose peer reuses the catalog example's protocol double. No CLI command or production host uses it.
 
 States: `needs_approval` after discovery, `enabled` after `enable`, `ended` after `close`, the signal or any connection end. `ended` is final: discover again.
 
@@ -21,6 +29,18 @@ States: `needs_approval` after discovery, `enabled` after `enable`, `ended` afte
 - **Ending.** Cancellation, deadline, lock, `close` and the signal abort a call in flight and send `notifications/cancelled`. Any connection end retires the binding one event-loop turn later, so an answer that arrived first still settles; this matches how the session host handles a tool-list change. `removeModule` and emergency stop retire the binding but leave the idle peer until `close`, because the executor has no callback.
 - **Registrations.** The executor adds a new registration and its binding together. An existing registration or a full binding table causes `enable` to return `conflict` without changing either table. Closing a peer after successful setup leaves the registration intact. The example owns the whole synthetic module and removes it before rediscovery on the same executor. A host must not remove a shared module to clear a conflict.
 - **Why an in-memory peer.** The design needed one trusted fixture that both this example and the next synthetic page reader can supply, without a second protocol implementation, a launcher seam or a transport registry. The peer is a host-written object, so it cannot select an executable, use HTTP or replace `McpHost.start`.
+- **Page fields: supplied data, one page, one layout.** The page reader is a pure projection inside the host's peer.
+  - The page URL and the field selections are enums in the input schema, so the tool fingerprint covers them. The job approval shows the exact page, key and selection.
+  - Discovery reads no page data. Each call checks the supplied observation when it arrives, failing closed with a fixed code and no page text on any of these:
+    - another origin, path or spelling, or a redirect;
+    - access that is not `public`;
+    - another layout;
+    - more than 16 entries;
+    - an oversized or malformed row;
+    - a missing or duplicate key.
+  - Only one matching entry answers. The result contains just the selected fields, never the lookup key or `shelf`.
+  - No retry, follow-up or wake depends on page text.
+  - This satisfies none of the [browser isolation](../security/browser-isolation.md) controls a real page would need: origin enforcement, network restriction, login handling and an owned profile.
 
 Policies: [permission model](../security/permission-model.md), [privacy and retention](../security/privacy-and-retention.md), [tool execution](../architecture/tool-execution.md).
 
@@ -42,10 +62,20 @@ Synthetic, offline, December 16, 2026. Compiled packages, disposable profiles an
 | Malformed result, JSON-RPC error, result over `maxResultBytes`, frame over 256 KiB, text asking for another action | `unknown`, `unknown`, `result_too_large`, `unknown`, inert text | As expected, one call each, no second tool call | PASS (synthetic) |
 | Session `McpHost` control with an in-memory launcher: discover, approve, grant, call, held call ended by `endSession` | Unchanged session behaviour | Call `succeeded`; held call `unknown`, server stopped; an enabled offline tool of another module stayed enabled | PASS (synthetic) |
 | Seven earlier runner journeys with an executor-backed tool | Same results as before this change | Identical | PASS (synthetic) |
-| A real module process, live peer, network isolation, page reading, charges | Not in scope | Not exercised | NOT VERIFIED |
+| Page example as documented: review, enable, approve `atlas` with `title,availability`, answer at 0.5 s, explicit read, restart | One call with the approved arguments, only title and availability of atlas, zero page reads at discovery, inert action text, no redispatch | Approved and observed arguments identical; one call and one projection; `globe` and `shelf` absent; after restart still `succeeded` | PASS (synthetic) |
+| Each selection; multibyte title at 256 bytes and at 257 bytes | Exactly the selected fields; at the bound returned, over it refused | As expected; 257 bytes `too_large` | PASS (synthetic) |
+| Changed fingerprint, page or selection in the schema, free page string, module version; declined job | `not_approved`; `denied` | As expected, zero calls | PASS (synthetic) |
+| Unapproved arguments: `shelf`, reordered selection, query, `http`, other origin, uppercase URL, empty, long or control-character key, extra field, missing page | Refused before approval | `invalid` each time, zero approvals and calls | PASS (synthetic) |
+| 26 changed observations at the call: other origin, scheme, path or query, redirect, `private`, `login`, `challenge`, unknown access, layout, missing, duplicate, extra or missing row key, non-string, control character, getter, class instance, sparse array, 17 entries, 258-byte and 300 KiB titles, extra top-level key, HTML string, `null` | Fixed refusal code, no page value, no fall-through | The matching code each time; no page text in any result; 26 calls, 26 projections; zero network calls | PASS (synthetic) |
+| Held page answer, then cancel, cancel with a late answer, lock, job deadline, `close` or runner stop, then restart | One call, cancellation sent, no result text, no redispatch | One call each, cancellation seen, late answer dropped, released within 0.5 s, zero calls after restart | PASS (synthetic) |
+| A real module process, live peer, network isolation, a real website or browser, charges | Not in scope | Not exercised | NOT VERIFIED |
 
-Reproduce: build `@jarvis/mcp` and `@jarvis/agents`, then run the [example](../../packages/mcp/README.md#offline-example) with a short `TMPDIR`. No repository tests were added; permanent coverage is decided in the later test phase.
+Reproduce: build `@jarvis/mcp` and `@jarvis/agents`, then run the [lookup example](../../packages/mcp/README.md#offline-example) and the [page example](../../packages/mcp/README.md#page-example) with a short `TMPDIR`. No repository tests were added; permanent coverage is decided in the later test phase.
 
 ## Extension point
 
-The next consumer is the synthetic public-page reader: it supplies its own `OfflinePeer` and manifest, keeps capability kind `local` over supplied data only, and reuses `discover` and `enable` unchanged. Check [`offline.ts`](../../packages/mcp/src/offline.ts), [`discovery.ts`](../../packages/mcp/src/discovery.ts) and the session host together when changing any discovery rule. A need for real processes, network capabilities, cursors or several tools per peer would overturn this design and needs its own review.
+The page reader is the first consumer. It supplies its own peer and manifest, keeps capability kind `local` over supplied data and reuses `discover` and `enable` unchanged.
+
+- **Changing page rules.** Change [`public-page.ts`](../../packages/mcp/src/public-page.ts). A new layout requires a module version change for renewed review. The schema covers the field choices and page URL.
+- **Changing discovery rules.** Check [`offline.ts`](../../packages/mcp/src/offline.ts), [`discovery.ts`](../../packages/mcp/src/discovery.ts) and the session host together.
+- **Out of scope for this design.** Reading a real website needs network permissions and the browser isolation controls, not a wider projection. That need, real processes, network capabilities, cursors or several tools per peer would overturn this design and need their own review.

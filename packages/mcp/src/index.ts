@@ -23,4 +23,12 @@ export {
   type OfflineToolStatus,
 } from "./offline.js";
 export { SUPPORTED_PROTOCOL_VERSIONS, type McpToolOutput } from "./protocol.js";
+export {
+  projectPublicPage,
+  PUBLIC_PAGE,
+  PUBLIC_PAGE_INPUT_SCHEMA,
+  type PublicPageEntry,
+  type PublicPageProjection,
+  type PublicPageRefusal,
+} from "./public-page.js";
 export type { ObjectSchema, SchemaNode } from "./schema.js";

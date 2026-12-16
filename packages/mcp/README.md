@@ -205,6 +205,103 @@ enables with the saved fingerprint, and the job is still `succeeded` with one ca
 The profile and runtime directory are removed at the end. Ownership uses a socket in the
 temporary directory, so run it with a short `TMPDIR` such as `/tmp`.
 
+## Supplied public-page fields
+
+`projectPublicPage` selects approved fields of one entry from page data that the trusted host
+supplies. It is the answer logic of a host-written `OfflinePeer`, reached only through
+`OfflineMcpTool` and the independent runner, as above. It reads nothing itself. It does not fetch,
+navigate, follow redirects, run selectors, click, keep a page or use an account. Jarvis cannot
+browse websites: this is computation over supplied data, not a website permission or a network
+capability.
+
+```ts
+import { projectPublicPage, PUBLIC_PAGE, PUBLIC_PAGE_INPUT_SCHEMA } from "@jarvis/mcp";
+
+// In the peer: list PUBLIC_PAGE_INPUT_SCHEMA as the tool's input schema, then for each tools/call
+const projected = projectPublicPage(observation, params.arguments);
+// { ok: true, entry: { title?, availability? } } or { ok: false, reason }
+```
+
+**One page, one layout.** `PUBLIC_PAGE` is the only accepted identity,
+`https://www.example.com/catalog` on a reserved example domain, with layout
+`synthetic-catalog/1`. The observation is plain data with exactly
+`{ url, redirected, access, layout, entries }`, and each entry has exactly
+`{ key, title, availability, shelf }`. `shelf` belongs to the layout but cannot be selected.
+
+**Bound to both approvals.** The input schema fixes `page` to that one URL and `fields` to
+`title`, `availability` or `title,availability`, so the tool fingerprint covers the page and the
+selections. A different page, selection or module version is a new fingerprint and a new
+review. `key` is a string of 1 to 32 characters. The job approval shows the exact page, key and
+selection as the call's arguments. Any other argument, such as `shelf`, a reordered
+selection or a query string, is refused before approval.
+
+**Checked at the call, fail closed.** Discovery never reads page data. When the approved call
+arrives the projection checks, in order:
+
+1. the arguments;
+2. the shape and string bounds of the page;
+3. the exact URL, redirect, `access: "public"` and the layout;
+4. at most 16 entries;
+5. every row.
+
+Only then does it look for the key. It answers only when exactly one entry matches. The result
+holds only the selected fields, as one JSON text block and the same structured
+content. Page text is untrusted data, never an instruction. Byte bounds are UTF-8:
+256 for a title, 128 for a key and 64 for availability and shelf.
+
+Every failure has a fixed code and no page text. The peer returns it as an `isError` result,
+`Refused: <code>`. A `succeeded` job means the exchange finished. Check `isError` on the
+explicitly read result before using any fields. The lookup key is never part of the output.
+
+| Code | Cause |
+| --- | --- |
+| `invalid_request` | The arguments are wrong. |
+| `malformed` | Wrong keys, a non-string, an empty value or a control character, a getter, a sparse array or an unknown access state. |
+| `too_large` | More than 16 entries, or a value over its byte bound. |
+| `wrong_origin` | A different origin or scheme. |
+| `wrong_page` | The same origin with another path, query or spelling. |
+| `redirected` | The page was redirected. |
+| `not_public` | Access is `private`. |
+| `login_required` | Access is `login`. |
+| `challenge` | Access is `challenge`. |
+| `layout_changed` | A different layout. |
+| `not_found` | No entry matches the key. |
+| `ambiguous` | Several entries match the key. |
+
+Nothing is trimmed, case-folded or guessed.
+
+**Not supported.** Real websites, browsing, live pages, other origins or layouts, HTML or DOM,
+cookies, logins, selectors, clicks and any write. The browser rules in
+[browser isolation](../../docs/security/browser-isolation.md) still need their own enforcement
+before a real page could be read.
+
+### Page example
+
+[`examples/offline-page.mjs`](examples/offline-page.mjs) reuses the catalog example's
+in-memory protocol double and job request. Build as above, then run:
+
+```sh
+TMPDIR=/tmp node packages/mcp/examples/offline-page.mjs
+```
+
+The example runs these steps:
+
+1. It discovers `synthetic.page`, prints the review and fingerprint, and reports zero page
+   reads during discovery.
+2. It enables the tool and opens a runner in a new disposable profile.
+3. It approves one job: `atlas` with `title,availability` on the fixed page.
+4. The page has two entries. The peer answers after 0.5 s with only atlas's title and
+   availability. The title mixes Persian and Latin text and carries a sentence asking for
+   another action, which stays inert data.
+5. It reads the result explicitly.
+6. It restarts on the same profile with the saved fingerprint and confirms the job is still
+   `succeeded`.
+
+The summary shows the approved and observed arguments are identical, with one call and one
+projection. Then it removes the profile.
+
+It has no conversation: the catalog example above shows the job finishing after voice closes.
+
 ## Example module server contract (for a future Timer module)
 
 This section documents the contract a minimal module server must meet. It is not a Timer
