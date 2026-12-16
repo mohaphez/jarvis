@@ -3,7 +3,7 @@ import type { ConversationEvent } from "@jarvis/conversation";
 import type { Speaker } from "@jarvis/core";
 
 import { FAULT_TEXT, REFUSAL_TEXT } from "./copy.js";
-import { type TerminalOutput, terminalSafe } from "./output.js";
+import { type DirectWrite, type TerminalOutput, terminalSafe } from "./output.js";
 import { endLines, routeLabel } from "./render.js";
 
 const WAITING_TEXT = "Still waiting for a reply…";
@@ -29,7 +29,7 @@ export class Screen {
   /** The speaker whose transcript line is open (no newline yet). */
   #speaker: Speaker | null = null;
   /** A question is on screen without its newline; other lines wait until it is answered. */
-  #question: { readonly prompt: string; visible: boolean } | undefined;
+  #question: { readonly prompt: string; readonly direct: boolean; visible: boolean } | undefined;
   readonly #held: string[] = [];
   /** The waiting notice is the last line on screen. */
   #notice = false;
@@ -59,20 +59,44 @@ export class Screen {
     }
   }
 
+  /**
+   * Private job text: one direct attempt now, never held for a question and never queued
+   * for retry. Refused while a question is on screen.
+   */
+  showPrivate(texts: readonly string[], prompt?: string): DirectWrite {
+    if (this.#question !== undefined) {
+      return "refused";
+    }
+    const outcome = this.#out.writeNow(`${this.#speaker === null ? "" : "\n"}${texts.join("\n")}\n${prompt ?? ""}`);
+    if (outcome === "written" && prompt !== undefined) {
+      this.#question = { prompt, direct: true, visible: true };
+    }
+    if (outcome !== "refused") {
+      this.#speaker = null;
+      this.#notice = false;
+    }
+    return outcome;
+  }
+
+  /** Wait at most `ms` for ordinary queued lines to reach the terminal. */
+  drained(ms: number): Promise<boolean> {
+    return this.#out.drain(ms);
+  }
+
   /** A question whose answer is typed on the same line. */
   prompt(text: string): void {
     this.#breakLine();
-    this.#question = { prompt: text, visible: true };
+    this.#question = { prompt: text, direct: false, visible: true };
     this.#out.write(text);
     this.#notice = false;
   }
 
   /** Show a local read immediately. Restore only this question after a fresh input barrier. */
-  showReadOnly(texts: readonly string[]): () => void {
+  showReadOnly(texts: readonly string[]): () => boolean {
     const question = this.#question;
     if (question === undefined) {
       this.lines(texts);
-      return () => undefined;
+      return () => false;
     }
     if (question.visible) {
       this.#out.line();
@@ -84,9 +108,14 @@ export class Screen {
     this.#notice = false;
     return () => {
       if (this.#question === question && !question.visible) {
-        question.visible = true;
-        this.#out.write(question.prompt);
+        if (question.direct) {
+          question.visible = this.#out.writeNow(question.prompt) === "written";
+        } else {
+          this.#out.write(question.prompt);
+          question.visible = true;
+        }
       }
+      return this.#question === question && question.visible;
     };
   }
 

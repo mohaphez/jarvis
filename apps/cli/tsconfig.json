@@ -10,6 +10,7 @@
   },
   "include": ["src"],
   "references": [
+    { "path": "../../packages/agents" },
     { "path": "../../packages/sdk" },
     { "path": "../../packages/configuration" },
     { "path": "../../packages/core" },

@@ -26,6 +26,7 @@
     "check": "tsc -b && eslint src"
   },
   "dependencies": {
+    "@jarvis/agents": "workspace:*",
     "@jarvis/configuration": "workspace:*",
     "@jarvis/conversation": "workspace:*",
     "@jarvis/core": "workspace:*",

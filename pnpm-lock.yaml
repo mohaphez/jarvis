@@ -209,6 +209,9 @@ importers:
 
   apps/cli:
     dependencies:
+      '@jarvis/agents':
+        specifier: workspace:*
+        version: link:../../packages/agents
       '@jarvis/configuration':
         specifier: workspace:*
         version: link:../../packages/configuration
