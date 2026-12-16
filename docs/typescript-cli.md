@@ -173,11 +173,14 @@ Reasoning and job budgets are separate. See [voice usage](milestones/voice-usage
 conversation ends, and read its result later in the same terminal. They need facts the
 `jarvis` command cannot supply: a trusted host must report that this computer is unlocked,
 unrevoked and not private, report every change before it applies, and provide the single
-read-only adapter. Linux has no such lock monitor here. Without one, `help` does not list jobs
+fixed lookup. The lookup is either a read-only adapter with no inputs, or one registered module
+tool of capability kind `local` together with the exact inputs it always receives, both fixed
+by the host. Linux has no such lock monitor here. Without one, `help` does not list jobs
 and every `jobs` command answers that jobs are not available, before reading storage or
 starting work. Redirecting standard output also disables jobs, even with a trusted host.
 No flag, environment variable, setting, provider, module or control-socket
-request can enable them. Offline journeys inject the host through `CliPorts.jobs`.
+request can enable them, and none can choose the tool or its inputs. Offline journeys inject
+the host through `CliPorts.jobs`; see the [offline tool example](#offline-tool-example).
 
 | Command | Effect |
 | --- | --- |
@@ -194,7 +197,10 @@ request can enable them. Offline journeys inject the host through `CliPorts.jobs
 
 The first word must be `jobs`; case and spacing are ignored. Other subcommands, missing or
 extra arguments and malformed IDs are refused locally. Nothing typed is
-passed to the adapter: the proposal has no inputs.
+passed to the lookup. An adapter proposal has no inputs. A tool proposal has only the host's
+fixed inputs. A host that supplies both kinds, neither, unreadable values, inputs that do not
+name each declared field exactly once as text, or a tool binding that cannot be attached keeps
+jobs off: Jarvis says the job source is invalid and never falls back to another lookup.
 
 The proposal shows its purpose, adapter and version, one dispatch, the deadline (60 seconds
 for approval and work), retention (result text up to 24 hours, metadata up to 7 days, in this
@@ -205,6 +211,17 @@ it without approval. Jarvis checks again before acting. If the host becomes unav
 you mute before the action starts, the old answer no longer counts, even after you unmute.
 Type the command again to get a new question. If the terminal cannot display the full proposal and question immediately,
 Jarvis declines rather than accepting a blind answer. Approval covers that one job only and is never saved.
+
+A tool proposal also shows the fixed source and version, the module, its version, server and
+tool, the capability (always declared `local`), that the destination is this computer, and
+the module's own capability description labelled as untrusted text that Jarvis did not check.
+It shows the inputs exactly as the tool receives them, as canonical JSON, and the effective
+limits: the module's call timeout (the earlier of it and the job deadline wins), the result
+size and how many calls the module may run at once, shared with conversation. Each value is
+shown unchanged or not at all: text longer than 1,024 characters (128 for names, 512 for the
+description) or that would need terminal escaping makes Jarvis refuse the job before asking,
+with nothing run. The module validates the inputs before the question; if validation would
+change them, or the module or binding was removed or replaced, `jobs submit` refuses first.
 
 Saying “sleep”, typing `stop` and idle closure end only the conversation. The job keeps
 running and opens no connection or microphone, and it does not refresh idle time. `jobs
@@ -273,6 +290,54 @@ unknown job's record expired first, jobs stay blocked for that profile and nothi
 check or reset it. The confirmed state is shown once, directly, like other job information.
 Without a status record, `jobs reconcile` explains that this Jarvis cannot check unknown jobs.
 See [reconciling unknown outcomes](milestones/background-work.md#reconciling-unknown-outcomes).
+
+#### Offline tool example
+
+[`apps/cli/examples/offline-weather.mjs`](../apps/cli/examples/offline-weather.mjs) shows what
+a trusted embedder does, offline and with invented data. It is not a weather feature, a
+provider or a module process, and `jarvis` never loads it. It registers the synthetic module
+`synthetic.weather` 1.0.0 (server `weather`, tool `forecast`, capability `lookup`, kind
+`local`) on a new tool executor, binds it with a synthetic in-process implementation, pairs it
+with the fixed inputs `city` Urmia, `date` 2026-12-16 and `units` celsius, and calls the
+compiled `runCli` for `jarvis run --idle-seconds 10`. The implementation reads a two-number
+table (high 4, low −3) and answers 20 seconds after it is called. It then answers the same
+call a second time, one second later; a call settles once, so the second answer changes
+nothing. The module's call timeout is 45 seconds, long enough for a full 10-second idle close
+before the answer and still inside the 60-second job deadline. The example's host always
+reports the computer as unlocked because it cannot observe the desktop; a real embedder must
+report every lock, revocation and private mode.
+
+Everything runs in a new temporary profile with a fake microphone that hears nothing, a
+silent speaker and a fake voice provider that only acknowledges the connection. The saved
+voice route is a placeholder for that fake provider: no key is stored, the network is
+disabled in the process, and nothing leaves the computer even though the permission question
+names a hosted destination. The temporary profile is removed on exit. Keep `TMPDIR` short
+(for example `/tmp`): the runtime socket path must fit the local socket limit.
+
+```sh
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm --filter @jarvis/cli run build
+node apps/cli/examples/offline-weather.mjs
+```
+
+1. Press Enter, answer `once` to the microphone question and `once` to the connection
+   question. `Connected. Talk now.` appears.
+2. Type `jobs submit`. Check the proposal: inputs
+   `{"city":"Urmia","date":"2026-12-16","units":"celsius"}`, call timeout 45 s, result up
+   to 512 bytes, at most 1 call at once. Type `approve`.
+3. Say or type nothing. About 10 seconds after connecting, `Conversation ended: nobody spoke
+   for a while.` The job keeps running with no connection or microphone.
+4. About 20 seconds after approval the synthetic answer arrives. Nothing is shown. Type
+   `jobs`: the job is `finished` with a result ID.
+5. Type `jobs read <result-id>`, then `show`. The untrusted result is
+   `{"city":"Urmia","date":"2026-12-16","highC":4,"lowC":-3,"source":"synthetic","units":"celsius"}`.
+6. Type `quit`. The example prints a summary: one tool call with those inputs, two answer
+   attempts for it, no abort, one fake voice connection opened and closed.
+
+Limits: one fixed tool and input set per run, a placeholder lock state, synthetic timing and
+no real module process, provider, forecast or cost. Typing `jobs cancel <job-id>` or `quit`
+before the answer aborts the call; the job then stays `outcome unknown` and blocks new jobs
+in that temporary profile, which the example removes anyway.
 
 ### Standby
 

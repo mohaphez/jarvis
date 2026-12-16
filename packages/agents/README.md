@@ -561,8 +561,10 @@ try {
 }
 ```
 
-This is a library path only. The terminal client does not use it, the production `jarvis`
-command binds no tool, and no module process, network, account or real forecast is involved.
+The [offline terminal example](../../docs/typescript-cli.md#offline-tool-example) uses this
+path with a trusted host and asks the owner to approve the exact inputs. The production
+`jarvis` command binds no tool. Neither example uses a module process, network, account or
+real forecast.
 
 ### Reconciling an unknown outcome
 
