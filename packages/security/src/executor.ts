@@ -54,6 +54,8 @@ export interface ToolIdentity {
 
 export type ToolReference = Omit<ToolIdentity, "version">;
 
+type RegisterAndBindResult = IndependentToolBindResult | { readonly ok: false; readonly reason: "registration_refused" };
+
 /**
  * Where a tool's effect lands, resolved from configuration, never from call arguments: a
  * stdio server in the module sandbox is `local`; an `http` server is the origin of its URL.
@@ -730,7 +732,9 @@ export class ToolExecutor {
    * The binding captures the current registration snapshot: any later `register` of that tool,
    * `removeModule`, emergency stop or `close` retires it for good.
    */
-  bindIndependentTool(request: IndependentToolRequest): IndependentToolBindResult {
+  bindIndependentTool(request: IndependentToolRequest, newRegistration: ToolRegistration): RegisterAndBindResult;
+  bindIndependentTool(request: IndependentToolRequest): IndependentToolBindResult;
+  bindIndependentTool(request: IndependentToolRequest, newRegistration?: ToolRegistration): RegisterAndBindResult {
     if (this.#locked) {
       return { ok: false, reason: "locked" };
     }
@@ -749,18 +753,26 @@ export class ToolExecutor {
       return { ok: false, reason: "invalid" };
     }
     const key = toolKey(tool);
-    const registration = this.#tools.get(key);
+    let registration: ToolRegistration | undefined;
+    if (newRegistration === undefined) {
+      registration = this.#tools.get(key);
+    } else {
+      try {
+        const snapshot = snapshotRegistration(newRegistration);
+        if (snapshot === null || toolKey(snapshot.identity) !== key) {
+          return { ok: false, reason: "registration_refused" };
+        }
+        registration = snapshot;
+      } catch {
+        return { ok: false, reason: "registration_refused" };
+      }
+    }
     const resolved = resolveLocalTool(manifest, version, tool, registration);
     if (!resolved.ok) {
       return resolved;
     }
-    // Parsing reads host-supplied objects: recheck that nothing replaced the registration meanwhile.
-    // A lock meanwhile needs no recheck here: every proposal and dispatch checks the lock itself.
-    if (registration === undefined || this.#tools.get(key) !== registration) {
+    if (registration === undefined) {
       return { ok: false, reason: "unknown_tool" };
-    }
-    if (this.#bindings.has(key) || this.#bindings.size >= MAX_BINDINGS) {
-      return { ok: false, reason: "busy" };
     }
     const state: BindingState = {
       key,
@@ -770,10 +782,30 @@ export class ToolExecutor {
       closed: false,
       handle: null,
     };
-    this.#bindings.set(key, state);
+    return this.#publishBinding(state, newRegistration === undefined ? "existing" : "new");
+  }
+
+  #publishBinding(state: BindingState, mode: "existing" | "new"): RegisterAndBindResult {
+    const { key, registration } = state;
+    if (this.#locked) {
+      return { ok: false, reason: "locked" };
+    }
+    if (mode === "existing" && this.#tools.get(key) !== registration) {
+      return { ok: false, reason: "unknown_tool" };
+    }
+    if (this.#bindings.has(key) || this.#bindings.size >= MAX_BINDINGS || (mode === "new" && this.#tools.has(key))) {
+      return { ok: false, reason: "busy" };
+    }
+    if (mode === "new" && this.#tools.size >= MAX_TOOLS) {
+      return { ok: false, reason: "registration_refused" };
+    }
     const binding = createBinding(state.definition, () => this.#attach(state), () => {
       this.#closeBinding(state);
     });
+    if (mode === "new") {
+      this.#tools.set(key, registration);
+    }
+    this.#bindings.set(key, state);
     return { ok: true, binding };
   }
 

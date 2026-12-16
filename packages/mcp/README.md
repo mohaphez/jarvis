@@ -105,6 +105,106 @@ with the same fingerprint.
   lifetime, its start signal, write backpressure over 512 KiB, more than 1024 unsolicited
   messages, or any protocol violation. Late responses are dropped.
 
+## Offline tool through an in-memory peer
+
+`OfflineMcpTool` offers one declared tool of one module to the
+[independent job runner](../agents/src/independent.ts) without a process, so a slow
+lookup can finish after the conversation has closed. The server is an `OfflinePeer`: an
+in-memory object written by the trusted host itself, such as a synthetic fixture. It is never
+module code, an executable or a network endpoint. It speaks the same pinned protocol through
+the same framing, connection and discovery rules as a sandboxed server, and gains no
+authority. This is not a way to run installed modules: they start only through `McpHost` and
+the sandbox.
+
+```ts
+import { OfflineMcpTool } from "@jarvis/mcp";
+
+const discovered = await OfflineMcpTool.discover({
+  manifest, // the module's SDK manifest
+  tool: { module, server, tool }, // stdio server, capability kind `local`
+  peer, // OfflinePeer: connect(link) returns the handler for each client line
+  executor, // the engine's one ToolExecutor
+  signal, // aborting cancels discovery, or later ends the tool
+  limits, // optional local policy; the lower of this and the manifest applies
+});
+if (discovered.ok) {
+  const { review } = discovered.tool; // identity, capability, summary, inputSchema, fingerprint
+  // Review 1: show `review` in trusted local UI. Only its exact fingerprint enables the tool.
+  const enabled = discovered.tool.enable(approvedFingerprint);
+  if (enabled.ok) {
+    // Review 2 happens per job: the runner asks `approval.approve(intent)` for each one.
+    const runner = await IndependentJobRunner.open({
+      ownership, profilePath, approval,
+      tool: { id, version, inputFields: ["key"], binding: enabled.binding },
+    });
+  }
+  await discovered.tool.close();
+}
+```
+
+**Two approvals, for different things.** The first approves the tool: its module, version,
+server, name and normalized input schema, as the fingerprint. Discovery registers nothing.
+`enable` needs the exact discovered fingerprint, so a changed schema or version is a new
+review, and nothing the peer answers approves anything. The second approves one job: the
+runner shows the exact canonical arguments, limits and deadline, and only that job may call
+the tool once. A registered tool is never a job approval.
+
+**Narrow by design.** Discovery reads one `tools/list` page without a cursor. The tool must be
+declared on a `stdio` server with capability kind `local`; anything else is refused before the
+peer is connected. Every listed tool must be declared and have a supported schema, and the
+requested one must be listed. Failures (`not_local`, `unknown_server`, `undeclared_tool`,
+`missing_tool`, `too_many_pages`, `unsupported_protocol_version`, `timeout` and the others in
+`OfflineDiscoveryError`) close the peer before returning. Discovery has the same 10 s limit as
+`McpHost`.
+
+**Calls.** There is no call method. The binding's dispatcher is private: the executor uses it
+after the runner's durable claim, with the shared concurrency slots, call timeout and result
+bound. The arguments are the runner's fixed string fields, validated against the discovered
+schema as JSON text. The result is the same `McpToolOutput` as a session call: untrusted tool
+data, retained under the job's policy and shown only on explicit read. A call never written to the peer is not
+applied; a written call without a valid answer is `unknown`, is never sent again, and blocks
+new jobs for that source until reconciled.
+
+**Ending.** Cancellation, the job deadline, an executor lock, `close` and the signal abort a
+call in flight: the client sends `notifications/cancelled`, and a peer that does not answer
+within 1 s ends the connection. Any connection end (a tool-list change, a second answer to
+one call, a malformed result, an oversized frame) retires the binding, so the tool must be
+discovered and enabled again. `executor.removeModule` and emergency stop retire the binding
+too, but the idle peer stays connected until `close`. A host restart discovers again and
+enables only with the fingerprint the person approved earlier; the runner never redispatches.
+
+**Registrations.** `enable` refuses with `conflict` if the executor already has this tool
+or all 16 binding slots are occupied. A refusal leaves no new registration. When a slot
+opens, the host can retry with the same reviewed fingerprint while the peer is still open.
+Closing the binding does not remove its registration. Only the host that owns the entire
+synthetic module should call `executor.removeModule(module)` before enabling it again on
+the same executor. This removes every tool and grant for that module. Do not share that
+module with a session host. `status` describes the peer, not the executor's current permission.
+
+**Not supported.** Real module processes, `http` servers, cursors, more than one tool per
+peer, sessions, grants, network or private-data capabilities, retries and spoken results.
+
+### Offline example
+
+[`examples/offline-lookup.mjs`](examples/offline-lookup.mjs) runs the whole journey with
+synthetic data. Build `@jarvis/mcp` and `@jarvis/agents`, then run it from the repository root:
+
+```sh
+pnpm --filter @jarvis/mcp --filter @jarvis/agents run build
+node packages/mcp/examples/offline-lookup.mjs
+```
+
+It discovers `synthetic.catalog`, prints the review and fingerprint, enables the tool, opens a
+runner in a new disposable profile and approves one lookup of the key `atlas`. The example
+stops `SessionEngine` with a synthetic provider and audio ports after 300 ms. The peer answers after 1.5 s with a text item and structured
+data whose text asks for more lookups. The inbox signals once, the result is read explicitly
+and shown as untrusted data, and nothing reopens the conversation or calls again. The peer then
+answers the same call a second time: the client treats it as a protocol violation and ends
+the tool. Finally the runner restarts on the same profile, the host discovers again and
+enables with the saved fingerprint, and the job is still `succeeded` with one call in total.
+The profile and runtime directory are removed at the end. Ownership uses a socket in the
+temporary directory, so run it with a short `TMPDIR` such as `/tmp`.
+
 ## Example module server contract (for a future Timer module)
 
 This section documents the contract a minimal module server must meet. It is not a Timer
