@@ -9,7 +9,13 @@ import {
   CODE, digest, freezeIntent, freezeReport, INDEPENDENT_JOB_LIMITS, integer,
   type IndependentApproval, type IndependentIntent, type IndependentLocalAdapter,
   type IndependentRecord, type IndependentRequest, type IndependentState,
+  UUID,
 } from "./independent-job.js";
+import {
+  freezeInboxQuery, inboxEntry, INDEPENDENT_RESULT_NOTICE, lookupInbox, noticeContextAllowed,
+  type IndependentInboxEntry, type IndependentInboxLookup, type IndependentInboxQuery,
+  type IndependentNoticeOutcome, type IndependentNoticeSink, type IndependentRetainedResult,
+} from "./inbox.js";
 
 const callbackScope = new AsyncLocalStorage<boolean>();
 
@@ -19,6 +25,7 @@ export interface IndependentRunnerOptions {
   readonly adapter: IndependentLocalAdapter;
   readonly approval: IndependentApproval;
   readonly clock?: MonotonicClock;
+  /** Read-only sample. Explicit time/policy changes must first invalidate disclosure. */
   readonly wallNow?: () => number;
 }
 
@@ -40,6 +47,10 @@ interface LiveJob {
   readonly abort: AbortController;
   readonly deadlineAt: number;
   readonly forgetAt: number;
+  readonly label: string;
+  readonly createdAt: number;
+  readonly contentUntil: number;
+  readonly origin: symbol | null;
   state: IndependentStatus["state"];
   dispatched: boolean;
   callbackPending: boolean;
@@ -47,12 +58,17 @@ interface LiveJob {
   timer: Timer | null;
 }
 
+interface DisclosureGuard {
+  readonly generation: number;
+  readonly revision: number;
+}
+
 type TerminalTransition = Pick<IndependentRecord, "unresolved" | "text" | "pendingResult" | "failure"> & {
   readonly state: Exclude<IndependentState, "claimed">;
 };
 
 /**
- * One separately approved local operation, independent of voice. No delivery, tool access,
+ * One separately approved local operation, independent of voice. No tool access,
  * session grants or recovery authority. Every durable mutation passes through one writer.
  */
 export class IndependentJobRunner {
@@ -76,10 +92,12 @@ export class IndependentJobRunner {
   #timing = false;
   #lastNow: number;
   #generation = 0;
+  #disclosureRevision = 0;
   #retentionTimer: Timer | null = null;
   #closing: Promise<void> | null = null;
   #maintenance: Promise<void> | null = null;
   #maintenanceRequested = false;
+  #inboxListener: (() => void) | null = null;
 
   private constructor(options: IndependentRunnerOptions, adapter: IndependentLocalAdapter, lease: IndependentWriterLease, checkpoint: Checkpoint) {
     this.#options = options;
@@ -125,7 +143,8 @@ export class IndependentJobRunner {
       // Recovery never invokes approval or work. Claimed operations become unknown once.
       await runner.#write(async () => {
         const records = checkpoint.records.map((record): IndependentRecord => record.state === "claimed"
-          ? Object.freeze({ ...record, state: "unknown", version: 2, unresolved: true }) : record);
+          ? Object.freeze({ ...record, state: "unknown", version: 2, unresolved: true }) : record.notice === "claimed"
+            ? Object.freeze({ ...record, notice: "uncertain" }) : record);
         if (records.some((record, index) => record !== checkpoint.records[index])) await runner.#commit(records);
         await runner.#prune();
       });
@@ -140,7 +159,7 @@ export class IndependentJobRunner {
   }
 
   /** Reserves identity before any prompt. Returns without waiting for approval or work. */
-  start(request: IndependentRequest): IndependentStart {
+  start(request: IndependentRequest, origin?: symbol): IndependentStart {
     if (callbackScope.getStore() === true || this.#parsing) return { ok: false, reason: "reentrant" };
     if (!this.#usable()) return { ok: false, reason: "closed" };
     let intent: IndependentIntent | null;
@@ -148,6 +167,8 @@ export class IndependentJobRunner {
     try { intent = freezeIntent(request, this.#checkpoint.profile, this.#adapter, this.#now()); }
     finally { this.#parsing = false; }
     if (intent === null) return { ok: false, reason: "invalid" };
+    const originValue: unknown = origin;
+    if (originValue !== undefined && (typeof originValue !== "symbol" || Symbol.keyFor(originValue) !== undefined)) return { ok: false, reason: "invalid" };
     if (!this.#allowed()) return { ok: false, reason: "denied" };
     const now = this.#now();
     if (!this.#usable()) return { ok: false, reason: "closed" };
@@ -170,6 +191,7 @@ export class IndependentJobRunner {
       job: randomUUID(), requestId: intent.requestId, operationId: intent.operationId, fingerprint,
       abort: new AbortController(), state: "approving", dispatched: false, timer: null, pending: null, callbackPending: true,
       deadlineAt: Math.min(intent.expiresAt, now + intent.limits.timeoutMs), forgetAt: now + intent.retention.metadataMs,
+      label: intent.label, createdAt: now, contentUntil: now + intent.retention.contentMs, origin: origin ?? null,
     };
     this.#live.set(live.requestId, live);
     this.#callbacks++;
@@ -194,16 +216,156 @@ export class IndependentJobRunner {
   }
 
   /** Content-bearing local inspection requires the same current trusted policy as start. */
-  async inspect(): Promise<readonly IndependentRecord[]> {
-    const generation = this.#generation;
-    if (!this.#allowed() || generation !== this.#generation) throw new IndependentJobError("closed");
-    return this.#write(async () => {
-      await this.#prune();
-      if (!this.#allowed() || generation !== this.#generation) throw new IndependentJobError("closed");
-      const now = this.#now();
-      if (!this.#usable() || generation !== this.#generation) throw new IndependentJobError("closed");
-      return Object.freeze(this.#checkpoint.records.flatMap((record) => retainedRecord(record, now) ?? []));
+  inspect(): Promise<readonly IndependentRecord[]> {
+    return this.#read((records) => records);
+  }
+
+  /** Synchronously invalidate in-flight reads/offers before changing host disclosure state.
+   * Does not stop work, delete content, consume a pending notice or perform I/O.
+   */
+  invalidateDisclosure(): void { this.#disclosureRevision++; }
+
+  /** Metadata only, including bounded live approval/denial reservations. Never dispatches. */
+  lookup(query: IndependentInboxQuery = {}): Promise<IndependentInboxLookup> {
+    const frozen = freezeInboxQuery(query);
+    if (frozen === null) return Promise.reject(new IndependentJobError("invalid"));
+    return this.#read((records, now) => {
+      const entries: IndependentInboxEntry[] = records.map((record) => inboxEntry(record, now, this.#live.has(record.requestId)));
+      const durable = new Set(records.map((record) => record.requestId));
+      for (const live of this.#live.values()) {
+        if (durable.has(live.requestId) || now >= live.forgetAt) continue;
+        entries.push(Object.freeze({ job: live.job, requestId: live.requestId, label: live.label, state: live.state,
+          unresolved: live.dispatched, failure: null,
+          source: Object.freeze({ adapter: this.#adapter.id, version: this.#adapter.version }), observedAt: now,
+          createdAt: live.createdAt, deadlineAt: live.deadlineAt, contentUntil: live.contentUntil,
+          metadataUntil: live.forgetAt, currentProcess: true, resultAvailable: false, resultId: null, notice: null }));
+      }
+      return lookupInbox(entries, frozen, now);
     });
+  }
+
+  /** Explicit trusted local retrieval, separate from metadata and generic notices. */
+  readResult(id: string): Promise<IndependentRetainedResult | null> {
+    if (typeof id !== "string" || !UUID.test(id)) return Promise.reject(new IndependentJobError("invalid"));
+    return this.#read((records) => {
+      const record = records.find((entry) => entry.pendingResult === id);
+      return record === undefined || record.text === null ? null : Object.freeze({ id, job: record.job, text: record.text,
+        untrusted: true, source: Object.freeze({ adapter: record.adapter, version: record.adapterVersion }), contentUntil: record.contentUntil });
+    });
+  }
+
+  /** One synchronous event listener. No replay on registration/open, no content or work. */
+  onInboxReady(listener: () => void): () => void {
+    if (!this.#usable()) throw new IndependentJobError("closed");
+    if (typeof listener !== "function") throw new IndependentJobError("invalid");
+    if (this.#inboxListener !== null) throw new IndependentJobError("busy");
+    this.#inboxListener = listener;
+    let subscribed = true;
+    return () => {
+      if (!subscribed) return;
+      subscribed = false;
+      if (this.#inboxListener === listener) this.#inboxListener = null;
+    };
+  }
+
+  /** Durable one-time claim, followed by direct generic output outside the writer. */
+  async offerNotice(id: string, sink: IndependentNoticeSink): Promise<IndependentNoticeOutcome> {
+    if (typeof id !== "string" || !UUID.test(id)) throw new IndependentJobError("invalid");
+    const context = sink.context.bind(sink);
+    const emit = sink.emit.bind(sink);
+    const guard = this.#disclosureGuard();
+    const claimed = await this.#write(async () => {
+      await this.#prune();
+      const current = this.#noticeRecord(id, guard, context);
+      if (current === null) return "ineligible" as const;
+      if (current.notice !== "pending") return "unavailable" as const;
+      return await this.#replaceNotice(current, "claimed", () => this.#noticeRecord(id, guard, context)?.notice === "pending")
+        ? "claimed" as const : "ineligible" as const;
+    });
+    if (claimed !== "claimed") return claimed;
+    let outcome: IndependentNoticeOutcome = "suppressed";
+    // Nothing is awaited between this fresh check and the synchronous local emission.
+    if (this.#noticeRecord(id, guard, context)?.notice === "claimed") {
+      try { outcome = (callbackScope.run(true, () => emit(INDEPENDENT_RESULT_NOTICE)) as unknown) === true ? "delivered" : "uncertain"; }
+      catch { outcome = "uncertain"; }
+    }
+    const final = outcome;
+    try {
+      const saved = await this.#write(async () => {
+        const record = this.#checkpoint.records.find((entry) => entry.pendingResult === id && entry.notice === "claimed");
+        return record !== undefined && this.#usable() ? this.#replaceNotice(record, final) : false;
+      });
+      return saved ? final : "uncertain";
+    } catch {
+      // The persisted claim already forbids retry, even if acknowledgment cannot be saved.
+      return "uncertain";
+    }
+  }
+
+  /**
+   * Shared read path. The returned promise is the public one: its single settling continuation
+   * rechecks the captured guard and then resolves with a frozen data value, which settles it
+   * synchronously with no callback or further promise adoption after that check.
+   */
+  #read<T>(view: (records: readonly IndependentRecord[], now: number) => T): Promise<T> {
+    const guard = this.#disclosureGuard();
+    if (!this.#allowed() || !this.#disclosureCurrent(guard)) return Promise.reject(new IndependentJobError("closed"));
+    return new Promise<T>((resolve, reject) => {
+      this.#write(async () => {
+        await this.#prune();
+        const now = this.#disclosureCheck(guard);
+        if (now === null) throw new IndependentJobError("closed");
+        return view(Object.freeze(this.#checkpoint.records.flatMap((record) => retainedRecord(record, now) ?? [])), now);
+      }).then((value) => {
+        if (this.#disclosureCurrent(guard)) resolve(value);
+        else reject(new IndependentJobError("closed"));
+      }, reject);
+    });
+  }
+
+  #disclosureGuard(): DisclosureGuard {
+    return Object.freeze({ generation: this.#generation, revision: this.#disclosureRevision });
+  }
+
+  #disclosureCurrent(guard: DisclosureGuard): boolean {
+    return this.#usable() && guard.generation === this.#generation && guard.revision === this.#disclosureRevision;
+  }
+
+  /** Bounded observations, never a retry-until-stable loop. All ports are read-only samples.
+   * A host transition must invalidate synchronously, including transitions inside a sample.
+   * No finite ordering can detect arbitrary silent mutations by the last callback.
+   */
+  #disclosureCheck(guard: DisclosureGuard, eligible: () => boolean = () => true): number | null {
+    const flagsAllowed = (): boolean => {
+      if (!this.#disclosureCurrent(guard) || !this.#allowed() || !this.#disclosureCurrent(guard)) return false;
+      try {
+        const allowed = callbackScope.run(true, eligible);
+        return allowed && this.#disclosureCurrent(guard);
+      } catch { return false; }
+    };
+    // Sample time after policy/context, then confirm flags after the clock. The second
+    // observation also covers expiry caused by the preceding policy/context sample.
+    let now = this.#lastNow;
+    for (let observation = 0; observation < 2; observation++) {
+      if (!flagsAllowed()) return null;
+      now = this.#now();
+      if (!this.#disclosureCurrent(guard)) return null;
+    }
+    return flagsAllowed() ? now : null;
+  }
+
+  #noticeRecord(id: string, guard: DisclosureGuard, context: IndependentNoticeSink["context"]): IndependentRecord | null {
+    const before = this.#checkpoint.records.find((record) => record.pendingResult === id);
+    if (before === undefined) return null;
+    const origin = this.#live.get(before.requestId)?.origin ?? null;
+    const now = this.#disclosureCheck(guard, () => noticeContextAllowed(context(), origin));
+    if (now === null) return null;
+    return this.#checkpoint.records.find((record) => record.pendingResult === id && record.state === "succeeded" && now < record.contentUntil) ?? null;
+  }
+
+  #replaceNotice(record: IndependentRecord, notice: NonNullable<IndependentRecord["notice"]>, beforeSave?: () => boolean): Promise<boolean> {
+    return this.#commit(this.#checkpoint.records.map((entry) => entry === record ? Object.freeze({ ...entry, notice }) : entry),
+      this.#checkpoint.sealed, beforeSave);
   }
 
   /** Delete retained content and pending delivery, preserving bounded replay protection. */
@@ -216,7 +378,7 @@ export class IndependentJobRunner {
     return this.#write(async () => {
       const record = this.#checkpoint.records.find((entry) => entry.job === job);
       if (record === undefined) return false;
-      return this.#commit(this.#checkpoint.records.map((entry) => entry === record ? Object.freeze({ ...entry, text: null, pendingResult: null }) : entry));
+      return this.#commit(this.#checkpoint.records.map((entry) => entry === record ? Object.freeze({ ...entry, text: null, pendingResult: null, notice: null }) : entry));
     });
   }
 
@@ -236,6 +398,7 @@ export class IndependentJobRunner {
     if (this.#closing !== null) return this.#closing;
     if (this.#closed) return Promise.resolve();
     this.#closed = true; // invalidate before abort listeners, pending writes or other callbacks
+    this.#inboxListener = null;
     this.#generation++;
     this.#retentionTimer?.cancel();
     this.#retentionTimer = null;
@@ -274,7 +437,7 @@ export class IndependentJobRunner {
           adapter: intent.adapter.id, adapterVersion: intent.adapter.version, label: intent.label,
           version: 1, state: "claimed", unresolved: true, createdAt: now, deadlineAt: live.deadlineAt,
           contentUntil: now + intent.retention.contentMs, metadataUntil: now + intent.retention.metadataMs,
-          resultBytes: intent.limits.resultBytes, pendingResult: null, text: null, failure: null,
+          resultBytes: intent.limits.resultBytes, pendingResult: null, notice: null, text: null, failure: null,
         });
         await this.#commit([...this.#checkpoint.records, record]);
       });
@@ -295,6 +458,9 @@ export class IndependentJobRunner {
         pendingResult: outcome.status === "succeeded" ? randomUUID() : null,
         failure: outcome.status === "failed" ? outcome.code : null });
       await this.#requestMaintenance();
+      if (this.#usable() && this.#checkpoint.records.some((record) => record.job === live.job && record.pendingResult !== null)) {
+        try { callbackScope.run(true, () => this.#inboxListener?.()); } catch { /* A local observer cannot undo settlement. */ }
+      }
     } catch {
       // An adapter/prompt exception never proves an unobserved operation did not happen.
       await this.#end(live, live.dispatched ? "unknown" : "cancelled").catch(() => undefined);
@@ -399,7 +565,8 @@ export class IndependentJobRunner {
         unresolved: (pending.state === "cancelled" || pending.state === "expired") && current.state !== "claimed"
           ? current.unresolved : pending.unresolved,
         text: retained ? pending.text : null, pendingResult: retained ? pending.pendingResult : null });
-      if (!await this.#commit(this.#checkpoint.records.map((record) => record === current ? next : record))) {
+      const settled = Object.freeze({ ...next, notice: next.pendingResult === null ? null : "pending" as const });
+      if (!await this.#commit(this.#checkpoint.records.map((record) => record === current ? settled : record))) {
         live.pending ??= pending;
         this.#maintenanceRequested = true;
         return;
@@ -411,12 +578,13 @@ export class IndependentJobRunner {
     }
   }
 
-  async #commit(records: readonly IndependentRecord[], sealed = this.#checkpoint.sealed): Promise<boolean> {
+  async #commit(records: readonly IndependentRecord[], sealed = this.#checkpoint.sealed, beforeSave?: () => boolean): Promise<boolean> {
     const generation = this.#generation;
-    const now = this.#now();
+    this.#now();
     if (this.#poisoned || this.#lease.signal.aborted) throw new IndependentJobError("storage");
+    if (beforeSave !== undefined && !beforeSave()) return false;
     if (generation !== this.#generation) return false;
-    const next: Checkpoint = Object.freeze({ ...this.#checkpoint, records: Object.freeze([...records]), highWaterMs: now, sealed });
+    const next: Checkpoint = Object.freeze({ ...this.#checkpoint, records: Object.freeze([...records]), highWaterMs: Math.floor(this.#lastNow), sealed });
     try {
       await saveCheckpoint(this.#options.profilePath, next);
       this.#checkpoint = next;
@@ -504,5 +672,5 @@ function transitionOf(live: LiveJob): TerminalTransition | null { return live.pe
 function retainedRecord(record: IndependentRecord, now: number): IndependentRecord | null {
   if (now >= record.metadataUntil) return null;
   return now >= record.contentUntil && record.pendingResult !== null
-    ? Object.freeze({ ...record, text: null, pendingResult: null }) : record;
+    ? Object.freeze({ ...record, text: null, pendingResult: null, notice: null }) : record;
 }

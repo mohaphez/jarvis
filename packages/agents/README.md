@@ -251,6 +251,118 @@ After that finite window, the next timer, inspection or admission reclaims their
 after their callback has settled. Unsettled callbacks and unresolved durable protection are
 never evicted to make room. A full store refuses new work instead.
 
+### Private inbox and one-time notices
+
+`lookup({ job?, topic?, day?, timeZone? })` returns metadata for at most 32 current-profile
+jobs, including live approvals and denials. It never prompts, dispatches, reads result text,
+or updates voice activity. `job` is an exact UUID. `topic` is a bounded substring of the label
+code. `day` is `YYYY-MM-DD`, `today` or `yesterday`, paired with an explicit IANA `timeZone`.
+Calendar dates use that zone, including midnight and 23/25-hour days. Filtered lookup returns
+`none`, `match` or `ambiguous` with all alternatives. An unfiltered lookup returns `list`.
+It never picks one ambiguous job or starts a replacement when nothing matches.
+
+Entries include job/request IDs, label, state, adapter/version provenance, observation time,
+creation/deadline/content/metadata times, current-process status, result availability, opaque
+`resultId` and notice state. Times describe retained job observations, not the freshness of an
+external source. A successful job without available content is still successful, with no
+retrievable result identity. Approval denials remain volatile until their metadata deadline;
+denied requests and raw queries are not persisted. Operational storage faults throw, rather
+than returning an empty history. `inspect()` remains compatible and content-bearing for trusted
+local callers. Prefer `lookup` for status and `readResult(resultId)` for an explicit local read.
+The latter returns `{ id, job, text, untrusted: true, source, contentUntil }` or `null`.
+Retrieval neither consumes the result nor changes notice state. Deletion or expiry removes
+the identity and content together. None of these methods authorizes disclosure to a model,
+voice playback or memory.
+
+The result identity, historically named `pendingResult`, now stays present after a notice.
+Its separate `notice` state transitions `pending` to durable `claimed`, then `delivered`,
+`suppressed` or `uncertain`. Literal `true` from synchronous direct output is delivery evidence.
+False, throws, interrupted acknowledgment and crashes after claiming do not authorize a retry.
+Restart converts a notice claim to `uncertain`, without output. An ineligible offer before
+claim leaves the notice pending. Losing eligibility after claim suppresses it permanently.
+Content remains explicitly retrievable in every notice state while retention permits.
+
+Register one synchronous `onInboxReady(() => { /* schedule bounded host work */ })` listener
+before starting work; it returns an unsubscribe function. A successful retained settlement
+signals once outside the writer, with no arguments, result text or automatic output. Listener
+failure cannot change settlement. Registration and restart emit nothing. Read `lookup()` once
+when opening to discover prior results. There is one listener and no polling queue or file
+watcher. Host callbacks must be synchronous and nonblocking.
+
+For optional notices use `start(request, origin)` with a fresh process-local `Symbol()` identity
+for the originating active conversation. Global `Symbol.for` identities are rejected. Do not
+reuse it for another session, serialize it,
+or reconstruct it from a numeric session ID. Omit it for work with no originating conversation.
+`offerNotice(resultId, { context, emit })` samples current trusted host state before claiming
+and again after storage, immediately before synchronous emission outside the writer. `context`
+must return every `IndependentNoticeContext` field, with literal booleans. It requires opt-in,
+known unlocked state, safe pause, no mute, private mode, credential prompt, user/assistant
+speech or pending reply. An active session must have the same symbol as `origin`. While asleep,
+`activeSession: null` requires separate `offlinePermission: true`. Missing, malformed, unknown
+or unrelated context fails closed. Work approval is rechecked too. Host lifecycle changes must
+invalidate through `stop`; storage waits never preserve old authorization. The sink receives
+only `INDEPENDENT_RESULT_NOTICE`, currently `A job result is ready.`, and must emit directly
+locally. A queued line is not evidence; do not pass an asynchronous queue or hosted speech
+callback. No sink is configured by default. This library supplies no OS-unlock detector or
+production output. CLI integration must leave automatic notices disabled without those facts.
+
+The host must call `runner.invalidateDisclosure()` synchronously before every grant, mute,
+privacy, lock, session, speech, pending-answer, prompt, opt-in or offline-permission change,
+including a change made reentrantly by an injected callback. Do the same before an explicit
+clock adjustment during a sample. The call only invalidates in-flight reads and offers;
+it performs no I/O, stops no job and consumes no pending notice. Future requests capture the
+new revision. Continue calling `stop` for lock, revocation, emergency stop and shutdown.
+For example, set mute with `runner.invalidateDisclosure(); muted = true;`.
+
+`approval.isAllowed`, `sink.context`, `wallNow` and the clock are synchronous read-only sampling
+ports. They must not silently mutate another authorization input. All three read methods and
+both notice boundaries use the same revision/lifecycle check around every sample. The check
+has two bounded observations, then a final policy/context confirmation. It checks expiry
+after the earlier policy/context callbacks and confirms flags after the clock. Claim validation
+also runs after the writer's time callback, immediately before saving. There is no polling or
+retry-until-stable loop. A change during storage invalidates the old decision before output.
+After claiming, lost eligibility suppresses output without restoring the claim.
+
+Reads hold the same guard until their public promise settles. The continuation that settles
+the promise returned by `inspect`, `lookup` or `readResult` rechecks the captured revision,
+generation and ownership, then resolves at once with frozen data. No host callback or further
+promise adoption follows that check. Invalidation, `stop` or `delete` before settlement
+therefore rejects with `IndependentJobError("closed")` and returns no metadata or content.
+A value that has already settled is the caller's copy; invalidation cannot recall it.
+
+The synchronous invalidation protocol is required for correctness. No finite callback order
+can detect an arbitrary silent change made by its last callback. Reordering or repeatedly
+sampling would only move that gap. The next CLI integration must wire invalidation to its
+actual host state transitions; injected ports alone are not a lock or consent monitor.
+
+Checkpoint schema 2 strictly validates the added notice state and keeps all previous bounds,
+including the 262,144-byte file cap. It derives the record `version` from `state` and writes
+`pendingResult`, `text`, `failure` and `notice` only when they are not null; an explicit
+null, a stored `version` or any other key is corrupt. A record with a notice is therefore
+at least 5 bytes smaller than its schema-1 form, even as `suppressed`. Any valid schema-1
+checkpoint, including a full one with an unresolved claim, can recover and record every
+later notice transition under the same cap, with no eviction. Valid schema-1 checkpoints
+normalize to schema 2 without dropping unknown effects or changing result identities.
+Their retained results have pending notices, but opening never offers them.
+Unknown schemas/fields and inconsistent notice/content pairs are corrupt, never reset. The
+same writer owns retention, claims, acknowledgment and deletion. Stop/deletion invalidate
+pending disclosure synchronously; late work cannot repopulate deleted content.
+
+### Delayed completion contract
+
+`adapter.run(context)` already supplies the job-scoped completion capability through its
+single returned promise. A trusted bridge may retain its resolver after voice sleep. The
+runner freezes the report and settles only the matching current job/operation/fingerprint
+and expected claim. Resolving twice, resolving changed data later or completing after abort
+cannot create another result. Malformed reports fail as `invalid_result`. Another job's
+operation ID is not a completion capability, and there is no public completion setter.
+
+A future stdio transport must bind each exchange to this immutable context and one resolver,
+validate exact framing, operation correlation, adapter/version and bounded report data, and
+reject mismatches before resolving. It must propagate abort and bound its process/output.
+It receives no reusable grant, notice authority, origin token or owner access. This slice
+does not implement a process, remote callback credential, public webhook or stdio transport.
+
 ### Synthetic replay
 
 From the workspace root, build with `pnpm --filter @jarvis/agents run check`. This Node ESM
@@ -285,10 +397,19 @@ try {
   // There is no voice connection to keep open while this result is delayed.
   complete({ status: "succeeded", text: "Synthetic result" });
   for (let attempt = 0; attempt < 100; attempt++) {
-    const records = await runner.inspect();
-    if (records[0]?.state === "succeeded") {
-      console.log({ calls, results: records.length, pending: records[0].pendingResult !== null });
-      break; // expected: { calls: 1, results: 1, pending: true }
+    const listing = await runner.lookup();
+    const entry = listing.entries[0];
+    if (entry?.resultId) {
+      const notice = await runner.offerNotice(entry.resultId, {
+        // Synthetic offline permission only. Real hosts need current positive lock evidence.
+        context: () => ({ optedIn: true, unlocked: true, muted: false, privateMode: false,
+          credentialPrompt: false, userSpeaking: false, assistantAudible: false,
+          waitingForReply: false, safePause: true, activeSession: null, offlinePermission: true }),
+        emit: (message) => { console.log(message); return true; },
+      });
+      const result = await runner.readResult(entry.resultId); // separate explicit local read
+      console.log({ calls, results: listing.entries.length, notice, text: result?.text });
+      break; // one generic line, then { calls: 1, results: 1, notice: "delivered", text: "Synthetic result" }
     }
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
@@ -299,10 +420,9 @@ try {
 }
 ```
 
-The [feature record](../../docs/milestones/background-work.md) lists broader verification
-and release gaps. P1.2 consumes `IndependentRecord.job`, `version`, `pendingResult`, provenance,
-expiry and untrusted text. It still needs a reviewed delivery transition; this slice neither
-claims inbox delivery nor opens a microphone, emits a notification or makes a hosted call.
+The [feature record](../../docs/milestones/background-work.md) lists verification and release
+gaps. The next consumer is the owner CLI, which must reuse its existing ownership lease and
+provide actual current context. Inbox operations never open a microphone or hosted connection.
 
 ## Integration gaps and unsupported capabilities
 

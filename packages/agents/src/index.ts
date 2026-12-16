@@ -44,4 +44,9 @@ export { IndependentJobError } from "./checkpoints.js";
 export {
   INDEPENDENT_JOB_LIMITS, type IndependentApproval, type IndependentIntent, type IndependentLocalAdapter,
   type IndependentRecord, type IndependentReport, type IndependentRequest, type IndependentState,
+  type IndependentNoticeState,
 } from "./independent-job.js";
+export {
+  INDEPENDENT_RESULT_NOTICE, type IndependentInboxEntry, type IndependentInboxLookup, type IndependentInboxQuery,
+  type IndependentNoticeContext, type IndependentNoticeOutcome, type IndependentNoticeSink, type IndependentRetainedResult,
+} from "./inbox.js";
