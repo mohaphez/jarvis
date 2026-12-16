@@ -7,7 +7,7 @@ import {
   type ProviderSelection,
   SESSION_LIMITS,
 } from "@jarvis/configuration";
-import { ConversationHost } from "@jarvis/conversation";
+import { ConversationHost, type ConversationStatus } from "@jarvis/conversation";
 import { effectiveVoiceLimits, type EndReason, validateVoiceUsageOptions, type VoiceUsageOptions } from "@jarvis/core";
 import { voiceCapabilitiesFor } from "@jarvis/providers";
 import { acquireProfileOwnership, type ConnectionConsent, type ConsentPrompt, serveControl } from "@jarvis/security";
@@ -147,7 +147,6 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
     const source = ports.voice(wake);
     const checkInCue: CheckInCue = source.kind === "linux" && wake.mode === "hey-jarvis" ? "local-hands-free" : "terminal-bell";
     const owner = new Owner(ports, input, { voice: profile.voice, wakeAvailable: wake.mode !== "manual", permissions, checkInCue });
-    let standbyGeneration = 0;
     const readySource =
       source.kind === "linux"
         ? {
@@ -155,11 +154,11 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
             options: {
               ...source.options,
               onWakeReady: () => {
-                const scored = standbyGeneration;
+                const scored = owner.standbyGeneration;
                 try {
                   source.options.onWakeReady?.();
                 } finally {
-                  if (scored === standbyGeneration) {
+                  if (scored === owner.standbyGeneration) {
                     owner.wakeReady();
                   }
                 }
@@ -201,7 +200,7 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
           return;
         }
         if (event.state === "standby") {
-          standbyGeneration++;
+          owner.standbyEntered();
         } else if (event.state === "connecting") {
           // Wake capture has actually been released for this attempt. Remember to suppress
           // automatic return to standby when the session ends.
@@ -276,6 +275,8 @@ class Owner {
   #readingUsage: PendingUsageRead | undefined;
   #localAbort: AbortController | undefined;
   #wakeOnceSession: number | null = null;
+  /** Advanced each time the host enters standby, so late wake answers stay bound to their arm. */
+  #standbyGeneration = 0;
 
   constructor(
     ports: CliPorts,
@@ -393,9 +394,11 @@ class Owner {
 
   /** Engine-initiated wake start crosses the same local rule as manual and control start. */
   async authorizeWakeConversation(): Promise<boolean> {
-    if (this.#host?.startsExhausted !== false) {
+    const host = this.#host;
+    if (host === undefined || host.startsExhausted) {
       return false;
     }
+    const standby = this.#standbyGeneration;
     const permission = await this.#localPermission("conversation");
     if (permission.allowed) {
       // The wake gate forwards immediately only while its standby generation is still current.
@@ -403,7 +406,43 @@ class Owner {
       this.#permissions.finish("conversation");
       return true;
     }
+    if (!permission.cancelled) {
+      await this.#declineWake(host, standby);
+    }
+    // Otherwise the host gate disarms the spent detector if it is still current.
     return false;
+  }
+
+  /**
+   * An explicit refusal spent the detector of standby `standby`. Release it once; a one-use wake
+   * grant ends here, and only a still-valid process or saved grant arms a fresh detector.
+   */
+  async #declineWake(host: ConversationHost, standby: number): Promise<void> {
+    if (standby !== this.#standbyGeneration || !restingIn(host.status(), "standby")) {
+      return; // A newer command owns standby now; the gate drops this stale answer.
+    }
+    const once = this.#permissions.finish("wake");
+    await host.leaveStandby();
+    if (standby !== this.#standbyGeneration || !restingIn(host.status(), "disarmed") || host.startsExhausted) {
+      return;
+    }
+    if (once) {
+      this.#screen.wakeReleased();
+      return;
+    }
+    // Check the remaining grant without asking: a refusal never becomes a new permission prompt.
+    const grant = await this.#permissions.authorize("wake", new AbortController().signal, () => Promise.resolve(false));
+    if (grant.allowed && standby === this.#standbyGeneration && this.#localAbort === undefined && restingIn(host.status(), "disarmed")) {
+      host.standby();
+    }
+  }
+
+  standbyEntered(): void {
+    this.#standbyGeneration++;
+  }
+
+  get standbyGeneration(): number {
+    return this.#standbyGeneration;
   }
 
   /** The command contract, shared by the terminal and the control socket. */
@@ -848,6 +887,11 @@ function urgentCommand(text: string): SessionCommand | undefined {
     default:
       return undefined;
   }
+}
+
+/** At rest in `state`, neither muted nor shut down. */
+function restingIn(status: ConversationStatus, state: "standby" | "disarmed"): boolean {
+  return status.state === state && !status.muted && !status.shutDown;
 }
 
 function showsSpentWakeGuidance(reason: EndReason): boolean {

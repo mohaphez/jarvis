@@ -1,6 +1,6 @@
 # Local wake and hosted session lifetime
 
-**M1 and M3 · implemented · checked 2026-12-15 with synthetic inputs.** The terminal client has optional local wake, activity-aware hosted disconnect, an optional local check-in and connected-time reporting. Use [wake readiness](wake-readiness.md) to check setup offline. Spending limits remain a proposal. No monetary guarantee is available.
+**M1 and M3 · implemented · checked 2026-12-16 with synthetic inputs.** The terminal client has optional local wake, activity-aware hosted disconnect, an optional local check-in and connected-time reporting. Use [wake readiness](wake-readiness.md) to check setup offline. Spending limits remain a proposal. No monetary guarantee is available.
 
 ## Current behavior and ownership
 
@@ -20,7 +20,11 @@ Keep one engine policy for manual, wake and control starts. Providers and module
 
 Wake-lifetime copy comes from typed permission and session state, never transcript matching. Initial standby and an explicit `standby` command report warming until the current arm's first valid score; only that readiness callback says the detector is ready. Guidance never grants, saves, reconnects or rearms by itself.
 
-Known limitation: if a local conversation prompt is denied after detection, the one-shot detector can be stopped while status still reports standby. A synthetic replay reproduced this without opening a provider. Do not infer a live detector from the standby flag alone.
+### Refused wake conversation
+
+A detection spends its detector: the listener stops its recorder before asking. Standby must never outlive that detector. The [host wake gate](../../packages/conversation/src/host.ts) handles every outcome other than an allowed conversation that is still current. These outcomes are a denial, a rejected or failed approval and an exhausted run. While the detector is still current, the gate leaves standby, which releases that detector and its microphone lease exactly once. If the [engine](../../packages/core/src/engine.ts) cannot accept an allowed wake start, for example because no provider route is available, it disarms in the same way. A refusal opens no conversation and consumes no start.
+
+Rearming belongs to the [CLI owner](../../apps/cli/src/owner.ts), because it holds the wake grants. After an explicit denial for the current standby, it releases the detector itself. A one-use wake grant ends there, and the terminal shows the standby-off guidance. A process or saved grant is then checked without prompting. Only if it is still valid, and Jarvis is still at rest, unmuted, not shutting down and not answering another question, does the existing `standby` path arm a fresh detector. Readiness is still reported only after that detector's first valid score. A timeout, mute, stop, shutdown or a second open prompt never rearms. If the detector is still current, the gate disarms it truthfully, and the user can type `standby`. An answer that arrives after mute, unmute or a newer arm cannot release or rearm the newer detector. Neither layer ever turns a refusal into another permission prompt.
 
 A stopped local connection is not proof of billing cessation. Track connection attempts, connected time and close confirmation separately from provider-reported usage. A time cap is not a monetary cap. Physical wake accuracy, terminal audibility on every terminal, provider-side termination on a missing acknowledgment and actual charges remain unverified.
 
@@ -28,14 +32,33 @@ Media revocation and the one-second acknowledgment limit are unchanged. A valid 
 
 ## Verification and next change
 
+The host must handle both an immediate throw from the approval callback and a rejected promise. For either failure, check that the spent detector is released once, standby is off and the start count is unchanged.
+
 **PASS, synthetic only:** virtual-clock `run(ports, options)` journeys with counting fake providers, fake capture/playback, disposable profiles and terminal doubles verified the 20-second default, shorter-profile cap, invalid override refusal, five-second cue and opt-out default; fresh English/Persian yes/no and new requests, fragmented answers near speech-end, pre-cue and stale text including 100/399/400 ms stale-prefix/speech ordering, over-limit/unrecognized/non-ending-control turns, subsequent unrelated no, ordinary negation and whole-phrase controls, assistant and partial fragments; continuous speech, audible playback, stalled playback, open work and status polls; mute, sleep, duplicate wake, absolute cap and late answers. They also observed connected time excluding setup and all three finalization displays.
 
 **PASS, synthetic only:** the real `LiveSession` with a fake peer and monotonic clock completed 17 close scenarios: prompt, synchronous and 999 ms acknowledgment; provider-initiated close; one-second timeout; abort during acknowledgment, delayed revocation and synchronous send; killed and after-revoke-send outcomes; peer loss; fatal errors before and during close; malformed close events; stalled local exit released by abort; close before start; duplicate close; diagnostics off; and numeric host-to-CLI validation and rendering. The replay observed one shared close path, one local peer release, no close request after revocation kill or abort, and no report when diagnostics were disabled. An unchanged replay failed before the new fields and before the synchronous-acknowledgment guard, then passed afterward.
 
 **PASS, synthetic only:** compiled `runCli` journeys with fake providers, capture and playback covered fresh `yes`/`once`, `process` and `always` choices; deny, blank, unknown, timeout and failed-save refusals; saved-wake startup; wake-only revocation preserving other grants; two idle/sleep cycles for process and always; one-use release, explicit standby reauthorization and Enter fallback; mute, delayed or denied wake-conversation approval, changed hosted destination, connection failure, shutdown during consent and busy-profile refusal. Once stayed disarmed without guidance after mute or failure, while process and always rearmed without another hosted connection until a new wake. Separate terminal doubles checked the accessible check-in text and bell behavior for both cue modes. A real PTY replay also rejected typed-ahead consent, completed one once session, requested and denied a new wake choice, then started manually; it observed one wake arm/release and two provider opens/closes with two capture/playback releases. No audio device, provider service, account, credential, real profile or model file was used.
 
+**PASS, synthetic only, refused wake conversation (2026-12-16).** These journeys used the compiled `runCli` with the real Linux adapter and a recorder process per arm. The fakes were `pw-cat`, `wpctl`, cue speech and the wake worker, with an injected provider:
+- `once` followed by a denied conversation: status became `ready`, standby off and microphone not in use, with zero live recorders, no new arm and no provider. The one-use guidance appeared, and an ordinary manual start then opened one conversation.
+- `process` and `always`: the denial armed exactly one fresh recorder, readiness returned after scoring, and status showed standby. A second synthetic detection asked again, its approval opened one conversation, and standby resumed after `sleep`.
+- Mute during the prompt left status muted with no recorder; unmute rearmed the process grant.
+- `stop` and `quit` during the prompt disarmed without rearming.
+- A wake while a manual prompt was open released the spent recorder without a second prompt. The manual approval then started from a disarmed state.
+
+The base revision reported `standby: listening` with zero live recorders and could not detect again. Host-level probes with an injected voice covered further cases:
+- A rejected approval: one release, disarmed, no start consumed.
+- An exhausted run: no prompt after its final session.
+- A late allow after mute and unmute: no conversation.
+- A stale deny: the newer detector kept.
+- The current deny: the newer detector released once.
+- An allowed wake with no provider: disarmed, no start consumed.
+- Shutdown during the prompt: one release, no conversation.
+- An allowed wake: one conversation, then standby returned.
+
 To replay the journey, use an injected provider and local voice with the real CLI `run` function and a monotonic fake clock. Start without wake and assert zero connections; start once and emit provider `started`; advance to one millisecond before and then past each deadline; drive whole user transcript phrases and local activity signals; assert one close, capture/playback release and no later restart. Use separate synthetic runs for check-in off/on, a shorter profile, an invalid override, mute, sleep and an unconfirmed close.
 
 **NOT VERIFIED:** actual wake accuracy, wake-to-first-word loss, physical terminal/speaker behavior, idle billing and provider-side termination without acknowledgment. The two reported live closes have no event trace, so their causes remain unknown. No hardware, live provider, account or real profile was used.
 
-Change inactivity timing in `SessionIdle` and answer eligibility in the conversation host. Change wake-lifetime explanations in the CLI owner and read-only preflight together, and check-in cue selection at the CLI owner/terminal seam; verify manual, control and wake starts together. The next physical check is the [one-shot offline trial](wake-readiness.md) on approved hardware, followed by measuring false wakes in silence, speech and speaker playback. Any billed trial requires separate approval.
+Change inactivity timing in `SessionIdle` and answer eligibility in the conversation host. Change refusal release in the host wake gate and grant-based rearm in the CLI owner together. Releasing in both, or rearming from the host, would double-release or bypass grants. Change wake-lifetime explanations in the CLI owner and read-only preflight together, and check-in cue selection at the CLI owner/terminal seam; verify manual, control and wake starts together. The next physical check is the [one-shot offline trial](wake-readiness.md) on approved hardware, followed by measuring false wakes in silence, speech and speaker playback. Any billed trial requires separate approval.

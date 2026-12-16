@@ -272,7 +272,16 @@ export class ConversationHost {
 
     this.#engine = new SessionEngine({
       profile: profile.value,
-      voice: gateWakeConversation(voice, options.authorizeWakeConversation, this.#voiceCues, () => !this.#engine.startsExhausted),
+      voice: gateWakeConversation(
+        voice,
+        options.authorizeWakeConversation,
+        this.#voiceCues,
+        () => !this.#engine.startsExhausted,
+        () => {
+          // Truthful disarm: the spent detector is released once and never reported as listening.
+          void this.leaveStandby();
+        },
+      ),
       providers,
       policy: this.consent,
       clock,
@@ -761,12 +770,17 @@ export class ConversationHost {
   }
 }
 
-/** Gate only wake-initiated sessions; manual start is authorized by the client before `host.start`. */
+/**
+ * Gate only wake-initiated sessions; manual start is authorized by the client before `host.start`.
+ * A detection spends its detector. When the conversation is refused, rejected or cannot start,
+ * `refused` runs once while that detector is still current, so standby never outlives it.
+ */
 function gateWakeConversation(
   voice: LocalVoice,
   authorize: (() => Promise<boolean>) | undefined,
   cues: CueVoice | undefined,
   canStart: () => boolean,
+  refused: () => void,
 ): LocalVoice {
   if (authorize === undefined && cues === undefined) {
     return voice;
@@ -781,23 +795,31 @@ function gateWakeConversation(
       }
       const owner = ++generation;
       let pending = false;
-      const handle = arm(() => {
-        if (pending || !canStart()) {
+      const requestWake = async (): Promise<void> => {
+        if (pending || generation !== owner) {
           return;
         }
         pending = true;
-        void authorize()
-          .then((allowed) => {
-            if (allowed && generation === owner) {
-              onWake();
-            }
-          })
-          .catch(() => undefined)
-          .finally(() => {
-            if (generation === owner) {
-              pending = false;
-            }
-          });
+        try {
+          const allowed: unknown = canStart() && await authorize();
+          if (generation !== owner) {
+            return;
+          }
+          if (allowed === true) {
+            onWake();
+          } else {
+            refused();
+          }
+        } catch {
+          if (generation === owner) {
+            refused();
+          }
+        } finally {
+          pending = false;
+        }
+      };
+      const handle = arm(() => {
+        void requestWake();
       });
       return {
         release() {

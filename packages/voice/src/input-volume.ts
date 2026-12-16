@@ -75,7 +75,7 @@ export async function setInputVolume(
   if (!safeVolume(volume)) {
     return failure("unsafe_volume");
   }
-  return writeVerified(snapshot, volume, snapshot.volume, options, signal);
+  return settledVoid(await writeVerified(snapshot, volume, snapshot.volume, options, signal));
 }
 
 /** Restore only on the same source and only over Jarvis's own still-current level. */
@@ -85,6 +85,46 @@ export async function restoreInputVolume(
   options: InputVolumeOptions = {},
   signal?: AbortSignal,
 ): Promise<InputVolumeResult<void>> {
+  return settledVoid(await restoreLevel(snapshot, applied, options, signal));
+}
+
+/** `written` when a verified write happened; `unchanged` when the level was already the target. */
+type WriteOutcome = "written" | "unchanged";
+
+/**
+ * Internal write result. When `set-volume` succeeded but verification did not, `observed` keeps
+ * what the readback saw; the public functions still report only `readback_mismatch`.
+ */
+type WriteResult =
+  | InputVolumeResult<WriteOutcome>
+  | { readonly ok: false; readonly error: "readback_mismatch"; readonly observed: InputVolumeErrorCode };
+
+function settledVoid(result: WriteResult): InputVolumeResult<void> {
+  return result.ok ? { ok: true, value: undefined } : failure(result.error);
+}
+
+/**
+ * The one ownership rule for applying and restoring. The same source at another level, whether
+ * seen before the write or by its readback, is the user's change. A different device at that id
+ * ends the claim without a hold. A failed write or a cancelled, timed-out or unavailable read
+ * proves neither, so the claim stays for a rechecked retry.
+ */
+function observedChange(result: WriteResult): "manual_change" | "device_changed" | undefined {
+  if (result.ok) {
+    return undefined;
+  }
+  const error = "observed" in result ? result.observed : result.error;
+  return error === "manual_change" || error === "device_changed" ? error : undefined;
+}
+
+/** `issued` runs just before the actual `set-volume` child starts, so callers know a write may have landed. */
+async function restoreLevel(
+  snapshot: InputVolumeSnapshot,
+  applied: number,
+  options: InputVolumeOptions,
+  signal?: AbortSignal,
+  issued?: () => void,
+): Promise<WriteResult> {
   const current = await snapshotAtId(snapshot.id, options, signal);
   if (!current.ok) {
     return current;
@@ -94,12 +134,12 @@ export async function restoreInputVolume(
   }
   // An uncertain cancelled write may never have happened. Already-original is a safe no-op.
   if (nearlyEqual(current.value.volume, snapshot.volume)) {
-    return { ok: true, value: undefined };
+    return { ok: true, value: "unchanged" };
   }
   if (!nearlyEqual(current.value.volume, applied)) {
     return failure("manual_change");
   }
-  return writeVerified(snapshot, snapshot.volume, applied, options, signal);
+  return writeVerified(snapshot, snapshot.volume, applied, options, signal, issued);
 }
 
 async function writeVerified(
@@ -108,20 +148,25 @@ async function writeVerified(
   expectedCurrent: number,
   options: InputVolumeOptions,
   signal?: AbortSignal,
-): Promise<InputVolumeResult<void>> {
+  issued?: () => void,
+): Promise<WriteResult> {
   const current = await unchangedSnapshot(snapshot, expectedCurrent, options, signal);
   if (!current.ok) {
     return current;
   }
   if (nearlyEqual(current.value.volume, volume)) {
-    return { ok: true, value: undefined };
+    return { ok: true, value: "unchanged" };
   }
+  if (signal?.aborted === true) {
+    return failure("cancelled");
+  }
+  issued?.();
   const written = await wpctl(["set-volume", String(snapshot.id), volume.toFixed(3), "--limit", "1.0"], options, signal);
   if (!written.ok) {
     return written;
   }
   const verified = await unchangedSnapshot(snapshot, volume, options, signal);
-  return verified.ok ? { ok: true, value: undefined } : failure("readback_mismatch");
+  return verified.ok ? { ok: true, value: "written" } : { ok: false, error: "readback_mismatch", observed: verified.error };
 }
 
 export interface InputVolumeAutomationOptions extends InputVolumeOptions {
@@ -140,16 +185,41 @@ interface BoundSource {
   readonly snapshot?: InputVolumeSnapshot;
 }
 
-/** One serialized lifecycle owner shared by capture leases and their actual bound recorder. */
+/**
+ * The original level Jarvis must give back on one input, and the level it wrote over it. Created
+ * only once Jarvis issued a write, so equality alone never stands in for what Jarvis wrote.
+ */
+interface OwedVolume {
+  readonly snapshot: InputVolumeSnapshot;
+  readonly applied: number;
+  /** The applied level was read back after Jarvis wrote it. */
+  confirmed: boolean;
+  /** A restore started writing the original; observing it may be Jarvis's own write. */
+  restoreIssued: boolean;
+}
+
+const UNBOUND: PwCatSpec = { executable: "", target: undefined, environment: {} };
+
+/**
+ * One serialized lifecycle owner shared by capture leases and their actual bound recorder.
+ * Source resolution, application and restoration run on one queue, so a new capture never
+ * samples the level while an earlier release is still restoring it.
+ */
 export class InputVolumeAutomation {
   readonly #options: InputVolumeAutomationOptions;
   readonly #closed = new AbortController();
   #leases = 0;
   #generation = 0;
-  #snapshot: InputVolumeSnapshot | undefined;
+  /**
+   * Unsettled restores by input identity: at most one per configured profile. A record survives an
+   * interrupted or uncertain restore and an input switch, until a check settles it or close ends.
+   */
+  readonly #owed = new Map<string, OwedVolume>();
+  /** Inputs whose level the user changed over Jarvis's; their choice holds for this run. */
+  readonly #manual = new Set<string>();
   #cycle: AbortController | undefined;
+  #restoring: AbortController | undefined;
   #bound: Promise<BoundSource> | undefined;
-  #applied = 0;
   #queue: Promise<void> = Promise.resolve();
 
   constructor(options: InputVolumeAutomationOptions) {
@@ -167,15 +237,20 @@ export class InputVolumeAutomation {
 
   #lease(spec: PwCatSpec | undefined): BoundInputVolume {
     if (this.#closed.signal.aborted) {
-      return { spec: Promise.resolve(spec ?? { executable: "", target: undefined, environment: {} }), release: () => undefined };
+      return { spec: Promise.resolve(spec ?? UNBOUND), release: () => undefined };
     }
     if (this.#leases++ === 0) {
       const generation = ++this.#generation;
       const cycle = new AbortController();
       this.#cycle = cycle;
-      this.#bound = this.#resolve(spec, generation, cycle.signal);
-      const bound = this.#bound;
-      this.#enqueue(() => this.#apply(bound, generation, cycle.signal));
+      // This capture supersedes a pending restore. It then adopts or settles that level in order.
+      this.#restoring?.abort();
+      this.#restoring = undefined;
+      let deliver: (source: BoundSource) => void = () => undefined;
+      this.#bound = new Promise((resolve) => {
+        deliver = resolve;
+      });
+      this.#enqueue(() => this.#begin(spec, generation, cycle.signal, deliver));
     }
     const bound = this.#bound;
     if (bound === undefined) {
@@ -192,7 +267,9 @@ export class InputVolumeAutomation {
         if (--this.#leases === 0) {
           this.#generation++;
           this.#cycle?.abort();
-          this.#enqueue(() => this.#restore());
+          const restoring = new AbortController();
+          this.#restoring = restoring;
+          this.#enqueue(() => this.#restoreOwed(restoring.signal));
         }
       },
     };
@@ -204,7 +281,7 @@ export class InputVolumeAutomation {
       this.#leases = 0;
       this.#cycle?.abort();
       this.#closed.abort();
-      this.#enqueue(() => this.#restore());
+      this.#enqueue(() => this.#restoreOwed());
     }
     await this.#queue;
   }
@@ -213,65 +290,160 @@ export class InputVolumeAutomation {
     this.#queue = this.#queue.then(operation, operation);
   }
 
+  /** Deliver the bound source to the waiting recorder first, then adjust gain in queue order. */
+  async #begin(
+    spec: PwCatSpec | undefined,
+    generation: number,
+    cycle: AbortSignal,
+    deliver: (source: BoundSource) => void,
+  ): Promise<void> {
+    let source: BoundSource = { spec: spec ?? UNBOUND };
+    try {
+      source = await this.#resolve(spec, generation, cycle);
+    } finally {
+      deliver(source);
+    }
+    await this.#apply(source, generation, cycle);
+  }
+
   async #resolve(spec: PwCatSpec | undefined, generation: number, cycle: AbortSignal): Promise<BoundSource> {
     const signal = AbortSignal.any([this.#closed.signal, cycle]);
     const read = await readInputVolume(this.#options, signal);
     if (!read.ok) {
-      if (read.error !== "cancelled") {
+      if (this.#current(generation)) {
         this.#status({ kind: "skipped", reason: read.error });
       }
-      return { spec: spec ?? { executable: "", target: undefined, environment: {} } };
+      return { spec: spec ?? UNBOUND };
     }
     if (!this.#current(generation) || spec === undefined) {
-      return { spec: spec ?? { executable: "", target: undefined, environment: {} }, snapshot: read.value };
+      return { spec: spec ?? UNBOUND, snapshot: read.value };
     }
     return { spec: { ...spec, target: read.value.nodeName }, snapshot: read.value };
   }
 
-  async #apply(bound: Promise<BoundSource>, generation: number, cycle: AbortSignal): Promise<void> {
-    const source = await bound;
+  async #apply(source: BoundSource, generation: number, cycle: AbortSignal): Promise<void> {
     const snapshot = source.snapshot;
     if (snapshot === undefined || !this.#current(generation)) {
       return;
     }
-    const profile = this.#options.profiles.find((entry) => entry.identity === snapshot.identity);
-    if (profile === undefined) {
-      return;
-    }
-    this.#snapshot = snapshot;
-    this.#applied = profile.volume;
-    const signal = AbortSignal.any([this.#closed.signal, cycle]);
-    const applied = await setInputVolume(snapshot, profile.volume, this.#options, signal);
-    if (!applied.ok) {
-      if (applied.error !== "cancelled") {
-        this.#status({ kind: "skipped", reason: applied.error });
+    // Inputs this capture replaced may still carry Jarvis's level. Try each once now; an unsettled
+    // one stays owed for the next release or close.
+    for (const [identity, owed] of [...this.#owed]) {
+      if (identity !== snapshot.identity) {
+        await this.#restore(identity, owed);
+        if (!this.#current(generation)) {
+          return;
+        }
       }
+    }
+    const owed = this.#owed.get(snapshot.identity);
+    if (owed !== undefined) {
+      if (nearlyEqual(snapshot.volume, owed.applied)) {
+        // A handoff on the same input: Jarvis's level still holds, so any interrupted restore did not
+        // land. The original stays owed against the input's current identity.
+        this.#owed.set(snapshot.identity, {
+          snapshot: { ...snapshot, volume: owed.snapshot.volume },
+          applied: owed.applied,
+          confirmed: true,
+          restoreIssued: false,
+        });
+        return;
+      }
+      this.#owed.delete(snapshot.identity);
+      // The original counts as Jarvis's own restore only if Jarvis wrote it, or never confirmed its change.
+      const restoredByJarvis = owed.restoreIssued || !owed.confirmed;
+      if (!restoredByJarvis || !nearlyEqual(snapshot.volume, owed.snapshot.volume)) {
+        this.#manual.add(snapshot.identity);
+        this.#status({ kind: "skipped", reason: "manual_change" });
+        return;
+      }
+    }
+    const profile = this.#options.profiles.find((entry) => entry.identity === snapshot.identity);
+    if (profile === undefined || this.#manual.has(snapshot.identity)) {
       return;
     }
-    if (this.#current(generation)) {
+    if (!safeVolume(profile.volume)) {
+      this.#status({ kind: "skipped", reason: "unsafe_volume" });
+      return;
+    }
+    const record: OwedVolume = { snapshot, applied: profile.volume, confirmed: false, restoreIssued: false };
+    const signal = AbortSignal.any([this.#closed.signal, cycle]);
+    const applied = await writeVerified(snapshot, profile.volume, snapshot.volume, this.#options, signal, () => {
+      this.#owed.set(snapshot.identity, record);
+    });
+    if (applied.ok && applied.value === "written") {
+      record.confirmed = true;
+    }
+    const change = observedChange(applied);
+    if (change !== undefined) {
+      // Settled even when superseded, so no later capture or restore writes over this answer.
+      this.#retire(snapshot.identity, change, record);
+    }
+    if (!this.#current(generation)) {
+      return; // Superseded: the queued restore settles whatever this write did.
+    }
+    if (applied.ok) {
       this.#status({ kind: "applied" });
+      return;
+    }
+    this.#status({ kind: "skipped", reason: change ?? applied.error });
+  }
+
+  /** One bounded pass over every owed input, in insertion order. A newer capture may abort it. */
+  async #restoreOwed(signal?: AbortSignal): Promise<void> {
+    for (const [identity, owed] of [...this.#owed]) {
+      if (signal?.aborted === true) {
+        return;
+      }
+      await this.#restore(identity, owed, signal);
     }
   }
 
-  async #restore(): Promise<void> {
-    const snapshot = this.#snapshot;
-    if (snapshot === undefined) {
+  /**
+   * Restore only an unchanged level Jarvis wrote, rechecking identity and level first. An aborted
+   * restore leaves the level owed so the capture that interrupted it can observe the outcome;
+   * an inconclusive failure keeps it for a retry, while a confirmed safe skip settles it.
+   */
+  async #restore(identity: string, owed: OwedVolume, signal?: AbortSignal): Promise<void> {
+    const attempt = { issued: false };
+    const restored = await restoreLevel(owed.snapshot, owed.applied, this.#options, signal, () => {
+      attempt.issued = true;
+    });
+    if (attempt.issued) {
+      owed.restoreIssued = restored.ok || restored.error === "cancelled" || restored.error === "readback_mismatch";
+    }
+    if (signal?.aborted === true || this.#owed.get(identity) !== owed) {
       return;
     }
-    this.#snapshot = undefined;
-    const restored = await restoreInputVolume(snapshot, this.#applied, this.#options);
-    if (!restored.ok) {
-      const reason = restored.error;
-      this.#status({
-        kind: "restore_skipped",
-        reason:
-          reason === "device_changed" || reason === "manual_change" || reason === "readback_mismatch"
-            ? reason
-            : "write_failed",
-      });
+    const change = observedChange(restored);
+    if (change !== undefined) {
+      this.#retire(identity, change, owed);
+      this.#status({ kind: "restore_skipped", reason: change });
       return;
     }
-    this.#status({ kind: "restored" });
+    if (restored.ok) {
+      this.#owed.delete(identity);
+      if (restored.value === "written" || owed.restoreIssued) {
+        this.#status({ kind: "restored" });
+      } else if (owed.confirmed) {
+        // Jarvis's confirmed level was replaced by the original without a Jarvis write: the user's choice.
+        this.#manual.add(identity);
+        this.#status({ kind: "restore_skipped", reason: "manual_change" });
+      }
+      return;
+    }
+    // Inconclusive: the claim stays owed and every retry rechecks identity and level first.
+    this.#status({ kind: "restore_skipped", reason: restored.error === "readback_mismatch" ? "readback_mismatch" : "write_failed" });
+  }
+
+  /** Retire only this input's claim. A user's change also holds the input for the rest of the run. */
+  #retire(identity: string, change: "manual_change" | "device_changed", owed: OwedVolume): void {
+    if (this.#owed.get(identity) === owed) {
+      this.#owed.delete(identity);
+    }
+    if (change === "manual_change") {
+      this.#manual.add(identity);
+    }
   }
 
   #current(generation: number): boolean {
