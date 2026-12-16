@@ -845,7 +845,10 @@ export class SessionEngine {
       try {
         handle = this.#voice.armWake(() => {
           if (handle !== undefined && this.#wake === handle && this.#state === "standby") {
-            this.#start("wake");
+            // A detection spends its detector. A refused start must not leave it reported as standby.
+            if (!this.#start("wake").accepted && this.#wake === handle) {
+              void this.disarm();
+            }
           }
         });
       } catch {
