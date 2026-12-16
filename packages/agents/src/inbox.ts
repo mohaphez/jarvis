@@ -1,3 +1,5 @@
+import { calendarDay, isCalendarDayRequest, isTimeZone, resolveCalendarDay } from "@jarvis/configuration";
+
 import { CODE, fields, type IndependentNoticeState, type IndependentRecord, type IndependentState, UUID } from "./independent-job.js";
 
 /** Fixed local notice. No identifiers, labels, result bytes or provenance reach the sink. */
@@ -102,40 +104,17 @@ export function freezeInboxQuery(value: unknown): IndependentInboxQuery | null {
     (query["job"] !== undefined && (typeof query["job"] !== "string" || !UUID.test(query["job"]))) ||
     (query["topic"] !== undefined && (typeof query["topic"] !== "string" || !CODE.test(query["topic"]))) ||
     ((query["day"] === undefined) !== (query["timeZone"] === undefined))) return null;
-  if (query["day"] !== undefined) {
-    const day = query["day"];
-    const zone = query["timeZone"];
-    if (typeof day !== "string" || !["today", "yesterday"].includes(day) && !validDay(day) ||
-      typeof zone !== "string" || zone.length > 128) return null;
-    try { new Intl.DateTimeFormat("en", { timeZone: zone }).format(0); } catch { return null; }
-  }
+  if (query["day"] !== undefined && (!isCalendarDayRequest(query["day"]) || !isTimeZone(query["timeZone"]))) return null;
   return Object.freeze({ ...query });
 }
 
 export function lookupInbox(entries: readonly IndependentInboxEntry[], query: IndependentInboxQuery, now: number): IndependentInboxLookup {
   const zone = query.timeZone;
-  let day = query.day;
-  if (zone !== undefined && (day === "today" || day === "yesterday")) {
-    const today = calendarDay(now, zone);
-    // Arithmetic on the date's components, not elapsed hours in the user's time zone.
-    day = day === "today" ? today : new Date(Date.parse(`${today}T12:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
-  }
+  const day = query.day !== undefined && zone !== undefined ? resolveCalendarDay(query.day, now, zone) : query.day;
   const found = entries.filter((entry) => (query.job === undefined || entry.job === query.job) &&
     (query.topic === undefined || entry.label.includes(query.topic)) &&
     (day === undefined || zone !== undefined && calendarDay(entry.createdAt, zone) === day));
   const filtered = Object.keys(query).length !== 0;
   return Object.freeze({ status: !filtered ? "list" : found.length === 0 ? "none" : found.length === 1 ? "match" : "ambiguous",
     observedAt: now, entries: Object.freeze(found) });
-}
-
-function calendarDay(time: number, timeZone: string): string {
-  const parts = new Intl.DateTimeFormat("en", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(time);
-  const part = (type: string): string => parts.find((entry) => entry.type === type)?.value ?? "";
-  return `${part("year")}-${part("month")}-${part("day")}`;
-}
-
-function validDay(day: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
-  const time = Date.parse(`${day}T12:00:00Z`);
-  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === day;
 }

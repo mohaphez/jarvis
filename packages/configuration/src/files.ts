@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { lstat, mkdir, open, readlink, rename, unlink } from "node:fs/promises";
+import { lstat, mkdir, open, opendir, readlink, rename, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 
 import type { ValidationIssue } from "@jarvis/sdk";
@@ -73,6 +73,12 @@ export type SaveInputPreferencesResult = { readonly ok: true } | { readonly ok: 
 /** A file's text, `null` when it does not exist. */
 type ReadResult = { readonly ok: true; readonly text: string | null } | { readonly ok: false; readonly error: PrivateFileError };
 type WriteResult = { readonly ok: true } | { readonly ok: false; readonly error: PrivateFileError };
+export type MemoryReadResult = ReadResult;
+export type MemoryWriteResult = WriteResult;
+export type MemoryListResult = { readonly ok: true; readonly ids: readonly string[] } | { readonly ok: false; readonly error: PrivateFileError };
+export type MemoryScanResult =
+  | { readonly ok: true; readonly records: readonly { readonly id: string; readonly read: MemoryReadResult }[] }
+  | { readonly ok: false; readonly error: PrivateFileError };
 
 const PROFILE_DIRECTORY = "jarvis";
 const PROFILE_FILE = "profile.json";
@@ -111,6 +117,125 @@ export async function writeIndependentCheckpoint(profile: string, text: string):
   // Refuse an unsafe existing destination, even though replacement itself never follows it.
   const existing = await readPrivateFile(file, INDEPENDENT_CHECKPOINT_MAX_BYTES, "refuse");
   return existing.ok ? writePrivateFile(file, text, "refuse") : existing;
+}
+
+export const MEMORY_RECORD_MAX_BYTES = 8 * 1024;
+/** Directory entries examined by one listing, canonical or not. More is refused, never truncated. */
+export const MEMORY_DIRECTORY_MAX_ENTRIES = 512;
+const MEMORY_EXTENSION = ".md";
+
+export function isMemoryId(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+}
+
+/** Fixed owner-only sibling directory of the normalized profile; never accepts a destination. */
+export function memoryDirectoryPath(profile: string): string | null {
+  const location = splitProfilePath(profile);
+  return location === null ? null : join(location.directory, `${location.name}.memory`);
+}
+
+/**
+ * Canonical record IDs in the memory directory, sorted. Temporary files and other names are not
+ * records and are skipped; a directory holding more than the entry bound is refused. Absent is
+ * empty. Schema validation and exclusive ownership belong to the memory vault.
+ */
+export async function listMemoryRecords(profile: string): Promise<MemoryListResult> {
+  const directory = await memoryDirectory(profile, "inspect");
+  if (directory === "absent") return { ok: true, ids: [] };
+  if (!("path" in directory)) return failure(directory);
+  return listIn(directory.path);
+}
+
+/**
+ * Every canonical record's bounded text, in ID order, verifying the directory chain once. A file
+ * that cannot be read carries its own error; only a refused directory fails the whole scan.
+ */
+export async function scanMemoryRecords(profile: string, maxRecords: number): Promise<MemoryScanResult> {
+  const directory = await memoryDirectory(profile, "inspect");
+  if (directory === "absent") return { ok: true, records: [] };
+  if (!("path" in directory)) return failure(directory);
+  const listed = await listIn(directory.path);
+  if (!listed.ok) return listed;
+  if (listed.ids.length > maxRecords) return failure({ code: "too_large" });
+  const records: { id: string; read: MemoryReadResult }[] = [];
+  for (const id of listed.ids) records.push({ id, read: await readFileIn(directory.path, `${id}${MEMORY_EXTENSION}`, MEMORY_RECORD_MAX_BYTES) });
+  return { ok: true, records };
+}
+
+async function listIn(directory: string): Promise<MemoryListResult> {
+  const ids: string[] = [];
+  let entries = 0;
+  try {
+    for await (const entry of await opendir(directory, { bufferSize: 64 })) {
+      if (++entries > MEMORY_DIRECTORY_MAX_ENTRIES) return failure({ code: "too_large" });
+      if (!entry.name.endsWith(MEMORY_EXTENSION)) continue;
+      const id = entry.name.slice(0, -MEMORY_EXTENSION.length);
+      if (isMemoryId(id)) ids.push(id);
+    }
+  } catch (error) {
+    return failure({ code: "io_error", errno: errnoOf(error) });
+  }
+  return { ok: true, ids: ids.sort() };
+}
+
+/** One record's bounded text by ID, `null` when absent. Any other ID is a refused path. */
+export async function readMemoryRecord(profile: string, id: string): Promise<MemoryReadResult> {
+  const file = memoryRecordPath(profile, id);
+  return file === null ? failure({ code: "relative_path" }) : readPrivateFile(file, MEMORY_RECORD_MAX_BYTES, "refuse");
+}
+
+/** Atomically replace one record. Any failure may follow rename: the caller must stop writing until reopen. */
+export async function writeMemoryRecord(profile: string, id: string, text: string): Promise<MemoryWriteResult> {
+  const file = memoryRecordPath(profile, id);
+  if (file === null) return failure({ code: "relative_path" });
+  if (typeof text !== "string" || Buffer.byteLength(text, "utf8") > MEMORY_RECORD_MAX_BYTES) return failure({ code: "too_large" });
+  const directory = await memoryDirectory(profile, "create");
+  if (directory === "absent") return failure({ code: "not_directory" });
+  if (!("path" in directory)) return failure(directory);
+  // Refuse an unsafe existing destination, even though replacement itself never follows it.
+  const existing = await readPrivateFile(file, MEMORY_RECORD_MAX_BYTES, "refuse");
+  return existing.ok ? writePrivateFile(file, text, "refuse") : existing;
+}
+
+/** Remove one record and sync its directory. Absent is done. A failure after unlink is uncertain. */
+export async function removeMemoryRecord(profile: string, id: string): Promise<MemoryWriteResult> {
+  const file = memoryRecordPath(profile, id);
+  if (file === null) return failure({ code: "relative_path" });
+  const directory = await memoryDirectory(profile, "inspect");
+  if (directory === "absent") return { ok: true };
+  if (!("path" in directory)) return failure(directory);
+  try {
+    await unlink(join(directory.path, basename(file)));
+  } catch (error) {
+    return errnoOf(error) === "ENOENT" ? { ok: true } : failure({ code: "io_error", errno: errnoOf(error) });
+  }
+  try {
+    const handle = await open(directory.path, constants.O_RDONLY | constants.O_DIRECTORY);
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    return { ok: true };
+  } catch (error) {
+    return failure({ code: "io_error", errno: errnoOf(error) });
+  }
+}
+
+function memoryRecordPath(profile: string, id: string): string | null {
+  const directory = memoryDirectoryPath(profile);
+  return directory === null || !isMemoryId(id) ? null : join(directory, `${id}${MEMORY_EXTENSION}`);
+}
+
+/** The trusted memory directory, without links, and closed to group and others entirely. */
+async function memoryDirectory(profile: string, mode: "inspect" | "create"): Promise<{ readonly path: string } | "absent" | PrivateFileError> {
+  const path = memoryDirectoryPath(profile);
+  if (path === null) return { code: "relative_path" };
+  const directory = await trustedDirectory(path, mode, "refuse");
+  if (directory === "absent" || !("path" in directory)) return directory;
+  const stats = await lstatOrNull(directory.path);
+  if (stats === null || typeof stats === "string") return { code: "io_error", errno: stats ?? "ENOENT" };
+  return (stats.mode & GROUP_OR_OTHER) === 0 ? directory : { code: "insecure_permissions" };
 }
 
 /**
@@ -489,13 +614,14 @@ async function readPrivateFile(file: string, maxBytes: number, links: "trusted" 
   if (!("path" in directory)) {
     return failure(directory);
   }
+  return readFileIn(directory.path, location.name, maxBytes);
+}
 
+/** Read `name` inside an already verified directory, never following a link. */
+async function readFileIn(directory: string, name: string, maxBytes: number): Promise<ReadResult> {
   let handle;
   try {
-    handle = await open(
-      join(directory.path, location.name),
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | constants.O_NOCTTY,
-    );
+    handle = await open(join(directory, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | constants.O_NOCTTY);
   } catch (error) {
     const errno = errnoOf(error);
     if (errno === "ENOENT") {
