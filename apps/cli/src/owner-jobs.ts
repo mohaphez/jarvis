@@ -10,9 +10,11 @@ import {
   type IndependentInboxLookup,
   type IndependentInboxQuery,
   type IndependentIntent,
+  type IndependentLocalAdapter,
   type IndependentReconcileOutcome,
   type IndependentRetainedResult,
   type IndependentStart,
+  type IndependentToolSource,
 } from "@jarvis/agents";
 import type { ConversationPause } from "@jarvis/conversation";
 import type { ProfileOwnership } from "@jarvis/security";
@@ -22,8 +24,9 @@ import { type DirectWrite, terminalSafe } from "./output.js";
 import type { JobHostChange, TrustedJobHost, TrustedJobNotices } from "./ports.js";
 
 /**
- * The only proposal this CLI makes: the host's fixed adapter, once, with no inputs, so
- * nothing typed reaches it. Retention is explicit and shown before approval.
+ * The only proposal this CLI makes: the host's one fixed source, once, with the host's fixed
+ * inputs (none for an adapter), so nothing typed reaches it. Retention is explicit and shown
+ * before approval.
  */
 const LOOKUP = Object.freeze({
   label: "lookup",
@@ -38,11 +41,23 @@ const VISIBLE_ROWS = 8;
 const RESULT_LINES = 64;
 /** Longest wait for ordinary queued lines before the single private attempt. */
 const SETTLE_MS = 250;
+/** Longest identity, summary and argument text a proposal shows; longer text is refused, never cut. */
+const SHOWN_CHARS = Object.freeze({ name: 128, summary: 512, arguments: 1024 });
 const LIVE_STATES: ReadonlySet<IndependentInboxEntry["state"]> = new Set(["approving", "claimed"]);
 const HOUR_MS = 60 * 60 * 1000;
 
 /** Lifecycle of the one lazily opened runner under this process's profile lease. */
 type Phase = "dormant" | "opening" | "open" | "stopping" | "closed";
+
+/**
+ * The host's one source and the inputs every job proposes, read once from the host. Every
+ * runner opens with this source, and `jobs submit` proposes exactly these inputs.
+ */
+type JobSource =
+  | { readonly kind: "adapter"; readonly adapter: IndependentLocalAdapter; readonly inputs: Readonly<Record<string, string>> }
+  | { readonly kind: "tool"; readonly tool: IndependentToolSource; readonly inputs: Readonly<Record<string, string>> };
+
+const NO_INPUTS: Readonly<Record<string, string>> = Object.freeze({});
 
 /** The single grammar: `help` and dispatch both read this table. */
 const GRAMMAR = {
@@ -79,6 +94,7 @@ export const JOB_TEXT = {
   closed: "Jobs are off for the rest of this run. Nothing was read or started.",
   withheld: "Nothing was shown: the state changed while the job information was being prepared. Type the command again.",
   withdrawn: "That confirmation is no longer valid. Type the jobs command again.",
+  unshowable: "The job proposal could not be shown exactly and completely, so it was not approved. Nothing was run.",
   notShown: "Nothing was shown: the terminal was not ready for private output. Type the command again.",
   partial: "The private output was interrupted; the rest was not shown. Type the command again to see all of it.",
   noResult: "No kept result with that ID in this profile. It may have expired or been deleted; nothing was rerun.",
@@ -98,7 +114,7 @@ export const JOB_TEXT = {
 } as const;
 
 const OPEN_FAILURE: Readonly<Record<IndependentJobError["code"], string>> = {
-  invalid: "The trusted job host supplied an invalid adapter, so jobs stay off. Nothing was started.",
+  invalid: "The trusted job host supplied an invalid, incomplete or ambiguous job source, so jobs stay off. Nothing was started.",
   ownership: "Jobs need this Jarvis to keep owning the profile. Nothing was started.",
   corrupt: "Saved jobs are unreadable, so jobs stay off. The file was left unchanged; conversation is unaffected.",
   storage: JOB_TEXT.storage,
@@ -112,7 +128,7 @@ const START_REFUSAL: Readonly<Record<Extract<IndependentStart, { ok: false }>["r
   capacity: "Too many jobs are open or kept. Cancel or delete one first. Nothing was run.",
   conflict: "That job already exists. Nothing new was run.",
   reconcile_required: "An earlier job has an unknown outcome, so new jobs stay blocked. Nothing was run.",
-  denied: "Jobs are not permitted now: the host reports a locked, revoked or private state. Nothing was run.",
+  denied: "Jobs are not permitted now. Check that the host allows access and the lookup is still available. Nothing was run.",
   reentrant: JOB_TEXT.busy,
 };
 
@@ -191,6 +207,8 @@ export function isJobsCommand(text: string): boolean {
  */
 export class OwnerJobs {
   readonly #host: TrustedJobHost | null;
+  /** The host's source and fixed inputs, read once with the host; `null` when unusable. */
+  readonly #source: JobSource | null;
   /** The host's optional status record, captured once with the host. */
   readonly #evidence: IndependentEvidenceSource | undefined;
   readonly #ownership: ProfileOwnership;
@@ -216,6 +234,7 @@ export class OwnerJobs {
 
   constructor(options: OwnerJobsOptions, terminal: JobsTerminal) {
     this.#host = options.host ?? null;
+    this.#source = this.#host === null ? null : selectSource(this.#host);
     this.#evidence = this.#host?.evidence;
     this.#ownership = options.ownership;
     this.#profilePath = options.profilePath;
@@ -410,15 +429,19 @@ export class OwnerJobs {
   async #open(): Promise<IndependentJobRunner | IndependentJobError["code"]> {
     const lifecycle = this.#lifecycle;
     const host = this.#host;
+    const source = this.#source;
     this.#phase = "opening";
     try {
       if (host === null) {
         return "closed";
       }
+      if (source === null) {
+        return "invalid";
+      }
       const runner = await IndependentJobRunner.open({
         ownership: this.#ownership,
         profilePath: this.#profilePath,
-        adapter: host.adapter,
+        ...(source.kind === "adapter" ? { adapter: source.adapter } : { tool: source.tool }),
         ...(this.#evidence === undefined ? {} : { evidence: this.#evidence }),
         approval: {
           isAllowed: () => this.#allowed(),
@@ -528,7 +551,12 @@ export class OwnerJobs {
   }
 
   async #approve(intent: IndependentIntent, signal: AbortSignal): Promise<boolean> {
-    const answer = await this.#confirm(approvalQuestion(intent), signal);
+    const question = approvalQuestion(intent, this.#source);
+    if (question === null) {
+      this.#terminal.line(JOB_TEXT.unshowable);
+      return false;
+    }
+    const answer = await this.#confirm(question, signal);
     return this.#accepted(answer);
   }
 
@@ -630,13 +658,18 @@ export class OwnerJobs {
 
   /** Reserve now; the runner asks for approval on its next turn, through `#approve`. */
   #submit(runner: IndependentJobRunner, origin: symbol | null): void {
+    const source = this.#source;
+    if (source === null) {
+      this.#terminal.line(START_REFUSAL.invalid);
+      return;
+    }
     const now = Date.now();
     const started = runner.start(
       {
         requestId: randomUUID(),
         operationId: randomUUID(),
         label: LOOKUP.label,
-        inputs: {},
+        inputs: source.inputs,
         expiresAt: now + LOOKUP.runMs,
         retention: { contentMs: LOOKUP.contentMs, metadataMs: LOOKUP.metadataMs },
         limits: { timeoutMs: LOOKUP.runMs, operations: 1, resultBytes: LOOKUP.resultBytes },
@@ -682,6 +715,86 @@ function words(text: string): string[] {
   return text.trim().toLowerCase().split(/\s+/u);
 }
 
+/**
+ * Reads the host's choice once. Exactly one of `adapter` or `tool`; a tool must be a plain
+ * `{ source, inputs }` whose inputs name every declared field once, as strings, and nothing
+ * else. Anything ambiguous, unreadable or malformed is `null`: jobs stay off, with no fallback.
+ * The runner validates the adapter, codes and binding itself when it opens.
+ */
+function selectSource(host: TrustedJobHost): JobSource | null {
+  try {
+    const adapter: unknown = host.adapter;
+    const tool: unknown = host.tool;
+    if (adapter !== undefined && tool === undefined) {
+      return Object.freeze({ kind: "adapter", adapter: adapter as IndependentLocalAdapter, inputs: NO_INPUTS });
+    }
+    return adapter === undefined ? toolSource(tool) : null;
+  } catch {
+    return null;
+  }
+}
+
+function toolSource(value: unknown): JobSource | null {
+  const choice = plainRecord(value, ["inputs", "source"]);
+  const source = plainRecord(choice?.["source"], ["binding", "id", "inputFields", "version"]);
+  const inputs = plainRecord(choice?.["inputs"]);
+  const declared: unknown = source?.["inputFields"];
+  if (source === null || inputs === null || !Array.isArray(declared) || declared.length > INDEPENDENT_JOB_LIMITS.maxFields) {
+    return null;
+  }
+  const fields: unknown[] = [...(declared as unknown[])];
+  const names = Object.keys(inputs).sort();
+  if (fields.length !== names.length || new Set(fields).size !== fields.length ||
+    !fields.every((field) => typeof field === "string" && Object.hasOwn(inputs, field)) ||
+    !names.every((name) => typeof inputs[name] === "string") ||
+    typeof source["id"] !== "string" || typeof source["version"] !== "string" ||
+    typeof source["binding"] !== "object" || source["binding"] === null) {
+    return null;
+  }
+  const frozen: Record<string, string> = {};
+  for (const name of names) {
+    frozen[name] = inputs[name] as string;
+  }
+  return Object.freeze({
+    kind: "tool",
+    tool: Object.freeze({
+      id: source["id"],
+      version: source["version"],
+      inputFields: Object.freeze(fields as string[]),
+      binding: source["binding"] as IndependentToolSource["binding"],
+    }),
+    inputs: Object.freeze(frozen),
+  });
+}
+
+/**
+ * Own enumerable data properties of a plain object, never getters, symbols or inherited
+ * fields. With `keys`, exactly those names (sorted) must be present.
+ */
+function plainRecord(value: unknown, keys?: readonly string[]): Record<string, unknown> | null {
+  if (typeof value !== "object" || value === null) {
+    return null;
+  }
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) {
+    return null;
+  }
+  const names = Reflect.ownKeys(value);
+  if (names.length > INDEPENDENT_JOB_LIMITS.maxFields ||
+    (keys !== undefined && (names.length !== keys.length || keys.some((key) => !names.includes(key))))) {
+    return null;
+  }
+  const record: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+  for (const name of names) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, name);
+    if (typeof name !== "string" || descriptor === undefined || !descriptor.enumerable || !("value" in descriptor)) {
+      return null;
+    }
+    record[name] = descriptor.value;
+  }
+  return record;
+}
+
 function parseJobs(text: string): JobsRequest | string {
   const [, verb = "", ...rest] = words(text);
   if (!Object.hasOwn(GRAMMAR, verb)) {
@@ -709,13 +822,19 @@ function failureText(error: unknown): string {
   }
 }
 
-function approvalQuestion(intent: IndependentIntent): JobQuestion {
+/**
+ * The approval for the runner's frozen intent, or `null` when it does not match the host's
+ * source or cannot be shown exactly: the job is then refused before any answer is asked.
+ */
+function approvalQuestion(intent: IndependentIntent, source: JobSource | null): JobQuestion | null {
+  const head = source?.kind === "adapter" ? adapterLines(intent) : source?.kind === "tool" ? toolLines(intent, source) : null;
+  if (head === null) {
+    return null;
+  }
   return {
     lines: [
       "Jarvis proposes one background job on this computer:",
-      `  Purpose: run this computer's fixed local lookup (${terminalSafe(intent.label)}) once. Nothing you typed is sent to it.`,
-      `  Operation: ${terminalSafe(intent.adapter.id)} version ${terminalSafe(intent.adapter.version)}, no inputs, one dispatch, never retried.`,
-      "  Jarvis asks for no network, provider, account or paid work; the host supplies this adapter as local and read-only.",
+      ...head,
       `  Deadline: approval and work must finish by ${localTime(intent.expiresAt)}, or it expires.`,
       `  Kept: result text for up to ${duration(intent.retention.contentMs)} and job metadata for up to ${duration(
         intent.retention.metadataMs,
@@ -729,6 +848,64 @@ function approvalQuestion(intent: IndependentIntent): JobQuestion {
     declined: "Not approved. Nothing was run.",
     withdrawn: "The job question closed without an answer. Nothing was approved.",
   };
+}
+
+function adapterLines(intent: IndependentIntent): string[] | null {
+  if (intent.tool !== undefined || Object.keys(intent.inputs).length !== 0) {
+    return null;
+  }
+  return [
+    `  Purpose: run this computer's fixed local lookup (${terminalSafe(intent.label)}) once. Nothing you typed is sent to it.`,
+    `  Operation: ${terminalSafe(intent.adapter.id)} version ${terminalSafe(intent.adapter.version)}, no inputs, one dispatch, never retried.`,
+    "  Jarvis asks for no network, provider, account or paid work; the host supplies this adapter as local and read-only.",
+  ];
+}
+
+/**
+ * Every fact of the executor's frozen proposal, each shown exactly. The arguments must be the
+ * host's fixed inputs, which are what the tool receives; the module's summary is labelled as
+ * its own untrusted text.
+ */
+function toolLines(intent: IndependentIntent, source: Extract<JobSource, { kind: "tool" }>): string[] | null {
+  const view = intent.tool;
+  if (view === undefined) {
+    return null;
+  }
+  const fixed = JSON.stringify(source.inputs);
+  const limits = view.limits;
+  const names = allExact([intent.label, intent.adapter.id, intent.adapter.version, view.tool.module, view.tool.version, view.tool.server, view.tool.tool,
+    view.capability.id], SHOWN_CHARS.name);
+  const summary = exact(view.capability.summary, SHOWN_CHARS.summary);
+  const shownArguments = exact(view.arguments, SHOWN_CHARS.arguments);
+  // Host-built data: the declared types are checked again, not trusted.
+  const kinds: readonly unknown[] = [view.capability.kind, view.target.kind];
+  if (names === null || summary === null || shownArguments === null || view.arguments !== fixed || JSON.stringify(intent.inputs) !== fixed ||
+    !kinds.every((kind) => kind === "local") ||
+    ![limits.callTimeoutSeconds, limits.maxResultBytes, limits.maxConcurrentCalls].every((limit) => Number.isSafeInteger(limit) && limit > 0)) {
+    return null;
+  }
+  const [label, id, version, module, moduleVersion, server, tool, capability] = names;
+  return [
+    `  Purpose: run this computer's fixed local tool (${label}) once with the inputs the trusted host fixed. Nothing you typed is sent to it.`,
+    `  Source: ${id} version ${version}, supplied by the trusted host.`,
+    `  Tool: ${tool} on server ${server} of module ${module} version ${moduleVersion}.`,
+    `  Capability: ${capability}, declared local. Destination: this computer only.`,
+    `  The module describes it as (its own untrusted text, not checked by Jarvis): “${summary}”`,
+    `  Inputs, exactly as the tool receives them: ${shownArguments}`,
+    `  Limits: one operation, never retried. The call stops after ${String(limits.callTimeoutSeconds)} s or at the deadline, whichever is first. Result up to ${String(
+      Math.min(limits.maxResultBytes, intent.limits.resultBytes),
+    )} bytes. Calls at once for this module, shared with conversation: at most ${String(limits.maxConcurrentCalls)}.`,
+    "  Jarvis asks for no network, provider, account or paid work; the host supplies this tool's local implementation.",
+  ];
+}
+
+/** `text` when it can be shown unchanged within `max` characters; otherwise `null`, never a cut or substitute. */
+function exact(text: unknown, max: number): string | null {
+  return typeof text === "string" && text.length > 0 && text.length <= max && terminalSafe(text) === text ? text : null;
+}
+
+function allExact<const T extends readonly unknown[]>(texts: T, max: number): { readonly [K in keyof T]: string } | null {
+  return texts.every((text) => exact(text, max) !== null) ? (texts as unknown as { readonly [K in keyof T]: string }) : null;
 }
 
 function readQuestion(source: IndependentInboxEntry["source"]): JobQuestion {

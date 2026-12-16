@@ -1,6 +1,6 @@
 # Independent jobs, result delivery and memory
 
-**M4, M5 and M7 · independent jobs, private inbox library, terminal owner commands, opt-in generic notices and status-only reconciliation of unknown work implemented, synthetic evidence only · checked December 16, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed, retain a bounded result, expose metadata and optionally offer one generic local notice. A [callback bridge](../../packages/agents/src/independent-callback.ts) lets a trusted lookup answer later through a completion bound to its one call. An [executor-backed tool source](#executor-backed-local-tool) lets the same runner call one registered module tool of capability kind `local` through the shared executor (library only; no command uses it). The [terminal client](../typescript-cli.md#background-jobs-trusted-hosts-only) exposes jobs through owner-only `jobs` commands and, when the host also reports an opt-in, shows the fixed line “A job result is ready.” at a safe pause. Both need an embedding application that injects a trusted lock-state host. The production `jarvis` command has none, so jobs and notices stay unavailable there. Production lock monitoring, spoken notices, external tools and memory remain unsupported.
+**M4, M5 and M7 · independent jobs, private inbox library, terminal owner commands, opt-in generic notices and status-only reconciliation of unknown work implemented, synthetic evidence only · checked December 16, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed, retain a bounded result, expose metadata and optionally offer one generic local notice. A [callback bridge](../../packages/agents/src/independent-callback.ts) lets a trusted lookup answer later through a completion bound to its one call. An [executor-backed tool source](#executor-backed-local-tool) lets the same runner call one registered module tool of capability kind `local` through the shared executor; the terminal client can propose it when a trusted host supplies the tool and its fixed inputs, shown with a synthetic [offline example](../typescript-cli.md#offline-tool-example). The [terminal client](../typescript-cli.md#background-jobs-trusted-hosts-only) exposes jobs through owner-only `jobs` commands and, when the host also reports an opt-in, shows the fixed line “A job result is ready.” at a safe pause. Both need an embedding application that injects a trusted lock-state host. The production `jarvis` command has none, so jobs and notices stay unavailable there. Production lock monitoring, spoken notices, external tools and memory remain unsupported.
 
 ## Terminal owner jobs
 
@@ -10,12 +10,38 @@ jobs grammar used by both `help` and dispatch, the fixed proposal and every job 
 commands and the control-socket contract are unchanged, so no job command, field or result
 crosses the socket.
 
-Facts come from the optional [`TrustedJobHost` port](../../apps/cli/src/ports.ts): one fixed
-read-only adapter, a synchronous `available()` sample, and `subscribe(listener)`. The host
+Facts come from the optional [`TrustedJobHost` port](../../apps/cli/src/ports.ts): exactly one
+fixed source, a synchronous `available()` sample, and `subscribe(listener)`. The source is
+either `adapter`, a read-only adapter proposed with no inputs, or `tool`, a
+`TrustedJobTool` pairing one `IndependentToolSource` from `bindIndependentTool` with the
+string inputs it always receives. The host
 calls the listener with `changed`, `locked`, `revoked`, `private` or `emergency_stop` before
 the change applies. `main.ts` supplies no host. With no host, the CLI refuses explicitly.
 When standard output is redirected, the host cannot be subscribed or sampled, or the host
 reports no access, the CLI refuses before reading storage. An invalid adapter is rejected before storage.
+
+`OwnerJobs` reads the source once, when it is constructed, and keeps that copy for the run.
+Every runner opens with it and `jobs submit` proposes exactly its inputs, so the pair never
+changes while a runner lives. Both kinds, neither, a getter that throws, a non-plain object,
+extra or missing source fields, or inputs that do not name each declared field exactly once as
+a string make the source invalid: jobs answer that the source is invalid before storage, with
+no dispatch and no fallback to the other kind. The runner itself still checks the codes and
+attaches the binding after loading the checkpoint. A copied or retired binding fails at
+attachment, before any dispatch.
+
+The approval text is built from the runner's frozen `IndependentIntent`, never from the host
+object again. An adapter intent must have no `tool` view and no inputs. A tool intent must
+carry `intent.tool`, its arguments must equal the canonical JSON of the host's fixed inputs
+and of `intent.inputs`, capability and target must both be `local` and the limits positive
+integers. The proposal shows source, module, version, server, tool, capability, destination,
+the module's summary labelled as its own untrusted text, the arguments, effective limits,
+one operation, deadline, retention, cancellation and explicit read. Every value is shown
+unchanged or the job is refused before any question, with a fixed line: no truncation, no
+terminal escaping of tool data and nothing longer than 128 characters per name, 512 for the
+summary or 1,024 for the arguments. The runner rejects bidirectional overrides and other
+unsupported controls at `start`. Tabs and newlines appear escaped in canonical JSON.
+Displayed text is never kept or parsed back; approval is
+still only the runner's `approve` callback.
 
 Lifecycle: dormant, opening, open, stopping, closed. The first explicit command subscribes,
 checks access and opens one `IndependentJobRunner` under the process's existing profile lease
@@ -52,9 +78,9 @@ never call `interact`, open capture or a connection, or change voice limits. Aut
 are separate and opt-in; see the next section.
 
 Extension point: a trusted application with a real lock monitor implements `TrustedJobHost`
-and passes it to `runCli`. Changing the fixed
-proposal, adding inputs, adding a second adapter or exposing jobs on the socket needs a new
-design decision.
+and passes it to `runCli`, with either source kind. Changing the fixed proposal, letting
+anything typed choose inputs, a second source per run or exposing jobs on the socket needs a
+new design decision.
 
 ## Generic notices at a safe pause
 
@@ -190,14 +216,15 @@ identity each need a new decision.
 
 ## Executor-backed local tool
 
-**Status.** D19 Wave 5, first slice, checked December 16, 2026: library only, with synthetic
-evidence. A trusted host can bind one registered module tool of SDK capability kind `local`
-and give it to `IndependentJobRunner` instead of a local adapter. The job is approved
-separately, outlives voice, makes one call through the same executor that serves session tool
-calls, and keeps one bounded result as inert data. It is not a terminal command, a production
-host, a module process or a real forecast. The planned terminal demonstration (a delayed
-synthetic Urmia lookup from the owner terminal) is the next slice. It will consume this
-interface unchanged.
+**Status.** Checked December 16, 2026, with synthetic evidence only. A trusted host can bind
+one registered module tool of SDK capability kind `local` and give it to
+`IndependentJobRunner` instead of a local adapter. The job is approved separately, outlives
+voice, makes one call through the same executor that serves session tool calls, and keeps one
+bounded result as inert data. The terminal owner proposes it when an injected trusted host
+supplies the tool and its fixed inputs ([terminal owner jobs](#terminal-owner-jobs)); the
+[offline tool example](../typescript-cli.md#offline-tool-example) shows a delayed synthetic
+Urmia lookup that way. It consumes this interface unchanged. There is no production host,
+module process or real forecast.
 
 **Entry points.** [`ToolExecutor.bindIndependentTool`](../../packages/security/src/executor.ts)
 and the binding contract in [`independent-tool.ts`](../../packages/security/src/independent-tool.ts):
@@ -246,9 +273,9 @@ validated as canonical JSON text, the same form MCP registrations already accept
 successful result becomes canonical JSON text, so the existing inbox, notice and read paths
 apply unchanged.
 
-Extension point: the terminal task passes a host-built `tool` source through the trusted job
-host. The approval question displays `intent.tool`, and the CLI start refusals stay as they
-are. A real module tool needs its stdio implementation behind the same `Dispatcher` contract.
+Extension point: the terminal passes the host-built `tool` source through the trusted job
+host and displays `intent.tool`; the CLI start refusals stay as they are. A real module tool
+needs its stdio implementation behind the same `Dispatcher` contract.
 `read-private`, `network` or `remote-effect` work, more than one tool per runner, automatic
 retries or a persistent binding each need a new decision.
 
@@ -422,6 +449,44 @@ Claim work atomically, call the tool outside the transaction, then settle once a
 “What did we do yesterday?” uses the user's local calendar day, not the last 24 hours. List authorized job titles and opted-in, reviewed summaries with their sources. Distinguish completed from pending work. If nothing was saved, say “I have no saved history for yesterday.” Never infer that nothing happened. Follow the [memory design](../architecture/memory.md) for Markdown ownership, derived search, deletion and retrieval limits. Sending excerpts to a hosted model requires permission for that destination.
 
 ## Verification
+
+**PASS, synthetic terminal tool journeys (December 16, 2026):** the compiled CLI in real
+pseudo-terminals with an injected trusted host whose source is the
+[offline tool example](../typescript-cli.md#offline-tool-example)'s `synthetic.weather`
+binding and fixed Urmia inputs, a fake microphone, speaker and voice provider, the network
+disabled in-process and a new temporary profile per run. No module process, account or
+provider was used.
+
+- Two otherwise identical `jarvis run --idle-seconds 10` runs, one with `jobs submit` and
+  `approve` and one without: both closed 10.0 seconds after connecting, with 1 accepted start,
+  1 connection, 1 close, 1 microphone and 1 speaker open, 10.0 connected seconds and no
+  network use. The tool run showed `Inputs, exactly as the tool receives them:
+  {"city":"Urmia","date":"2026-12-16","units":"celsius"}` and never claimed no inputs. The
+  source received one call with exactly that text. Its answer arrived twice, 5 and 6 seconds
+  after idle close. Nothing about it was printed until `jobs status` showed `finished` and
+  `jobs read` plus `show` printed the result once. Restarting the same profile showed the
+  finished job with no call, connection or notice.
+- The documented example itself, through the real microphone and connection questions: one
+  call at approval, answers at about 20 and 21 seconds, idle close at 10 seconds, one result
+  read explicitly, no abort, and the temporary profile removed.
+- With no host, `help` lists no jobs, `jobs submit` is unavailable and the saved conversation
+  consent still connects. The original empty adapter still says `no inputs` and receives
+  `{}`.
+- Zero calls for each refusal: both sources, a missing, extra or non-string input, a throwing
+  getter (invalid source, before storage), a copied binding (refused at attachment); inputs the module validator
+  rejects and a bidirectional-override city (`start` refuses as invalid); a 1,100-character
+  city (refused before the question as not showable exactly); a newline shown escaped as
+  canonical JSON and then declined; `no`, a blank answer, mute and a lock during the question;
+  an unanswered question after 60 seconds; and a module removed after the runner opened
+  (refused as not permitted).
+- With the optional notice opted in during a conversation, one generic line appeared at the
+  next pause and the result text only on `jobs read`.
+- During the 20-second delay, `jobs cancel`, a lock reported to both host and executor, and
+  `quit` each aborted the call. No result text appeared, the job stayed `outcome unknown`, and
+  a restart made no call and refused new jobs until reconciliation. Typing `stop` ended only
+  the conversation; that job finished once.
+- The accepted library cases still pass against this build: seven runner approval modes and
+  the delayed Urmia restart journey.
 
 **PASS, synthetic executor-backed tool journeys (December 16, 2026):** compiled security,
 agents, core and configuration packages from the worktree, an offline `SessionEngine`,
@@ -634,9 +699,9 @@ forced OS termination at other boundaries,
 physical devices, live providers, cross-platform or alternate-runtime-root coordination,
 power-loss durability, production notifications, private speech, memory recall and performance targets
 across 30 attempts. M5 has focused offline evidence; it is not a complete M5/M7/M11 release gate.
-For the executor-backed tool, a real module process or stdio implementation, the terminal
-demonstration and OS termination between the durable claim and the executor call are also
-NOT VERIFIED.
+For the executor-backed tool, a real module process or stdio implementation, a host that
+observes a real lock, the terminal proposal on narrow or non-UTF-8 terminals and OS
+termination between the durable claim and the executor call are also NOT VERIFIED.
 No repository test cases were added. Boundary/concurrency evidence goes to the later reviewed
 test phase; integration and the final full-suite gate remain coordinator-owned.
 
@@ -648,8 +713,8 @@ notices and `reconcile` when the host has a status record. It never infers an OS
 decision or an opt-in. The following remain
 unsupported: a production lock monitor or job host, spoken or detailed result
 announcements, automatic microphone or provider
-activation, inputs or a second adapter, external tool or model adapters, persistent grants,
-tool work other than one bound `local` capability (library only, no command),
+activation, typed or chosen inputs, more than one source per run, external tool or model
+adapters, persistent grants, tool work other than one host-bound `local` capability,
 reconciliation without a host status record, reset or retry of unknown work, unsealing an
 expired identity, memory archive and history search. Normal
 conversation needs no checkpoint and keeps its lifecycle.

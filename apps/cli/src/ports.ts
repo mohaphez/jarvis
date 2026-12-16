@@ -1,4 +1,4 @@
-import type { IndependentEvidenceSource, IndependentLocalAdapter } from "@jarvis/agents";
+import type { IndependentEvidenceSource, IndependentLocalAdapter, IndependentToolSource } from "@jarvis/agents";
 import type { ProviderDestination } from "@jarvis/configuration";
 import type { ConsentBoundCredentials, ProviderSource, VoiceSource } from "@jarvis/conversation";
 import type { WakeOption } from "@jarvis/voice";
@@ -32,13 +32,31 @@ export interface TrustedJobNotices {
 }
 
 /**
+ * One registered local tool with the exact string inputs it always receives, paired by the
+ * trusted embedder. `inputs` must name every field in `source.inputFields` and nothing else.
+ * Jarvis reads both once and uses that pair for every job; nothing typed can change them.
+ */
+export interface TrustedJobTool {
+  /** From `ToolExecutor.bindIndependentTool`: a `local` capability on a `local` target only. */
+  readonly source: IndependentToolSource;
+  readonly inputs: Readonly<Record<string, string>>;
+}
+
+/**
+ * Exactly one fixed local computation: a read-only adapter with no inputs, or one bound tool
+ * with its fixed inputs. Never module code chosen at run time, a shell, a provider or the
+ * network. Both, neither or an unreadable choice keeps jobs off.
+ */
+export type TrustedJobSource =
+  | { readonly adapter: IndependentLocalAdapter; readonly tool?: never }
+  | { readonly tool: TrustedJobTool; readonly adapter?: never };
+
+/**
  * Optional facts from a trusted embedder that can observe the desktop, for the terminal-only
  * `jobs` commands. `main.ts` supplies none: Linux has no lock monitor here, so jobs stay
  * unavailable in the production command. Nothing typed, configured or sent can supply it.
  */
-export interface TrustedJobHost {
-  /** The one fixed local read-only computation. Never module code, a shell, a provider or the network. */
-  readonly adapter: IndependentLocalAdapter;
+export type TrustedJobHost = TrustedJobSource & {
   /** Synchronous read-only sample: literal `true` only while unlocked, unrevoked and not private. */
   available(): boolean;
   /** Report every change synchronously before it applies. Returns the unsubscribe function. */
@@ -46,12 +64,12 @@ export interface TrustedJobHost {
   /** Optional. Absent, malformed or not opted in: results stay private until `jobs read`. */
   readonly notices?: TrustedJobNotices;
   /**
-   * Optional read-only status record for `adapter`'s own operations, consulted only by an
+   * Optional read-only status record for the source's own operations, consulted only by an
    * explicit `jobs reconcile`. It reports what already happened; it never runs the lookup again.
    * Absent: unknown jobs stay unknown and `jobs reconcile` is unavailable.
    */
   readonly evidence?: IndependentEvidenceSource;
-}
+};
 
 /**
  * Everything the CLI touches outside its own code. `main.ts` supplies the production ports:
