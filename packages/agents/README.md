@@ -12,7 +12,7 @@ after their session ends. Separately approved local work uses `IndependentJobRun
 ## Use
 
 ```ts
-import { JobRunner, modelJob, toolJob } from "@jarvis/agents";
+import { JobRunner, modelJob, prepareSessionJob, toolJob } from "@jarvis/agents";
 
 const jobs = new JobRunner({ sink, clock }); // same MonotonicClock as the engine and executor
 
@@ -37,6 +37,12 @@ const started = jobs.start({
 const prepared = modelJob(route, { instruction, context: chosenExcerpts });
 if (prepared.ok) jobs.start({ key, timeoutMs, ...prepared.spec });
 else showRefusal(prepared.reason); // model_unavailable | voice_destination | consent_required | budget_exhausted | invalid_task
+
+// Or let the trusted host's decision pick one: a suitable tool always wins over reasoning.
+const chosen = prepareSessionJob(hostHasTool
+  ? { tool: { executor, host: mcpHost, tool, argumentsText, parentGrant } }
+  : { tool: "none", reasoning: { route, task: { instruction, context: chosenExcerpts } } });
+if (chosen.ok) jobs.start({ key, timeoutMs, ...chosen.spec });
 
 jobs.cancel(id);
 jobs.status(id); // JobStatus: no result, transcript or arguments
@@ -67,6 +73,7 @@ jobs.close();
 | `toolJob(options)` | `JobSpec` for one MCP tool call. Options: `executor` (`delegate`, `propose`, `endJob`, `unresolved`), `host` (`execute(operationId)`, for example `McpHost`), `tool`, `argumentsText`, `parentGrant`, optional `origins`. |
 | `modelJob(route, task)` | `{ ok: true, spec }` or `{ ok: false, reason }`. `route`: `destination` (role `reasoning`), `worker: ModelWorker`, `consent` (`covers(destination)`, for example `ConsentPolicy`), `budget: ModelBudget`. |
 | `ModelBudget` | `new ModelBudget({ maxCalls: 1..64, maxOutputBytes: 1..4096 })`, `remaining`, `charge()`. |
+| `prepareSessionJob(choice)` | `{ ok: true, spec }` or `{ ok: false, reason }`. `choice`: `tool` (`ToolJobOptions` or `"none"`), optional `reasoning: { route, task }`, read only when `tool` is `"none"`. `reason`: `no_choice`, `invalid_choice` or a `modelJob` refusal. |
 | `JOB_LIMITS`, `MAX_MODEL_INPUT_BYTES` | The fixed bounds below. |
 
 ## Behaviour
@@ -144,6 +151,58 @@ as `unknown` in `executor.unresolved()`, and the person reconciles it there.
 - The worker receives only the instruction and the excerpts the caller passed (at most
   16 excerpts, 16 KiB in total), the destination, the job deadline and the output bound.
   Nothing from the transcript, memory or other jobs is added.
+
+### Preferring a tool over reasoning
+
+`prepareSessionJob(choice)` prepares one session job from a decision the trusted host already
+made. The host, not this package, knows whether one registered read-only tool answers the
+request. Nothing reads speech, transcripts or model text to decide.
+
+- **A tool call wins.** With `tool: { executor, host, tool, argumentsText, parentGrant,
+  origins? }` the result is `toolJob` of a frozen copy: the tool reference and origins are
+  copied, and the raw argument text is kept as given. `reasoning` is never read, so no model
+  job, consent check, budget charge or provider contact happens. Every tool-job and executor
+  check above still runs at dispatch.
+- **Reasoning only on an explicit `"none"`.** Supply `tool: "none"` and `reasoning: { route, task }`
+  on the choice itself. Inherited options are ignored. The route's fields are read once and
+  `modelJob` checks the destination, task and consent. Use a real `ModelBudget`.
+- **Refusals.** A missing choice or missing, inherited or nullish `tool` gives `no_choice`.
+  Unreadable choices and incomplete tool calls give `invalid_choice`. If supplied, `origins`
+  must contain one to eight strings, matching the SDK manifest's list size. The executor
+  still checks which origins are allowed. A refusal never falls back to reasoning.
+- **No fallback.** A tool job that ends `failed` (`unknown_tool`, `no_grant`, `grant_invalid`,
+  `invalid_arguments`, `busy`, `reconcile_required`, ...), `unknown`, `cancelled`, `expired` or
+  `ended` is that job's outcome. Starting reasoning afterwards needs a new trusted decision.
+- **One budget per scope.** Pass the same `ModelBudget` to every job in the scope the person
+  chose, for example one session. Preparation only checks `remaining`; the call is charged
+  synchronously at handoff and never refunded, so two jobs prepared against the last call
+  cannot both reach the worker. A refusal, a cancellation before the handoff or a withdrawn
+  consent costs nothing. The budget counts handoffs and reply bytes, not money or tokens.
+- **Existing bounds.** Concurrency, deadlines and registrations stay with the runner and
+  executor: `JOB_LIMITS` (4 active jobs, 8 callbacks, 60 s), the module's
+  `maxConcurrentCalls` (a second call is `busy`, nothing is queued) and 1,024 registered
+  tools. Preparation adds no queue, timer or I/O.
+
+Runnable offline example, after the build step under [Synthetic replay](#synthetic-replay):
+
+```sh
+node packages/agents/examples/offline-routing.mjs
+```
+
+It uses the compiled public entries, a real `SessionEngine` with offline voice ports,
+`JobRunner`, `ToolExecutor` and `ConsentPolicy`, one synthetic local tool, a synthetic
+reasoning worker and a one-call `ModelBudget`. Expected output:
+
+```text
+1. Tool preferred: tool synthetic.notes/lookup, outcome succeeded, data {"note":"Tides follow the Moon.","topic":"tides"}.
+   Tool calls 1 with {"topic":"tides"}; repeated key deduplicated true; reasoning reads 0, worker calls 0, calls remaining 1.
+2. No suitable tool: model at offline-reasoner, outcome succeeded, untrusted true.
+   Worker calls 1, context sent ["Poem A: synthetic."], calls remaining 0.
+3. After exhaustion: budget_exhausted; worker calls 1, calls remaining 0.
+Synthetic example summary:
+  Jobs started 2, deduplicated 1; tool calls 1; reasoning handoffs 1 of 1 allowed.
+Cleanup: active jobs 0, callbacks 0, tool timers 0, unresolved operations 0; conversation opened 1, closed 1, state disarmed.
+```
 
 ## Limits
 
@@ -804,6 +863,9 @@ opt-in choices and the conversation host's in-process pause observation, as desc
   has detached the ended session before anything is delivered.
 - **No production model worker.** No reasoning provider adapter exists. With no route, model
   work is unavailable. Model cost units are not modelled; the budget counts handoffs only.
+- **No production tool preference.** No CLI command, conversation host or provider event calls
+  `prepareSessionJob`. The trusted decision and the shared budget come from the embedding
+  application.
 - **Session runner:** results of an ended session are discarded, not kept for later.
 - **Job grants exist only for tool jobs.** Local callbacks are trusted caller code and run in
   this process. They are not sandboxed and must not block the event loop.
