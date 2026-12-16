@@ -300,6 +300,15 @@ importers:
         specifier: 'catalog:'
         version: 4.6.7
 
+  packages/memory:
+    dependencies:
+      '@jarvis/configuration':
+        specifier: workspace:*
+        version: link:../configuration
+      '@jarvis/security':
+        specifier: workspace:*
+        version: link:../security
+
   packages/providers:
     dependencies:
       '@jarvis/configuration':

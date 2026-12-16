@@ -27,18 +27,28 @@ export interface ProfileOwnership {
   release(): Promise<void>;
 }
 
-/** An unforgeable, revocable lease for the independent checkpoint writer. */
-export interface IndependentWriterLease {
+/** An unforgeable, revocable lease for one of the owner's single-writer slots. */
+export interface WriterLease {
   readonly signal: AbortSignal;
   release(): void;
+}
+
+/** The independent checkpoint writer's lease. */
+export type IndependentWriterLease = WriterLease;
+
+/** One writer per slot and profile. Slots never contend with each other. */
+type WriterSlot = "independent" | "memory";
+
+interface WriterState {
+  readonly abort: AbortController;
+  readonly done: Promise<void>;
+  readonly finish: () => void;
 }
 
 interface OwnerState {
   readonly profile: string;
   readonly abort: AbortController;
-  writer: AbortController | null;
-  writerDone: Promise<void>;
-  finishWriter: (() => void) | null;
+  readonly writers: Map<WriterSlot, WriterState>;
 }
 
 const owners = new WeakMap<ProfileOwnership, OwnerState>();
@@ -46,23 +56,37 @@ const writers = new Set<string>();
 
 /** Only a live owner returned here can open one writer for its exact profile spelling. */
 export function claimIndependentWriter(owner: ProfileOwnership, profile: string): IndependentWriterLease | null {
+  return claimWriter(owner, profile, "independent");
+}
+
+/**
+ * The reviewed-memory vault's writer, a slot separate from the independent writer. Same rules:
+ * only the live owner, only its exact profile spelling, one at a time, revoked on release.
+ */
+export function claimMemoryWriter(owner: ProfileOwnership, profile: string): WriterLease | null {
+  return claimWriter(owner, profile, "memory");
+}
+
+function claimWriter(owner: ProfileOwnership, profile: string, slot: WriterSlot): WriterLease | null {
   const state = owners.get(owner);
-  if (state?.profile !== profile || state.abort.signal.aborted || state.writer !== null || writers.has(profile)) {
+  const key = `${slot}\0${profile}`;
+  if (state?.profile !== profile || state.abort.signal.aborted || state.writers.has(slot) || writers.has(key)) {
     return null;
   }
   const abort = new AbortController();
-  state.writerDone = new Promise((resolve) => { state.finishWriter = resolve; });
-  state.writer = abort;
-  writers.add(profile);
+  let finish: () => void = () => undefined;
+  const done = new Promise<void>((resolve) => { finish = resolve; });
+  const writer: WriterState = { abort, done, finish };
+  state.writers.set(slot, writer);
+  writers.add(key);
   return Object.freeze({
     signal: AbortSignal.any([state.abort.signal, abort.signal]),
     release: () => {
-      if (state.writer === abort) {
-        state.writer = null;
-        writers.delete(profile);
+      if (state.writers.get(slot) === writer) {
+        state.writers.delete(slot);
+        writers.delete(key);
         abort.abort();
-        state.finishWriter?.();
-        state.finishWriter = null;
+        writer.finish();
       }
     },
   });
@@ -103,15 +127,15 @@ export async function acquireProfileOwnership(runtimeDirectory: string, profileP
     return { ok: false, error: stale };
   }
   let released: Promise<void> | undefined;
-  const state: OwnerState = { profile: profilePath, abort: new AbortController(), writer: null, writerDone: Promise.resolve(), finishWriter: null };
+  const state: OwnerState = { profile: profilePath, abort: new AbortController(), writers: new Map() };
   const ownership: ProfileOwnership = {
     controlPath: names.controlPath,
     release: () => {
       state.abort.abort();
       return (released ??= (async () => {
-        // A revoked writer may already be inside rename/fsync. Keep the kernel lock until
-        // its serialized writes drain, so a new owner cannot be overwritten by that tail.
-        await state.writerDone;
+        // A revoked writer may already be inside rename/fsync. Keep the kernel lock until every
+        // slot's serialized writes drain, so a new owner cannot be overwritten by that tail.
+        await Promise.all([...state.writers.values()].map((writer) => writer.done));
         await removeOwnSocket(names.controlPath);
         await closeServer(lock);
       })());
