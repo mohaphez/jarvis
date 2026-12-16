@@ -1,4 +1,4 @@
-import type { IndependentLocalAdapter } from "@jarvis/agents";
+import type { IndependentEvidenceSource, IndependentLocalAdapter } from "@jarvis/agents";
 import type { ProviderDestination } from "@jarvis/configuration";
 import type { ConsentBoundCredentials, ProviderSource, VoiceSource } from "@jarvis/conversation";
 import type { WakeOption } from "@jarvis/voice";
@@ -45,6 +45,12 @@ export interface TrustedJobHost {
   subscribe(listener: (change: JobHostChange) => void): () => void;
   /** Optional. Absent, malformed or not opted in: results stay private until `jobs read`. */
   readonly notices?: TrustedJobNotices;
+  /**
+   * Optional read-only status record for `adapter`'s own operations, consulted only by an
+   * explicit `jobs reconcile`. It reports what already happened; it never runs the lookup again.
+   * Absent: unknown jobs stay unknown and `jobs reconcile` is unavailable.
+   */
+  readonly evidence?: IndependentEvidenceSource;
 }
 
 /**

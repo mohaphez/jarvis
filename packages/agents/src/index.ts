@@ -53,3 +53,7 @@ export {
   INDEPENDENT_RESULT_NOTICE, type IndependentInboxEntry, type IndependentInboxLookup, type IndependentInboxQuery,
   type IndependentNoticeContext, type IndependentNoticeOutcome, type IndependentNoticeSink, type IndependentRetainedResult,
 } from "./inbox.js";
+export {
+  INDEPENDENT_RECONCILE_LIMITS, isReconcilable, type IndependentEvidence, type IndependentEvidenceRequest,
+  type IndependentEvidenceSource, type IndependentReconcileOutcome,
+} from "./reconciliation.js";

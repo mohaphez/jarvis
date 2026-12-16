@@ -4,10 +4,13 @@ import {
   INDEPENDENT_JOB_LIMITS,
   IndependentJobError,
   IndependentJobRunner,
+  isReconcilable,
+  type IndependentEvidenceSource,
   type IndependentInboxEntry,
   type IndependentInboxLookup,
   type IndependentInboxQuery,
   type IndependentIntent,
+  type IndependentReconcileOutcome,
   type IndependentRetainedResult,
   type IndependentStart,
 } from "@jarvis/agents";
@@ -50,6 +53,11 @@ const GRAMMAR = {
   read: { usage: "jobs read <result-id>", args: 1, text: "Show one kept result here after you confirm. Never spoken." },
   cancel: { usage: "jobs cancel <job-id>", args: 1, text: "Cancel a job awaiting approval or running, after you confirm." },
   delete: { usage: "jobs delete <job-id>", args: 1, text: "Delete a job's kept result after you confirm." },
+  reconcile: {
+    usage: "jobs reconcile <job-id>",
+    args: 1,
+    text: "Ask the host's status record what happened to an unknown job, after you confirm. Never reruns it.",
+  },
   submit: { usage: "jobs submit", args: 0, text: "Propose the host's fixed local lookup. It runs only if you approve it." },
   help: { usage: "jobs help", args: 0, text: "Show these commands." },
 } as const;
@@ -80,6 +88,9 @@ export const JOB_TEXT = {
   notCancelled: "The job had already ended. Nothing was changed.",
   deleted: "The job's kept result was deleted. Minimal metadata remains until it expires so the job is never repeated.",
   notDeleted: "Nothing was deleted: this profile has no saved record for that job, or the change could not be saved.",
+  noCheck: "This Jarvis cannot check unknown jobs: the trusted host has no status record. Nothing was read or changed.",
+  notUnknown: "That job's outcome is not unknown, or it is still running. Nothing was checked or changed.",
+  checkStopped: "The check was stopped: access, the microphone, a question or Jarvis changed. The job stays unknown; nothing was saved.",
   invalid: "That argument is not valid. Type jobs help.",
   storageBusy: "Job storage is busy. Try again shortly.",
   storage: "Job storage could not be read or saved. Nothing was rerun or reset; conversation is unaffected.",
@@ -100,10 +111,29 @@ const START_REFUSAL: Readonly<Record<Extract<IndependentStart, { ok: false }>["r
   closed: JOB_TEXT.unavailable,
   capacity: "Too many jobs are open or kept. Cancel or delete one first. Nothing was run.",
   conflict: "That job already exists. Nothing new was run.",
-  reconcile_required:
-    "An earlier job has an unknown outcome, so new jobs stay blocked. This version cannot reconcile it. Nothing was run.",
+  reconcile_required: "An earlier job has an unknown outcome, so new jobs stay blocked. Nothing was run.",
   denied: "Jobs are not permitted now: the host reports a locked, revoked or private state. Nothing was run.",
   reentrant: JOB_TEXT.busy,
+};
+
+/** What a blocked `jobs submit` can do next, by whether the host can check unknown jobs. */
+const BLOCKED_NEXT = {
+  check: "Find it with jobs, then check it with jobs reconcile <job-id>. Jarvis never runs it again.",
+  none: "This Jarvis cannot check it, and never runs it again.",
+  sealed: "An unknown job's record expired before its outcome was known, so jobs stay blocked in this profile. It cannot be checked or reset here.",
+} as const;
+
+/** `jobs reconcile` outcomes. Only `succeeded` and `failed` saved anything. */
+const RECONCILE_TEXT: Readonly<Record<IndependentReconcileOutcome, string>> = {
+  succeeded: "The host's status record confirms the job finished. It is now recorded as finished, with no result text. Nothing was rerun.",
+  failed: "The host's status record confirms the job failed. It is now recorded as failed; jobs status <job-id> shows the reason code. Nothing was rerun.",
+  unsupported: "The host's status record cannot check jobs of this adapter or version. The job stays unknown.",
+  ineligible: JOB_TEXT.notUnknown,
+  sealed: BLOCKED_NEXT.sealed,
+  busy: "That job is already being checked, or too many checks are open. Nothing was changed; try again later.",
+  unknown: "The host's status record does not know what happened. The job stays unknown and is never rerun.",
+  unavailable: "The host's status record gave no usable answer in time, or one that did not match this job. The job stays unknown and is never rerun.",
+  stopped: JOB_TEXT.checkStopped,
 };
 
 const STOP_REASON: Readonly<Record<Exclude<JobHostChange, "changed">, "locked" | "revoked" | "emergency_stop">> = {
@@ -161,6 +191,8 @@ export function isJobsCommand(text: string): boolean {
  */
 export class OwnerJobs {
   readonly #host: TrustedJobHost | null;
+  /** The host's optional status record, captured once with the host. */
+  readonly #evidence: IndependentEvidenceSource | undefined;
   readonly #ownership: ProfileOwnership;
   readonly #profilePath: string;
   readonly #terminal: JobsTerminal;
@@ -184,14 +216,20 @@ export class OwnerJobs {
 
   constructor(options: OwnerJobsOptions, terminal: JobsTerminal) {
     this.#host = options.host ?? null;
+    this.#evidence = this.#host?.evidence;
     this.#ownership = options.ownership;
     this.#profilePath = options.profilePath;
     this.#terminal = terminal;
   }
 
-  /** Help lines, only when a trusted host exists. */
+  /** Help lines, only when a trusted host exists; `reconcile` only when it has a status record. */
   helpLines(): string[] {
-    return this.#host === null ? [] : Object.values(GRAMMAR).map((rule) => `  ${rule.usage.padEnd(37)} ${rule.text}`);
+    if (this.#host === null) {
+      return [];
+    }
+    return Object.values(GRAMMAR)
+      .filter((rule) => rule !== GRAMMAR.reconcile || this.#evidence !== undefined)
+      .map((rule) => `  ${rule.usage.padEnd(37)} ${rule.text}`);
   }
 
   /** Call synchronously before any disclosure fact changes. No I/O. */
@@ -274,6 +312,10 @@ export class OwnerJobs {
       this.#terminal.line(JOB_TEXT.busy);
       return;
     }
+    if (request.verb === "reconcile" && this.#evidence === undefined) {
+      this.#terminal.line(JOB_TEXT.noCheck);
+      return;
+    }
     if (!this.#terminal.disclosable()) {
       this.#terminal.line(JOB_TEXT.waitForQuestion);
       return;
@@ -321,6 +363,8 @@ export class OwnerJobs {
       case "cancel":
       case "delete":
         return this.#change(runner, argument, request.verb);
+      case "reconcile":
+        return this.#reconcile(runner, argument);
       case "submit":
         this.#submit(runner, origin);
         return;
@@ -375,6 +419,7 @@ export class OwnerJobs {
         ownership: this.#ownership,
         profilePath: this.#profilePath,
         adapter: host.adapter,
+        ...(this.#evidence === undefined ? {} : { evidence: this.#evidence }),
         approval: {
           isAllowed: () => this.#allowed(),
           approve: (intent, signal) => this.#approve(intent, signal),
@@ -554,6 +599,35 @@ export class OwnerJobs {
     }
   }
 
+  /**
+   * Status-only check of one unknown job. The runner selects the operation from its own record
+   * and asks the host's status record once; nothing is rerun and no result text is created.
+   */
+  async #reconcile(runner: IndependentJobRunner, job: string): Promise<void> {
+    const found = await runner.lookup({ job });
+    const entry = found.status === "match" ? found.entries[0] : undefined;
+    if (entry === undefined) {
+      this.#terminal.line(JOB_TEXT.noJob);
+      return;
+    }
+    if (!isReconcilable(entry)) {
+      this.#terminal.line(JOB_TEXT.notUnknown);
+      return;
+    }
+    const answer = await this.#confirm(reconcileQuestion(entry.source));
+    if (!this.#accepted(answer) || answer === undefined) {
+      return;
+    }
+    const revision = this.#revision;
+    const outcome = await runner.reconcile(job, answer);
+    if (outcome === "succeeded" || outcome === "failed") {
+      // A confirmed state is job data: one direct private attempt. It is already saved either way.
+      await this.#disclose(revision, [RECONCILE_TEXT[outcome]]);
+      return;
+    }
+    this.#terminal.line(RECONCILE_TEXT[outcome]);
+  }
+
   /** Reserve now; the runner asks for approval on its next turn, through `#approve`. */
   #submit(runner: IndependentJobRunner, origin: symbol | null): void {
     const now = Date.now();
@@ -570,11 +644,15 @@ export class OwnerJobs {
       origin ?? undefined,
     );
     if (!started.ok) {
-      this.#terminal.line(START_REFUSAL[started.reason]);
+      this.#terminal.line(started.reason === "reconcile_required" ? `${START_REFUSAL.reconcile_required} ${this.#blockedNext(runner)}` : START_REFUSAL[started.reason]);
       return;
     }
     // Synchronous, before the approval question opens on the next microtask.
     this.#discloseNow(this.#revision, [`Reserved job ${started.job.job}. It is not approved and nothing was sent; Jarvis asks next.`]);
+  }
+
+  #blockedNext(runner: IndependentJobRunner): string {
+    return runner.snapshot().sealed ? BLOCKED_NEXT.sealed : this.#evidence === undefined ? BLOCKED_NEXT.none : BLOCKED_NEXT.check;
   }
 
   async #disclose(revision: number, texts: readonly string[], until = Number.POSITIVE_INFINITY): Promise<void> {
@@ -686,6 +764,21 @@ const DELETE_QUESTION: JobQuestion = {
   withdrawn: "The question closed. Nothing changed.",
 };
 
+function reconcileQuestion(source: IndependentInboxEntry["source"]): JobQuestion {
+  return {
+    lines: [
+      `Check what happened to this unknown job? Jarvis asks the host's local status record for ${terminalSafe(source.adapter)} ${terminalSafe(source.version)} about this job's own operation once.`,
+      "  It never runs the lookup again, sends nothing you typed and creates no result text or notice.",
+      "  Only a definite answer changes the record, to finished (no result) or failed. Anything else leaves it unknown.",
+    ],
+    prompt: "Type check to ask; anything else leaves it unknown [keep]: ",
+    word: "check",
+    accepted: "Checking the status record.",
+    declined: "Not checked. Nothing changed.",
+    withdrawn: "The question closed. Nothing was checked.",
+  };
+}
+
 function lookupLines(found: IndependentInboxLookup): string[] {
   if (found.entries.length === 0) {
     return [
@@ -710,9 +803,7 @@ function lookupLines(found: IndependentInboxLookup): string[] {
 function entryLine(entry: IndependentInboxEntry): string {
   const result = entry.resultAvailable && entry.resultId !== null
     ? `result ${entry.resultId} kept until ${localTime(entry.contentUntil)}`
-    : entry.state === "succeeded"
-      ? "result no longer kept"
-      : "no result";
+    : "no result kept";
   return `  ${entry.job}  ${terminalSafe(entry.label)}  ${stateText(entry)}  from ${terminalSafe(entry.source.adapter)} ${terminalSafe(entry.source.version)}  created ${localTime(
     entry.createdAt,
   )}  ${result}`;

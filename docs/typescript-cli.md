@@ -188,6 +188,7 @@ request can enable them. Offline journeys inject the host through `CliPorts.jobs
 | `jobs read <result-id>` | After a fresh `show`, display one kept result. |
 | `jobs cancel <job-id>` | After a fresh `cancel`, cancel a job that awaits approval or is running. |
 | `jobs delete <job-id>` | After a fresh `delete`, remove the kept result; minimal metadata stays until it expires. |
+| `jobs reconcile <job-id>` | Only when the host has a status record. After a fresh `check`, ask it what happened to an unknown job. Never reruns it. |
 | `jobs submit` | Propose the host's fixed lookup. It runs once only after a fresh `approve`. |
 | `jobs help` | Show these commands. |
 
@@ -210,7 +211,7 @@ running and opens no connection or microphone, and it does not refresh idle time
 cancel` cancels it. Quitting Jarvis, a lock, lost permission and private mode cancel it too.
 An emergency stop turns jobs off for the rest of the run. Work that was already sent and then
 cancelled or interrupted stays `outcome unknown`. Jarvis never retries it, and it blocks new
-jobs until a later version can reconcile it.
+jobs. If the host has a status record, `jobs reconcile` can check it; otherwise it stays blocked.
 
 Job information is written only to an interactive terminal, in one direct nonblocking attempt
 when no question is open, the microphone is not muted and no other output is pending. It is
@@ -243,6 +244,35 @@ it.`, with no label, ID or result text:
   opens no microphone or connection and does not change idle time.
 
 The `jarvis` command supplies no such host, so it shows no notices.
+
+#### Checking an unknown job (hosts with a status record only)
+
+A job that was sent but whose outcome never arrived (Jarvis quit or crashed, the job was
+cancelled or timed out after it was sent, or the lookup could not say) is listed as `outcome
+unknown`, `cancelled after it was sent, outcome unknown` or `timed out after it was sent,
+outcome unknown`. It is never run again, and `jobs submit` stays blocked while it is unknown.
+
+A trusted host may also provide a read-only status record for its lookup. Only then does
+`jobs help` list `jobs reconcile <job-id>`. The command shows which status record it asks
+and that it never reruns the lookup, sends nothing you typed and creates no result text or
+notice. Type `check` to ask; anything else, and the same withdrawals as the other job
+questions, leave the job unknown. Jarvis asks once about that job's own recorded operation;
+you cannot type an outcome.
+
+| Answer | Effect |
+| --- | --- |
+| Confirms it finished | Recorded as `finished` with `no result kept`. The result text was never received, so there is nothing to read. |
+| Confirms it failed | Recorded as `failed` with the record's short reason code, shown by `jobs status`. |
+| Does not know, no usable answer within 10 seconds, or an answer that does not match the job | Stays unknown. Nothing is saved. |
+| A lock, `mute`, `stop`, `quit` or lost permission while asking | The check stops and the job stays unknown. |
+| Another check of the same job still open | `already being checked`. Nothing changes. |
+
+Only a confirmed answer unblocks `jobs submit`, and a new job still needs its own `approve`.
+A job that is no longer unknown, or still running, is refused before any question. If the
+unknown job's record expired first, jobs stay blocked for that profile and nothing here can
+check or reset it. The confirmed state is shown once, directly, like other job information.
+Without a status record, `jobs reconcile` explains that this Jarvis cannot check unknown jobs.
+See [reconciling unknown outcomes](milestones/background-work.md#reconciling-unknown-outcomes).
 
 ### Standby
 
