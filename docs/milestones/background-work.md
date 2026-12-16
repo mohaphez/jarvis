@@ -1,6 +1,6 @@
 # Independent jobs, result delivery and memory
 
-**M4, M5 and M7 · independent jobs, private inbox library, terminal owner commands, opt-in generic notices and status-only reconciliation of unknown work implemented, synthetic evidence only · checked December 16, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed, retain a bounded result, expose metadata and optionally offer one generic local notice. A [callback bridge](../../packages/agents/src/independent-callback.ts) lets a trusted lookup answer later through a completion bound to its one call, and an [offline worker double](#offline-worker-double) shows the same reply from an in-process worker in the style of an external one. An [executor-backed tool source](#executor-backed-local-tool) lets the same runner call one registered module tool of capability kind `local` through the shared executor; the terminal client can propose it when a trusted host supplies the tool and its fixed inputs, shown with a synthetic [offline example](../typescript-cli.md#offline-tool-example). The [terminal client](../typescript-cli.md#background-jobs-trusted-hosts-only) exposes jobs through owner-only `jobs` commands and, when the host also reports an opt-in, shows the fixed line “A job result is ready.” at a safe pause. Both need an embedding application that injects a trusted lock-state host. The production `jarvis` command has none, so jobs and notices stay unavailable there. Production lock monitoring, spoken notices, external tools, external workers and memory remain unsupported.
+**M4, M5 and M7 · independent jobs, session tool preference, private inbox library, terminal owner commands, opt-in generic notices and status-only reconciliation of unknown work implemented, synthetic evidence only · checked December 16, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed, retain a bounded result, expose metadata and optionally offer one generic local notice. A [callback bridge](../../packages/agents/src/independent-callback.ts) lets a trusted lookup answer later through a completion bound to its one call, and an [offline worker double](#offline-worker-double) shows the same reply from an in-process worker in the style of an external one. An [executor-backed tool source](#executor-backed-local-tool) lets the same runner call one registered module tool of capability kind `local` through the shared executor; the terminal client can propose it when a trusted host supplies the tool and its fixed inputs, shown with a synthetic [offline example](../typescript-cli.md#offline-tool-example). The [terminal client](../typescript-cli.md#background-jobs-trusted-hosts-only) exposes jobs through owner-only `jobs` commands and, when the host also reports an opt-in, shows the fixed line “A job result is ready.” at a safe pause. Both need an embedding application that injects a trusted lock-state host. The production `jarvis` command has none, so jobs and notices stay unavailable there. For session jobs, [preferring a tool over reasoning](#preferring-a-tool-over-reasoning) prepares one job from a trusted host's explicit choice: a suitable registered tool always wins, and a separately configured reasoning route is used only after the host declares that no tool suffices. No command or conversation host makes that choice yet. Production lock monitoring, spoken notices, external tools, external workers and memory remain unsupported.
 
 ## Terminal owner jobs
 
@@ -327,6 +327,54 @@ needs its stdio implementation behind the same `Dispatcher` contract.
 `read-private`, `network` or `remote-effect` work, more than one tool per runner, automatic
 retries or a persistent binding each need a new decision.
 
+## Preferring a tool over reasoning
+
+**Status.** Checked December 16, 2026, with synthetic evidence only. Library and offline
+example. A trusted host that knows one registered read-only tool answers a request gets a
+session tool job, even when a reasoning route is also configured. Reasoning is prepared only
+after the host explicitly declares that no tool suffices. No command, conversation host or
+provider event makes this choice yet, and Jarvis does not choose a tool from speech or model
+text.
+
+**Entry points.** [`prepareSessionJob`](../../packages/agents/src/job-routing.ts) returns a
+`JobSpec` for the existing session `JobRunner`, built by the existing
+[`toolJob`](../../packages/agents/src/tool-job.ts) or
+[`modelJob`](../../packages/agents/src/model-job.ts), or a refusal. Guide and runnable example:
+[agents](../../packages/agents/README.md#preferring-a-tool-over-reasoning).
+
+**State machine.** Trusted choice → prepare one spec or refuse → `JobRunner.start` attaches it
+to the current session and admits it once by key → the existing checks run at dispatch → one
+outcome, cancellation or expiry. Choice `tool` is a tool call: the reasoning option is never
+read. Choice `tool: "none"`: the reasoning option is read once and passed to `modelJob`.
+Both options must come from the choice itself. A missing, inherited or nullish `tool` gives
+`no_choice`. Unreadable choices and incomplete tool calls give `invalid_choice`. There is
+no transition from a tool job to a model job.
+
+**Invariants.** The tool call is copied at preparation: the tool reference and origins are
+frozen and the raw argument text is kept as given, so later changes to the caller's objects
+cannot retarget it. The executor alone validates registration, schema, grant, delegation,
+module concurrency and unknown outcomes. A removed, denied, busy, stale, failed, unknown or
+timed-out tool call stays that job's outcome and never unlocks reasoning. Reasoning needs a
+reasoning-role destination, consent for exactly it, a valid bounded task and a real
+`ModelBudget`. The host passes the same budget instance to every job in the scope the person
+chose, for example one session. The call is charged synchronously at handoff and never
+refunded, so two jobs prepared against the last call cannot both reach the worker. Refusals
+before handoff cost nothing. Active jobs, outstanding callbacks, deadlines, work tickets and
+registrations keep the runner's and executor's existing bounds (`JOB_LIMITS`, module
+`maxConcurrentCalls`, `SESSION_BOUNDS.workMs`, 1,024 registered tools). The budget counts
+handoffs and reply bytes only; it is not a price, token count or provider charge.
+
+**Decisions.** One function over the two existing job builders instead of a dispatcher,
+matcher or registry: the varying input today is one trusted caller's exact candidate, and the
+offline example is the first caller. Preparation copies only the chosen inputs. The optional
+origins list is limited to one to eight entries, matching the [SDK manifest](../../packages/sdk/src/manifest.ts).
+It adds no I/O, timer or registry. The runner and executor still enforce limits and grants.
+
+Extension point: a conversation host maps an allowed provider tool call, or its own decision,
+to `SessionJobChoice` and passes the session's shared budget. Choosing a tool automatically,
+falling back after a failed tool, paid independent work or currency limits each need a new
+decision.
+
 ## Implemented local checkpoint interface
 
 The [package guide](../../packages/agents/README.md#independent-local-jobs) describes the callable
@@ -486,7 +534,7 @@ Claim work atomically, call the tool outside the transaction, then settle once a
 
 ## Weather example and delivery policy
 
-1. “Hey Jarvis, check the weather.” Resolve missing place or date. Prefer one authorized, read-only tool over a reasoning agent when the tool suffices. A module declares capabilities through the [SDK manifest](../../packages/sdk/src/manifest.ts). The existing executor validates the call. Core contains no weather or provider-specific branches.
+1. “Hey Jarvis, check the weather.” Resolve missing place or date. Prefer one authorized, read-only tool over a reasoning agent when the tool suffices ([session job preference](#preferring-a-tool-over-reasoning)). A module declares capabilities through the [SDK manifest](../../packages/sdk/src/manifest.ts). The existing executor validates the call. Core contains no weather or provider-specific branches.
 2. For a slow lookup, confirm whether it may continue independently. A spoken request does not replace trusted approval. Acknowledge the job, then release hosted voice unless conversation continues. Include separate costs for any paid job. The job reports status locally, not by streaming progress to a voice model.
 3. If the originating conversation is still active, wait for a natural pause. Never interrupt the user or overwrite an answer. For a different session, require a fresh delivery decision before sharing any content. A tool result is untrusted data, not an instruction.
 4. While asleep, default to the inbox. With explicit notification consent, an unlocked and unmuted device may play a local cue or say “Your report is ready” using offline speech. Do not read private details aloud by default. If offline speech is unavailable, keep the inbox entry. Do not open the microphone or a hosted connection to announce a result. Suppress self-triggering wakes. The user can say “Hey Jarvis” to ask for details.
@@ -787,6 +835,52 @@ termination between the durable claim and the executor call are also NOT VERIFIE
 For the offline worker double, a real external worker, worker process, transport, callback
 credential, network permission, durable worker status record and OS termination while a reply
 is held are NOT VERIFIED.
+
+**PASS, synthetic session tool preference (December 16, 2026):** compiled public entries, a
+real `SessionEngine` with offline voice ports, `JobRunner`, `ToolExecutor` and
+`ConsentPolicy`, one synthetic local tool, a synthetic reasoning worker, blocked fetch calls.
+
+- [Example](../../packages/agents/examples/offline-routing.mjs) as documented: with a tool and
+  a reasoning route both offered, the tool ran once with `{"topic":"tides"}`. Changing the
+  caller's tool object after preparation did not retarget it, and the repeated key was
+  deduplicated. The reasoning option was read 0 times, with 0 worker calls and 1 call left.
+  After an explicit `"none"`, one reasoning job sent only the one excerpt it was given,
+  leaving 0 calls; the next request was refused `budget_exhausted`. Cleanup: 0 active jobs, 0
+  callbacks, 0 timers, 0 unresolved operations; conversation opened 1 and closed 1.
+- Tool path, every case with 0 reasoning reads, 0 consent checks, 0 charges and 0 handoffs:
+  a removed registration and a revoked grant failed `grant_invalid` with 0 tool calls.
+  Malformed arguments failed `invalid_arguments` and an unknown tool `unknown_tool`, also
+  with 0 tool calls. A throwing implementation left `unknown` with 1 unresolved operation, and
+  the next call of that tool failed `reconcile_required` without a second call. There were 3
+  delegations for the 3 jobs that reached delegation and 0 new session grants. An absent choice,
+  an object without `tool` and `tool: null` refused `no_choice`. `"None"`, a call without
+  `parentGrant` and string origins refused `invalid_choice`. None of these read reasoning.
+  An inherited `"none"` did not select a model. Unreadable choices, routes and arguments
+  returned refusals without throwing. Eight origins fit the snapshot; nine were refused.
+- Reasoning path with a shared one-call budget: a missing option or route and a budget that is
+  not a `ModelBudget` refused `model_unavailable`. A voice role, missing consent and an empty
+  instruction refused with their `modelJob` codes. Consent withdrawn after preparation failed
+  `consent_required` at run, and a job cancelled before its callback stayed `cancelled`, both
+  with 0 handoffs and 1 call left. Two jobs prepared against the last call and started
+  together gave exactly one handoff, `succeeded`, and one `budget_exhausted`, leaving 0. An
+  oversized reply became `omitted` (`too_large`) and was charged. A throwing worker failed
+  `threw` with no refund or retry. A reply after the 40 ms deadline was `expired`, counted as 1
+  late report, not refunded and not retried.
+- Existing controls through this path: with `maxConcurrentCalls: 1`, a second call during a
+  held one failed `busy` with no queue or model work, and the held call succeeded once. Four
+  held reasoning jobs filled `JOB_LIMITS.maxActive`, and a fifth was refused `capacity` before
+  any charge. Ending the session with them outstanding delivered nothing, forgot the jobs and
+  left 0 callbacks. A tool call held past a 50 ms job deadline ended `expired` or `unknown` (the
+  runner and executor timers share that deadline; both were observed in three runs). It had 1
+  call, 1 unresolved operation and 0 timers. A cancelled held call delivered `cancelled` once
+  and released its timer. A disposable executor refused an invalid limit, accepted 1,024 of
+  1,100 registrations and accepted the tool again after `removeModule`. The routing never
+  registers or grants. The [offline worker example](../../packages/agents/examples/offline-worker.mjs)
+  still produced its documented output.
+
+For session tool preference, a real provider tool call, a production conversation host
+making the choice, a real reasoning provider, actual provider charges or token billing,
+physical speech and a production module process are NOT VERIFIED.
 No repository test cases were added. Boundary/concurrency evidence goes to the later reviewed
 test phase; integration and the final full-suite gate remain coordinator-owned.
 

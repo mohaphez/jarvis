@@ -38,6 +38,9 @@ export {
 } from "./model-job.js";
 export { toolJob, type JobExecutor, type OperationHost, type ToolJobOptions } from "./tool-job.js";
 export {
+  prepareSessionJob, type ReasoningChoice, type SessionJobChoice, type SessionJobPreparation, type SessionJobRefusal,
+} from "./job-routing.js";
+export {
   IndependentJobRunner, type IndependentRunnerOptions, type IndependentStart, type IndependentStatus,
 } from "./independent.js";
 export { IndependentJobError } from "./checkpoints.js";
