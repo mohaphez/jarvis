@@ -20,6 +20,18 @@ export interface CredentialStore extends ConsentBoundCredentials {
 export type JobHostChange = "changed" | "locked" | "revoked" | "private" | "emergency_stop";
 
 /**
+ * The owner's current choices about the generic local notice "A job result is ready." Both are
+ * read-only samples taken at the moment of a notice; any change is reported first as
+ * `changed` through `TrustedJobHost.subscribe`. Anything but literal `true` means no.
+ */
+export interface TrustedJobNotices {
+  /** The owner currently opts in to the notice in this terminal during a conversation pause. */
+  optedIn(): boolean;
+  /** Separately, the notice may also appear when no conversation is open. */
+  offline(): boolean;
+}
+
+/**
  * Optional facts from a trusted embedder that can observe the desktop, for the terminal-only
  * `jobs` commands. `main.ts` supplies none: Linux has no lock monitor here, so jobs stay
  * unavailable in the production command. Nothing typed, configured or sent can supply it.
@@ -31,6 +43,8 @@ export interface TrustedJobHost {
   available(): boolean;
   /** Report every change synchronously before it applies. Returns the unsubscribe function. */
   subscribe(listener: (change: JobHostChange) => void): () => void;
+  /** Optional. Absent, malformed or not opted in: results stay private until `jobs read`. */
+  readonly notices?: TrustedJobNotices;
 }
 
 /**

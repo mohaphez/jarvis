@@ -204,6 +204,8 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
       });
       host.subscribe((event) => {
         if (event.type !== "state") {
+          // Turn facts for a pending notice; the display loop offers the pause afterwards.
+          owner.turnChanged();
           return;
         }
         // Mute and session changes are job disclosure facts.
@@ -318,6 +320,7 @@ class Owner {
       confirm: (question, signal) => this.#askJob(question, signal),
       drained: (ms) => this.#screen.drained(ms),
       showPrivate: (texts) => this.#screen.showPrivate(texts),
+      pause: () => this.#host?.pause(),
     });
     this.#stopped = new Promise((resolve) => {
       let requested = false;
@@ -477,6 +480,10 @@ class Owner {
     this.#jobs.invalidate();
   }
 
+  turnChanged(): void {
+    this.#jobs.turnChanged();
+  }
+
   /** Job data may reach the terminal only now: no question, no mute, not stopping. */
   #jobsDisclosable(): boolean {
     const status = this.#host?.status();
@@ -535,6 +542,7 @@ class Owner {
         await host.stop();
         return done;
       case "stop-talking":
+        this.#jobs.turnChanged();
         return host.stopTalking() ? done : { kind: "refused", reason: "no_conversation" };
       case "mute":
         this.#jobs.invalidate();
@@ -647,6 +655,8 @@ class Owner {
   async #display(host: ConversationHost): Promise<void> {
     for await (const event of host.events()) {
       this.#screen.show(event);
+      // After the event's own lines were queued, so a notice never races them.
+      this.#jobs.noticeOpportunity();
       if (event.type === "ended" && event.session === this.#wakeOnceSession) {
         this.#wakeOnceSession = null;
         const status = host.status();
@@ -801,6 +811,7 @@ class Owner {
     } finally {
       this.#jobs.invalidate();
       this.#asking--;
+      this.#jobs.noticeOpportunity();
     }
   }
 

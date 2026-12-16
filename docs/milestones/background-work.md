@@ -1,6 +1,6 @@
 # Independent jobs, result delivery and memory
 
-**M4, M5 and M7 · independent jobs, private inbox library and terminal owner commands implemented, synthetic evidence only · checked December 16, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed, retain a bounded result, expose metadata and optionally offer one generic local notice. The [terminal client](../typescript-cli.md#background-jobs-trusted-hosts-only) exposes it through owner-only `jobs` commands, but only when an embedding application injects a trusted lock-state host. The production `jarvis` command has none, so jobs stay unavailable there. Production lock monitoring, notices, external tools and memory remain unsupported.
+**M4, M5 and M7 · independent jobs, private inbox library, terminal owner commands and opt-in generic notices implemented, synthetic evidence only · checked December 16, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed, retain a bounded result, expose metadata and optionally offer one generic local notice. A [callback bridge](../../packages/agents/src/independent-callback.ts) lets a trusted lookup answer later through a completion bound to its one call. The [terminal client](../typescript-cli.md#background-jobs-trusted-hosts-only) exposes jobs through owner-only `jobs` commands and, when the host also reports an opt-in, shows the fixed line “A job result is ready.” at a safe pause. Both need an embedding application that injects a trusted lock-state host. The production `jarvis` command has none, so jobs and notices stay unavailable there. Production lock monitoring, spoken notices, external tools and memory remain unsupported.
 
 ## Terminal owner jobs
 
@@ -48,14 +48,82 @@ the answer even if it was just typed. Restoring access requires a fresh command 
 During any question, a `jobs` line is refused without parsing, and pasted answers after it
 are drained like `usage`. Approval comes
 only from the runner's `approve` callback for the frozen intent and is never stored. Jobs
-never call `interact`, open capture or a connection, change voice limits or show automatic
-notices. `onInboxReady` and `offerNotice` stay unused.
+never call `interact`, open capture or a connection, or change voice limits. Automatic notices
+are separate and opt-in; see the next section.
 
 Extension point: a trusted application with a real lock monitor implements `TrustedJobHost`
-and passes it to `runCli`. Automatic notices additionally need positive unlock evidence, a
-safe-pause signal, an opt-in and a sink that proves immediate emission. Changing the fixed
+and passes it to `runCli`. Changing the fixed
 proposal, adding inputs, adding a second adapter or exposing jobs on the socket needs a new
 design decision.
+
+## Generic notices at a safe pause
+
+A job can finish independently and call back once. Jarvis can report it later at a pause
+without keeping or opening a voice connection. It shows a generic local line only; the content
+stays behind an explicit `jobs read`.
+
+**One call-bound completion.** [`callbackAdapter`](../../packages/agents/src/independent-callback.ts)
+adapts a trusted lookup that answers later to the runner's existing promise contract. The
+runner still owns the durable claim, the single dispatch, `freezeReport`, expiry and
+deduplication. Each issued call gets `complete(operationId, report)`, bound to that call: the
+first report naming its operation while open settles it; a wrong operation, a later report or
+a report after abort returns `false`. Abort detaches the listener and ends the runner's wait.
+If `begin` throws or rejects before completion, the outcome is `unknown`. A later rejection
+cannot replace a completion or cancellation. A missing callback expires unresolved. No registry, grant
+or second store. Details and a runnable example are in the
+[package guide](../../packages/agents/README.md#delayed-completion-contract).
+
+**Turn state from the conversation host.** [`ConversationHost.pause()`](../../packages/conversation/src/host.ts)
+is an in-process observation with no text. Its `kind` is `shut_down`, `revoking`, `muted`,
+`connecting`, `resting`, `silent` (no user turn yet), `user_speaking`, `unanswered` (including
+the five seconds before the waiting notice), `waiting`, `cancelled` (after “stop talking”),
+`check_in`, `control`, `assistant_audio` (answer audio queued, audible or not yet drained) or
+`ready`. Only `ready` and `resting` are `safe`. The turn phase comes from
+[`ReplyWait.phase`](../../packages/conversation/src/reply-wait.ts), separate from its delayed
+display, so late fragments and early answers keep their existing rules. `conversation` is a
+fresh unregistered symbol created once per session and retired synchronously at
+invalidation; it is exposed only while the session is active and is never derived from the
+session number. `status()`, its wire shape, the event feed, timers, prompts and usage are
+unchanged.
+
+**Owner delivery.** The optional [`TrustedJobHost.notices`](../../apps/cli/src/ports.ts)
+supplies `optedIn()` and a separate `offline()`; changes are reported first as `changed`.
+Each sample reads the host's current choices. Missing or unreadable choices withhold the notice.
+[`OwnerJobs`](../../apps/cli/src/owner-jobs.ts) captures `pause().conversation` when
+`jobs submit` is typed and passes it to `runner.start` as the origin. When the runner opens
+and the host has notice choices, [`JobNotices`](../../apps/cli/src/job-notices.ts) registers
+the runner's single `onInboxReady` listener. That listener only marks a metadata refresh.
+A coalesced pass, woken by the listener, by the owner after each displayed conversation event
+and after questions or job commands end, never by a timer:
+
+1. reads metadata with `lookup()`, keeping only `currentProcess` entries with a pending notice;
+2. continues only while the pause is safe, no question is open, access holds and the opt-in
+   is literally `true`;
+3. waits for the existing bounded output drain, rechecks, then calls `offerNotice`. The
+   runner applies the full context rule, claims once and calls the direct sink, which writes
+   `INDEPENDENT_RESULT_NOTICE` plus fixed guidance in one nonblocking attempt.
+
+Every conversation event, question, mute, lifecycle or host change advances the pass
+generation synchronously; any change during an offer makes the sink's fresh context unsafe,
+and the runner suppresses the claimed notice. `ineligible` keeps the result pending;
+`delivered`, `suppressed`, `uncertain` and `unavailable` are never offered again. A lock,
+revocation or shutdown closes the pass and unsubscribes before the runner stops. A reopened
+runner or a restart has no `currentProcess` results, so restored notices are never shown
+automatically. In a different conversation the runner's origin check fails; at rest the
+separate offline choice is required. Notices never call `interact`, open capture or a
+connection, add a timer or reach the socket.
+
+Trade-offs, recorded once: a reply answered only by text stays `assistant_audio` until the
+next turn, so its notice waits (correctness over promptness). Invalidating the runner's
+disclosure on turn events happens only while an offer is in flight, so ordinary `jobs`
+reads are not withheld by transcript fragments. An ordinary line written by a command during
+the claim's storage write can make the direct attempt refuse; that claim is then recorded
+`uncertain` and not repeated, and the result stays readable. A host whose opt-in turns on
+later may show a still-pending notice at the next pause, including for a result already read.
+
+Extension point: a desktop or speech sink implements the same delivery rule through
+`offerNotice` with its own direct output. Spoken notices, a production lock monitor and
+per-result notice choices need new decisions.
 
 ## Implemented local checkpoint interface
 
@@ -138,8 +206,8 @@ confirms policy/context after the clock. Revision, ownership and generation chec
 each host callback. Claim preconditions also run after the writer's clock sample and before
 storage. Time advanced by earlier policy/context callbacks counts toward expiry. There is no
 polling or retry loop. Host invalidation, rather than a particular callback count, closes
-reentrant changes during the final sample or storage wait. The next CLI must wire the actual
-transitions before exposing these interfaces.
+reentrant changes during the final sample or storage wait. The terminal owner observes
+conversation and question changes. The embedding host must report changes to its own facts.
 
 The read boundary extends to the public promise. Its settling continuation rechecks the
 captured revision, generation and ownership, then resolves immediately with frozen data, with
@@ -227,6 +295,46 @@ Claim work atomically, call the tool outside the transaction, then settle once a
 “What did we do yesterday?” uses the user's local calendar day, not the last 24 hours. List authorized job titles and opted-in, reviewed summaries with their sources. Distinguish completed from pending work. If nothing was saved, say “I have no saved history for yesterday.” Never infer that nothing happened. Follow the [memory design](../architecture/memory.md) for Markdown ownership, derived search, deletion and retrieval limits. Sending excerpts to a hosted model requires permission for that destination.
 
 ## Verification
+
+**PASS, synthetic notice journeys (December 16, 2026):** the compiled `runCli` in
+disposable PTYs with offline voice/provider doubles and a trusted host whose adapter is the
+compiled `callbackAdapter`:
+
+- The same scripted conversation with and without a delayed callback: 1 connection and 1
+  close each, 1 capture, 0 `interact`, 0 network, idle close 10.0 s after the answer drained
+  in both. With the job: 1 dispatch, completions with changed text and a wrong operation
+  accepted once, 1 generic notice at the first pause, and `jobs read` showed only the first
+  text. Connected time differed only by the typed approval before the scripted turn.
+- One conversation, completion before and after the waiting indication, during user speech,
+  during playback, after a cancelled wait and during a `jobs read` question: no notice until
+  the answered turn drained or the question closed, then exactly one. Two pending results gave
+  two lines at one pause and no more. A terminal that did not drain showed nothing until the
+  next opportunity. Without opt-in nothing appeared; opting in later showed it once. Mute
+  then unmute kept it private until the offline choice turned on. Lock then unlock: no
+  automatic notice for the restored result. No result text was printed without `jobs read`.
+- Ending the conversation before completion kept the result private without the offline
+  choice; a restart with the choice showed nothing and dispatched nothing. With the offline
+  choice one notice appeared at rest and never again after restart. A replacement
+  conversation received nothing; only rest with the offline choice did. Completion during the
+  idle check-in waited until the idle close. Quit with an open call aborted it once and exited
+  in about 0.1 s. A host without notice choices never sampled them.
+- The compiled library with `callbackAdapter`: duplicate and changed completions, a wrong
+  operation, a malformed report (`failed`, `invalid_result`), a missing callback (`expired`,
+  unresolved), cancellation, a throwing lookup (`unknown`) and shutdown. Each produced at most
+  one outcome, no extra dispatch, and left no abort listener.
+- `pause()` with an injected clock distinguished every state above. The earlier
+  notice-boundary observation reproduced byte for byte, so the waiting display, check-in
+  timing and status values are unchanged.
+- Separate compiled owner checks withheld the notice when the host replaced, removed or
+  could not read its choices. Unchanged permission produced one notice. A rejected startup
+  promise left one dispatch with an unknown outcome and no notice. Rejection after a
+  completion or abort did not replace the first outcome or leave a listener attached.
+
+**Known issue, also reproduced without the callback bridge:** a lock or stop within about 1 ms after a successful
+report can record the dispatched job as cancelled with no unresolved effect (“cancelled before
+it ran”) and drop its result. It reproduces with a plain promise adapter on the unchanged
+runner: `stop` replaces the pending transition while the success is being saved. It is
+tracked as a follow-up; wave 3 does not change the runner.
 
 **PASS, synthetic terminal owner journeys:** the compiled `runCli` in a disposable
 PTY with offline voice/provider doubles and an injected trusted host covered the following:
@@ -319,6 +427,7 @@ and metadata expiry sealed the unresolved operation. No read or recovery approve
 dispatched work.
 
 **NOT VERIFIED:** a real lock monitor or any production job host, partial writes on a full terminal,
+an `uncertain` notice produced through the terminal sink (covered only by the library journeys),
 forced OS termination at other boundaries,
 physical devices, live providers, cross-platform or alternate-runtime-root coordination,
 power-loss durability, production notifications, private speech, memory recall and performance targets
@@ -329,9 +438,10 @@ test phase; integration and the final full-suite gate remain coordinator-owned.
 ## Unsupported operations
 
 The terminal owner consumes `start`, `lookup`, `readResult`, `cancel`, `delete` and `stop`
-with the existing owner lease. It never infers an OS unlock decision. The following remain
-unsupported: a production lock monitor or job host, automatic or spoken result
-announcements (`onInboxReady` and `offerNotice` are unused), automatic microphone or provider
+with the existing owner lease, plus `onInboxReady` and `offerNotice` for opt-in generic
+notices. It never infers an OS unlock decision or an opt-in. The following remain
+unsupported: a production lock monitor or job host, spoken or detailed result
+announcements, automatic microphone or provider
 activation, inputs or a second adapter, external tool or model adapters, persistent grants,
 reconciliation or reset of unknown work, memory archive and history search. Normal
 conversation needs no checkpoint and keeps its lifecycle.

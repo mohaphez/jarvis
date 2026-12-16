@@ -11,10 +11,12 @@ import {
   type IndependentRetainedResult,
   type IndependentStart,
 } from "@jarvis/agents";
+import type { ConversationPause } from "@jarvis/conversation";
 import type { ProfileOwnership } from "@jarvis/security";
 
+import { JobNotices } from "./job-notices.js";
 import { type DirectWrite, terminalSafe } from "./output.js";
-import type { JobHostChange, TrustedJobHost } from "./ports.js";
+import type { JobHostChange, TrustedJobHost, TrustedJobNotices } from "./ports.js";
 
 /**
  * The only proposal this CLI makes: the host's fixed adapter, once, with no inputs, so
@@ -133,6 +135,8 @@ export interface JobsTerminal {
   drained(ms: number): Promise<boolean>;
   /** One direct attempt for job data, never queued. */
   showPrivate(texts: readonly string[]): DirectWrite;
+  /** The conversation host's in-process turn observation, once the host exists. */
+  pause(): ConversationPause | undefined;
 }
 
 export interface OwnerJobsOptions {
@@ -175,6 +179,8 @@ export class OwnerJobs {
   #busy = false;
   /** Aborts open confirmations when access ends. */
   #questions = new AbortController();
+  /** Automatic generic notices for the open runner, only when the host offers notice choices. */
+  #notices: JobNotices | null = null;
 
   constructor(options: OwnerJobsOptions, terminal: JobsTerminal) {
     this.#host = options.host ?? null;
@@ -192,6 +198,17 @@ export class OwnerJobs {
   invalidate(): void {
     this.#revision++;
     this.#runner?.invalidateDisclosure();
+    this.#notices?.stale();
+  }
+
+  /** A conversation turn fact changed (speech, audio, waiting, check-in, control). No I/O. */
+  turnChanged(): void {
+    this.#notices?.stale();
+  }
+
+  /** A possible pause for a pending notice, after the owner showed an event. Coalesced, no I/O here. */
+  noticeOpportunity(): void {
+    this.#notices?.schedule();
   }
 
   withdrawQuestion(): void {
@@ -202,7 +219,9 @@ export class OwnerJobs {
 
   /** A typed `jobs` line while no question is open. */
   command(text: string): void {
-    void this.#command(text).catch(() => {
+    // The conversation a submission belongs to is fixed now, when it is typed, never later.
+    const origin = this.#terminal.pause()?.conversation ?? null;
+    void this.#command(text, origin).catch(() => {
       this.#terminal.line(JOB_TEXT.failed);
     });
   }
@@ -215,6 +234,7 @@ export class OwnerJobs {
     this.#shutDown = true;
     this.#end();
     this.#phase = "closed";
+    this.#closeNotices();
     try {
       this.#unsubscribe?.();
     } catch {
@@ -233,7 +253,7 @@ export class OwnerJobs {
     return this.#closing;
   }
 
-  async #command(text: string): Promise<void> {
+  async #command(text: string, origin: symbol | null): Promise<void> {
     if (this.#host === null) {
       this.#terminal.line(JOB_TEXT.unsupported);
       return;
@@ -272,7 +292,7 @@ export class OwnerJobs {
         this.#terminal.line(JOB_TEXT.withheld);
         return;
       }
-      await this.#run(runner, request);
+      await this.#run(runner, request, origin);
     } catch (error) {
       this.#terminal.line(failureText(error));
       if (runner?.snapshot().storageFault === true && this.#runner === runner) {
@@ -281,10 +301,11 @@ export class OwnerJobs {
       }
     } finally {
       this.#busy = false;
+      this.noticeOpportunity();
     }
   }
 
-  async #run(runner: IndependentJobRunner, request: JobsRequest): Promise<void> {
+  async #run(runner: IndependentJobRunner, request: JobsRequest, origin: symbol | null): Promise<void> {
     const argument = request.argument;
     switch (request.verb) {
       case "":
@@ -301,7 +322,7 @@ export class OwnerJobs {
       case "delete":
         return this.#change(runner, argument, request.verb);
       case "submit":
-        this.#submit(runner);
+        this.#submit(runner, origin);
         return;
       case "help":
         return;
@@ -366,6 +387,7 @@ export class OwnerJobs {
       }
       this.#runner = runner;
       this.#phase = "open";
+      this.#openNotices(runner, host);
       return runner;
     } catch (error) {
       return error instanceof IndependentJobError ? error.code : "storage";
@@ -384,6 +406,7 @@ export class OwnerJobs {
     }
     if (change === "changed") {
       this.withdrawQuestion();
+      this.noticeOpportunity();
       return;
     }
     if (change === "emergency_stop") {
@@ -395,6 +418,7 @@ export class OwnerJobs {
   /** End access now and stop the runner; jobs reopen later only after a fresh host check. */
   #retire(reason: "locked" | "revoked" | "emergency_stop"): void {
     this.#end();
+    this.#closeNotices();
     const runner = this.#runner;
     this.#runner = null;
     if (runner === null) {
@@ -429,6 +453,33 @@ export class OwnerJobs {
 
   #allowed(): boolean {
     return this.#phase === "open" && this.#available();
+  }
+
+  /** One inbox subscription per open runner, and only for a host that offers notice choices. */
+  #openNotices(runner: IndependentJobRunner, host: TrustedJobHost): void {
+    const choices = (): TrustedJobNotices | undefined => {
+      const current = host.notices;
+      return typeof current?.optedIn === "function" && typeof current.offline === "function" ? current : undefined;
+    };
+    try {
+      if (choices() === undefined || this.#runner !== runner) {
+        return;
+      }
+      this.#notices = new JobNotices(runner, choices, {
+        allowed: () => !this.#busy && this.#runner === runner && this.#allowed(),
+        pause: () => this.#terminal.pause(),
+        disclosable: () => this.#terminal.disclosable(),
+        drained: () => this.#terminal.drained(SETTLE_MS),
+        show: (text) => this.#terminal.showPrivate([text]),
+      });
+    } catch {
+      this.#notices = null; // No subscription: results stay private until jobs read.
+    }
+  }
+
+  #closeNotices(): void {
+    this.#notices?.close();
+    this.#notices = null;
   }
 
   async #approve(intent: IndependentIntent, signal: AbortSignal): Promise<boolean> {
@@ -504,17 +555,20 @@ export class OwnerJobs {
   }
 
   /** Reserve now; the runner asks for approval on its next turn, through `#approve`. */
-  #submit(runner: IndependentJobRunner): void {
+  #submit(runner: IndependentJobRunner, origin: symbol | null): void {
     const now = Date.now();
-    const started = runner.start({
-      requestId: randomUUID(),
-      operationId: randomUUID(),
-      label: LOOKUP.label,
-      inputs: {},
-      expiresAt: now + LOOKUP.runMs,
-      retention: { contentMs: LOOKUP.contentMs, metadataMs: LOOKUP.metadataMs },
-      limits: { timeoutMs: LOOKUP.runMs, operations: 1, resultBytes: LOOKUP.resultBytes },
-    });
+    const started = runner.start(
+      {
+        requestId: randomUUID(),
+        operationId: randomUUID(),
+        label: LOOKUP.label,
+        inputs: {},
+        expiresAt: now + LOOKUP.runMs,
+        retention: { contentMs: LOOKUP.contentMs, metadataMs: LOOKUP.metadataMs },
+        limits: { timeoutMs: LOOKUP.runMs, operations: 1, resultBytes: LOOKUP.resultBytes },
+      },
+      origin ?? undefined,
+    );
     if (!started.ok) {
       this.#terminal.line(START_REFUSAL[started.reason]);
       return;
@@ -589,7 +643,7 @@ function approvalQuestion(intent: IndependentIntent): JobQuestion {
         intent.retention.metadataMs,
       )}, in this profile only. jobs delete removes the text sooner.`,
       "  Saying “sleep” or typing stop ends only the conversation. jobs cancel, quit, a lock or lost permission cancel the job.",
-      "  The result is never spoken or announced. Read it with jobs read <result-id> in this terminal.",
+      "  The result is never spoken. If the host's notice setting is on, this terminal may show only “A job result is ready.” Read it with jobs read <result-id>.",
     ],
     prompt: "Run this job once? Type approve to run it; anything else declines [decline]: ",
     word: "approve",

@@ -355,7 +355,65 @@ single returned promise. A trusted bridge may retain its resolver after voice sl
 runner freezes the report and settles only the matching current job/operation/fingerprint
 and expected claim. Resolving twice, resolving changed data later or completing after abort
 cannot create another result. Malformed reports fail as `invalid_result`. Another job's
-operation ID is not a completion capability, and there is no public completion setter.
+operation ID is not a completion capability, and there is no global completion setter.
+
+`callbackAdapter(source)` turns a trusted lookup that answers later into that promise
+contract. The runner calls `source.begin(call)` once, after the durable claim. `call` holds
+the frozen `inputs`, `operationId`, `resultBytes`, the call's `signal` and
+`complete(operationId, report)`. `complete` is bound to that one call. It takes no job,
+profile or action selector. It returns `true` only for the first report naming this exact
+operation while the call is open. A wrong operation, a second report or a report after
+abort returns `false` and changes nothing. The existing `freezeReport` validation still
+applies: a malformed report settles once as a failed `invalid_result`. When the signal
+aborts (cancellation, expiry, lock, shutdown, or the runner's own settlement), the bridge
+detaches its listener and ends the runner's wait with `unknown`; the runner has already
+recorded the real state. If `begin` throws or its promise rejects while the call is open,
+the outcome is `unknown`, never retried. Resolving that promise does not complete the lookup.
+A call that never completes expires in the runner, unresolved. The bridge keeps no
+registry of calls, reports or text. Existing promise adapters are unchanged.
+
+Runnable synthetic example, after the build step under [Synthetic replay](#synthetic-replay).
+It completes twice with different text; only the first counts:
+
+```js
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { callbackAdapter, IndependentJobRunner } from "./packages/agents/dist/index.js";
+import { acquireProfileOwnership } from "./packages/security/dist/index.js";
+
+const directory = await mkdtemp("/tmp/jcallback.");
+await mkdir(`${directory}/runtime`, { mode: 0o700 });
+const profilePath = `${directory}/profile/profile.json`;
+const owner = await acquireProfileOwnership(`${directory}/runtime`, profilePath);
+if (!owner.ok) throw new Error(owner.error.code);
+let runner;
+let issued;
+try {
+  runner = await IndependentJobRunner.open({
+    ownership: owner.ownership, profilePath,
+    approval: { isAllowed: () => true, approve: async () => true }, // offline demonstration only
+    adapter: callbackAdapter({ id: "synthetic.delayed", version: "v1", inputFields: [],
+      begin: (call) => { issued = call; } }),
+  });
+  const started = runner.start({ requestId: randomUUID(), operationId: randomUUID(), label: "lookup", inputs: {},
+    expiresAt: Date.now() + 1000, retention: { contentMs: 1000, metadataMs: 2000 },
+    limits: { timeoutMs: 1000, operations: 1, resultBytes: 128 } });
+  while (issued === undefined) await new Promise((resolve) => setTimeout(resolve, 5));
+  const first = issued.complete(issued.operationId, { status: "succeeded", text: "First synthetic result" });
+  const second = issued.complete(issued.operationId, { status: "succeeded", text: "Changed text" });
+  let entry;
+  while (!entry?.resultId) {
+    entry = (await runner.lookup({ job: started.job.job })).entries[0];
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  const result = await runner.readResult(entry.resultId);
+  console.log({ first, second, text: result?.text }); // { first: true, second: false, text: "First synthetic result" }
+} finally {
+  await runner?.stop("shutdown");
+  await owner.ownership.release();
+  await rm(directory, { recursive: true });
+}
+```
 
 A future stdio transport must bind each exchange to this immutable context and one resolver,
 validate exact framing, operation correlation, adapter/version and bounded report data, and
@@ -421,8 +479,10 @@ try {
 ```
 
 The [feature record](../../docs/milestones/background-work.md) lists verification and release
-gaps. The next consumer is the owner CLI, which must reuse its existing ownership lease and
-provide actual current context. Inbox operations never open a microphone or hosted connection.
+gaps. Inbox operations never open a microphone or hosted connection.
+The owner CLI reuses its existing ownership lease and offers the generic notice only through a trusted host's
+opt-in choices and the conversation host's in-process pause observation, as described in
+[generic notices at a safe pause](../../docs/milestones/background-work.md#generic-notices-at-a-safe-pause).
 
 ## Integration gaps and unsupported capabilities
 
@@ -438,6 +498,7 @@ provide actual current context. Inbox operations never open a microphone or host
 - **Job grants exist only for tool jobs.** Local callbacks are trusted caller code and run in
   this process. They are not sandboxed and must not block the event loop.
 - **Session runner:** jobs, keys and results live in memory for one session. Independent local
-  work uses the separately approved checkpoint path above; CLI wiring remains absent.
+  work uses the separately approved checkpoint path above; the owner CLI uses it only with an
+  injected trusted host.
 - **No live verification.** Every journey used a synthetic engine session, synthetic voice and
   provider adapters, a synthetic stdio MCP server and a synthetic model worker.

@@ -218,8 +218,31 @@ never queued, held behind a question, retried, spoken, logged or written to a re
 output. Jarvis checks everything again just before the write. Any change during the read
 withholds the output, even a lock followed at once by an unlock: type the command again.
 Result text is untrusted. It is shown between markers, one line at a time, made terminal-safe
-and limited to 64 lines. Jarvis never announces results, so read them with `jobs read`.
+and limited to 64 lines. Jarvis never speaks results; read them with `jobs read`.
 See [background work](milestones/background-work.md#terminal-owner-jobs).
+
+#### Result notices (opt-in trusted hosts only)
+
+A trusted host may also report two current choices: whether you opt in to a notice in this
+terminal, and, separately, whether it may appear when no conversation is open. Without
+the first opt-in, results stay private until `jobs read`. With that opt-in, a job
+that finished in this run can produce one fixed line, `A job result is ready. Type jobs to see
+it.`, with no label, ID or result text:
+
+- During the conversation in which you typed `jobs submit`, only after your latest turn was
+  answered and its audio finished. Never while you speak, while a reply is pending or playing
+  (including the five seconds before “Still waiting for a reply…”), after “stop talking”
+  until a new answered turn, during the idle check-in, during a spoken control, or while any
+  question is open.
+- With no conversation open (standby or ready, not muted), only with the separate offline
+  choice. A later conversation never receives an earlier conversation's notice.
+- Never after a restart, after a lock or revocation for a result from before it, while
+  muted, connecting or shutting down, or with redirected output. Such results stay readable
+  with `jobs read`. When earlier lines have not reached the terminal yet, the notice waits for
+  a later pause. It is written once, directly; it is never queued, repeated or spoken, and it
+  opens no microphone or connection and does not change idle time.
+
+The `jarvis` command supplies no such host, so it shows no notices.
 
 ### Standby
 

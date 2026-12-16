@@ -163,6 +163,49 @@ export interface ConversationDiagnostics {
 /** Called synchronously when a session is invalidated, before any provider close completes. */
 export type SessionEndHook = (session: number) => void;
 
+/**
+ * What the conversation is doing now, for in-process routing of local notices. No text.
+ * Only `ready` (inside a conversation) and `resting` (no conversation) are pauses:
+ * - `shut_down`, `revoking`, `muted`, `connecting`: lifecycle states, never a pause.
+ * - `resting`: no conversation, not muted, standby or disarmed.
+ * - `silent`: connected, the user has not taken a turn yet.
+ * - `user_speaking`: local speech is open.
+ * - `unanswered`: a user turn has no assistant output yet, including the five seconds before
+ *   the waiting notice shows; `waiting`: the same with the notice showing.
+ * - `cancelled`: the wait was cancelled ("stop talking") and no fresh turn followed.
+ * - `check_in`: the idle check-in awaits the user's decision.
+ * - `control`: a spoken control is being applied.
+ * - `assistant_audio`: the answer's audio is queued, audible or not yet confirmed drained.
+ * - `ready`: the latest turn was answered and its audio drained; nothing else is open.
+ */
+export type ConversationPauseKind =
+  | "shut_down"
+  | "revoking"
+  | "muted"
+  | "connecting"
+  | "resting"
+  | "silent"
+  | "user_speaking"
+  | "unanswered"
+  | "waiting"
+  | "cancelled"
+  | "check_in"
+  | "control"
+  | "assistant_audio"
+  | "ready";
+
+/** In-process only: never part of `status`, the event feed or the control socket. */
+export interface ConversationPause {
+  readonly kind: ConversationPauseKind;
+  /** `ready` or `resting`. */
+  readonly safe: boolean;
+  /**
+   * Fresh process-local identity of the connected conversation, or `null`. Created once per
+   * session and retired synchronously when it ends; never derived from the session number.
+   */
+  readonly conversation: symbol | null;
+}
+
 const MAX_LISTENERS = 16;
 const MAX_SESSION_END_HOOKS = 8;
 /** How long shutdown waits for local voice to close: one second past the Linux adapter's own 3 s bound. */
@@ -175,12 +218,18 @@ const VOICE_CLOSE_MS = 4_000;
  */
 interface HostSession {
   readonly id: number;
+  /** Process-local identity, never reused, persisted or transferred to another session. */
+  readonly origin: symbol;
   readonly controls: PhraseControls;
   readonly wait: ReplyWait;
   /** This session reported a typed end of local speech. */
   speechBoundaries: boolean;
   /** When the engine's one local check-in began; only a later fresh turn may answer it. */
   checkInAt: number | undefined;
+  /** Assistant audio for the latest user turn: none yet, audible, or drained. */
+  replyAudio: "none" | "playing" | "drained";
+  /** A spoken control is being published and applied. */
+  applyingControl: boolean;
 }
 
 /**
@@ -363,6 +412,29 @@ export class ConversationHost {
       openWork: snapshot.openWork,
       lastEnd: this.#engine.lastEnd,
       shutDown: this.#shutdown !== undefined,
+    });
+  }
+
+  /** In-process turn observation for local notice routing. No text; status is unchanged. */
+  pause(): ConversationPause {
+    const snapshot = this.#engine.snapshot();
+    const owner = this.#live;
+    const kind: ConversationPauseKind =
+      this.#shutdown !== undefined
+        ? "shut_down"
+        : snapshot.muted || snapshot.state === "muted"
+          ? "muted"
+          : snapshot.state === "active"
+            ? owner === undefined
+              ? "revoking"
+              : turnKind(owner, snapshot.userSpeaking, snapshot.playbackPending)
+            : snapshot.state === "disarmed" || snapshot.state === "standby"
+              ? "resting"
+              : snapshot.state;
+    return Object.freeze({
+      kind,
+      safe: kind === "ready" || kind === "resting",
+      conversation: snapshot.state === "active" ? (owner?.origin ?? null) : null,
     });
   }
 
@@ -587,8 +659,11 @@ export class ConversationHost {
   #openSession(id: number): HostSession {
     const owner: HostSession = {
       id,
+      origin: Symbol("conversation"),
       speechBoundaries: false,
       checkInAt: undefined,
+      replyAudio: "none",
+      applyingControl: false,
       controls: new PhraseControls(
         this.#clock,
         this.#controlCounters,
@@ -639,6 +714,7 @@ export class ConversationHost {
     if (snapshot.userSpeaking || snapshot.playbackPending) {
       return;
     }
+    owner.replyAudio = "none";
     owner.wait.userTurnStarted();
     owner.wait.userTurnEnded();
   }
@@ -674,6 +750,7 @@ export class ConversationHost {
       case "user-speech-started":
         this.#voiceCues?.cancelCue();
         owner.controls.speechStarted();
+        owner.replyAudio = "none";
         owner.wait.userTurnStarted();
         return;
       case "user-speech-ended":
@@ -683,9 +760,11 @@ export class ConversationHost {
         return;
       case "assistant-audible":
         this.#voiceCues?.cancelCue();
+        owner.replyAudio = "playing";
         owner.wait.assistantOutput();
         return;
       case "assistant-drained":
+        owner.replyAudio = "drained";
         return;
     }
   }
@@ -718,14 +797,19 @@ export class ConversationHost {
     if (!this.#isCurrent(owner)) {
       return;
     }
-    this.#emit({ type: "control", session: owner.id, control }, owner);
-    if (!this.#isCurrent(owner)) {
-      return; // a listener already ended this session
-    }
-    if (control === "sleep") {
-      void this.#engine.stop();
-    } else {
-      this.#stopTalking(owner);
+    owner.applyingControl = true;
+    try {
+      this.#emit({ type: "control", session: owner.id, control }, owner);
+      if (!this.#isCurrent(owner)) {
+        return; // a listener already ended this session
+      }
+      if (control === "sleep") {
+        void this.#engine.stop();
+      } else {
+        this.#stopTalking(owner);
+      }
+    } finally {
+      owner.applyingControl = false;
     }
   }
 
@@ -853,5 +937,32 @@ function endCue(reason: EndReason): VoiceCue | undefined {
     case "disarm":
     case "consent_denied":
       return undefined;
+  }
+}
+
+/** The turn state of a connected session; the first matching fact wins. */
+function turnKind(owner: HostSession, userSpeaking: boolean, playbackPending: boolean): ConversationPauseKind {
+  if (owner.applyingControl) {
+    return "control";
+  }
+  if (userSpeaking) {
+    return "user_speaking";
+  }
+  if (playbackPending) {
+    return "assistant_audio";
+  }
+  if (owner.checkInAt !== undefined) {
+    return "check_in";
+  }
+  switch (owner.wait.phase) {
+    case "none":
+      return "silent";
+    case "answered":
+      // Answer text can precede its audio: only a drained reply makes the turn a pause.
+      return owner.replyAudio === "drained" ? "ready" : "assistant_audio";
+    case "unanswered":
+    case "waiting":
+    case "cancelled":
+      return owner.wait.phase;
   }
 }
