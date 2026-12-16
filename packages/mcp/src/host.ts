@@ -1,12 +1,7 @@
-import { createHash } from "node:crypto";
-
 import {
-  checkEngineCompatibility,
-  ENGINE_VERSION,
   type McpServerDeclaration,
   type ModuleLimits,
   type ModuleManifest,
-  parseModuleManifest,
   type RequestedCapability,
 } from "@jarvis/sdk";
 import type {
@@ -20,11 +15,20 @@ import type {
 } from "@jarvis/security";
 
 import { type EndReason, McpConnection } from "./connection.js";
-import { type McpToolOutput, negotiatedVersion, OFFERED_PROTOCOL_VERSION, parseToolOutput, parseToolPage } from "./protocol.js";
-import { normalizeInputSchema, type ObjectSchema, validateArgumentsText } from "./schema.js";
+import {
+  callTool,
+  describeTools,
+  DISCOVERY_TIMEOUT_MS,
+  type DiscoveredTool,
+  effectiveLimits,
+  handshake,
+  listTools,
+  type StdioTransport,
+  stdioServer,
+  type ToolEntry,
+  toolKey,
+} from "./discovery.js";
 
-/** Initialization and discovery together must finish within this time. */
-export const DISCOVERY_TIMEOUT_MS = 10_000;
 /** `tools/list` pages read per discovery. More means a misbehaving server. */
 const MAX_LIST_PAGES = 4;
 /** Servers running at once across every module. */
@@ -63,22 +67,6 @@ export interface ServerStart {
   readonly limits?: ModuleLimits;
 }
 
-/**
- * A tool the server listed and the manifest declares. `fingerprint` covers module, version,
- * server, tool name and the normalized input schema: approve it, not the name. `summary` is
- * the manifest's text, and `inputSchema` descriptions are server text; both are module-written
- * and untrusted.
- */
-export interface DiscoveredTool {
-  readonly identity: ToolIdentity;
-  readonly capability: string;
-  readonly summary: string;
-  readonly inputSchema: ObjectSchema;
-  readonly fingerprint: string;
-  /** `registered`: callable through the executor once a grant covers its capability. */
-  readonly status: "registered" | "needs_approval";
-}
-
 export type StartError =
   | { readonly code: "invalid_manifest" | "incompatible" | "unknown_server" | "already_running" | "capacity" | "aborted" }
   /** The session is older than one this host already serves. */
@@ -115,13 +103,6 @@ export interface McpHostOptions {
   readonly launcher: ModuleLauncher | null;
   /** Told once per server that stops after a successful start, for any reason. */
   readonly onServerEnded?: (event: ServerEnded) => void;
-}
-
-type StdioTransport = Extract<McpServerDeclaration["transport"], { type: "stdio" }>;
-
-interface ToolEntry {
-  readonly discovered: DiscoveredTool;
-  readonly registration: Parameters<ToolExecutor["register"]>[0];
 }
 
 interface RunningServer {
@@ -169,22 +150,11 @@ export class McpHost {
   }
 
   async start(request: ServerStart): Promise<StartResult> {
-    const parsed = parseModuleManifest(request.manifest);
-    if (!parsed.ok) {
-      return failure({ code: "invalid_manifest" });
+    const resolved = stdioServer(request.manifest, request.server);
+    if (typeof resolved === "string") {
+      return failure({ code: resolved });
     }
-    const manifest = parsed.value;
-    if (!checkEngineCompatibility(manifest).compatible) {
-      return failure({ code: "incompatible" });
-    }
-    const declaration = manifest.mcpServers.find((server) => server.id === request.server);
-    if (declaration === undefined) {
-      return failure({ code: "unknown_server" });
-    }
-    const { transport } = declaration;
-    if (transport.type !== "stdio") {
-      return failure({ code: "remote_transport_unsupported" });
-    }
+    const { manifest, declaration, transport } = resolved;
     if (request.signal.aborted) {
       return failure({ code: "aborted" });
     }
@@ -359,91 +329,23 @@ export class McpHost {
       return failure(deadline.aborted ? { code: "timeout" } : { code: "aborted" });
     };
 
-    const initialized = await connection.request(
-      "initialize",
-      { protocolVersion: OFFERED_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "jarvis", version: ENGINE_VERSION } },
-      signal,
-    );
-    if (initialized.kind === "unsent" || initialized.kind === "lost") {
+    const handshaken = await handshake(connection, signal);
+    if (handshaken === "interrupted") {
       return interrupted();
     }
-    if (initialized.kind === "error") {
-      return failure({ code: "handshake_failed" });
+    if (handshaken !== "ok") {
+      return failure({ code: handshaken });
     }
-    if (negotiatedVersion(initialized.result) === null) {
-      return failure({ code: "unsupported_protocol_version" });
+    const listed = await listTools(connection, signal, MAX_LIST_PAGES);
+    if (listed === "interrupted") {
+      return interrupted();
     }
-    connection.notify("notifications/initialized");
-
-    const listed = new Map<string, unknown>();
-    let cursor: string | undefined;
-    const cursors = new Set<string>();
-    for (let page = 0; ; page++) {
-      if (page >= MAX_LIST_PAGES) {
-        return failure({ code: "too_many_pages" });
-      }
-      const response = await connection.request("tools/list", cursor === undefined ? {} : { cursor }, signal);
-      if (response.kind === "unsent" || response.kind === "lost") {
-        return interrupted();
-      }
-      const parsed = response.kind === "result" ? parseToolPage(response.result) : null;
-      if (parsed === null) {
-        return failure({ code: "discovery_failed" });
-      }
-      for (const tool of parsed.tools) {
-        if (listed.has(tool.name)) {
-          return failure({ code: "duplicate_tool" });
-        }
-        listed.set(tool.name, tool.inputSchema);
-      }
-      cursor = parsed.nextCursor;
-      if (cursor === undefined) {
-        break;
-      }
-      if (cursors.has(cursor)) {
-        return failure({ code: "discovery_failed" });
-      }
-      cursors.add(cursor);
+    if (typeof listed === "string") {
+      return failure({ code: listed });
     }
-
-    const declared = new Map(declaration.tools.map((tool) => [tool.name, tool]));
-    for (const name of listed.keys()) {
-      if (!declared.has(name)) {
-        return failure({ code: "undeclared_tool" });
-      }
-    }
-    const limits = effectiveLimits(manifest.limits, request.limits);
-    const tools: ToolEntry[] = [];
-    for (const [name, rawSchema] of listed) {
-      const tool = declared.get(name);
-      const capability = tool === undefined ? undefined : capabilities.get(tool.capability);
-      const inputSchema = normalizeInputSchema(rawSchema);
-      if (tool === undefined || capability === undefined) {
-        return failure({ code: "undeclared_tool" });
-      }
-      if (inputSchema === null) {
-        return failure({ code: "unsupported_schema" });
-      }
-      const identity: ToolIdentity = Object.freeze({ module: manifest.id, version: manifest.version, server: declaration.id, tool: name });
-      const discovered: DiscoveredTool = {
-        identity,
-        capability: capability.id,
-        summary: tool.summary,
-        inputSchema,
-        fingerprint: fingerprint(identity, inputSchema),
-        status: "needs_approval",
-      };
-      tools.push({
-        discovered,
-        registration: {
-          identity,
-          capability,
-          target: { kind: "local" },
-          limits,
-          // MCP arguments arrive as bounded JSON text; see validateArgumentsText.
-          validateArguments: (input) => validateArgumentsText(inputSchema, input),
-        },
-      });
+    const tools = describeTools(manifest, declaration, listed, effectiveLimits(manifest.limits, request.limits));
+    if (typeof tools === "string") {
+      return failure({ code: tools });
     }
     const missing = declaration.tools.map((tool) => tool.name).filter((name) => !listed.has(name));
     // Closed, replaced by a newer session or ended while discovery awaited: register nothing.
@@ -530,26 +432,7 @@ export class McpHost {
       // The executor's registration does not match what this process offers: never send.
       return { applied: false, code: "tool_unavailable" };
     }
-    const response = await connection.request("tools/call", { name: tool.tool, arguments: invocation.arguments }, signal);
-    switch (response.kind) {
-      case "unsent":
-        return { applied: false, code: "server_unavailable" };
-      case "lost":
-        // Sent without an answer: the effect may have happened. The executor records `unknown`.
-        throw new Error("no response");
-      case "error":
-        // No JSON-RPC error proves the tool did not run (an internal or server-defined error
-        // may follow an effect), so the outcome is unknown and needs reconciliation.
-        throw new Error("error response");
-      case "result": {
-        const output: McpToolOutput | null = parseToolOutput(response.result);
-        if (output === null) {
-          connection.terminate("protocol_violation");
-          throw new Error("malformed result");
-        }
-        return { applied: true, result: output };
-      }
-    }
+    return callTool(connection, tool.tool, invocation.arguments, signal);
   }
 
   // Lifecycle -----------------------------------------------------------------------------
@@ -613,25 +496,4 @@ function failure(error: StartError): StartResult {
 
 function serverKey(module: string, server: string): string {
   return `${module}\u0000${server}`;
-}
-
-function toolKey(identity: Pick<ToolIdentity, "module" | "server" | "tool">): string {
-  return `${identity.module}\u0000${identity.server}\u0000${identity.tool}`;
-}
-
-/** SHA-256 over the tool identity and its normalized schema, whose key order is fixed. */
-function fingerprint(identity: ToolIdentity, inputSchema: ObjectSchema): string {
-  const text = JSON.stringify([identity.module, identity.version, identity.server, identity.tool, inputSchema]);
-  return createHash("sha256").update(text, "utf8").digest("hex");
-}
-
-function effectiveLimits(requested: ModuleLimits, policy: ModuleLimits | undefined): ModuleLimits {
-  if (policy === undefined) {
-    return requested;
-  }
-  return {
-    callTimeoutSeconds: Math.min(requested.callTimeoutSeconds, policy.callTimeoutSeconds),
-    maxResultBytes: Math.min(requested.maxResultBytes, policy.maxResultBytes),
-    maxConcurrentCalls: Math.min(requested.maxConcurrentCalls, policy.maxConcurrentCalls),
-  };
 }

@@ -63,6 +63,12 @@ its one local implementation. The executor binds the tool only when all of these
 local target. Local transport alone is never enough. A tool can have one live binding
 (`busy`), and the executor holds at most 16.
 
+With one argument, `bindIndependentTool` uses an existing registration. A host enabling a
+new tool can pass its `ToolRegistration` as the second argument. The executor checks the
+same declaration and limits, then adds the registration and binding together. An existing
+key or full binding table returns `busy`. An invalid registration, a different tool key or
+a full registry returns `registration_refused`. A refusal leaves both tables unchanged.
+
 The public binding exposes only its frozen `definition` and `close()`. It has no grant or
 execution methods. Pass that exact binding to `IndependentJobRunner.open({ tool, ... })`.
 Only one live runner can attach, and copying the definition does not copy the binding.

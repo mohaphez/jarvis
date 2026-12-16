@@ -1,9 +1,8 @@
 export { CANCEL_GRACE_MS, CLOSE_GRACE_MS, type EndReason } from "./connection.js";
+export { DISCOVERY_TIMEOUT_MS, type DiscoveredTool } from "./discovery.js";
 export { MAX_FRAME_BYTES } from "./framing.js";
 export {
-  DISCOVERY_TIMEOUT_MS,
   McpHost,
-  type DiscoveredTool,
   type McpHostOptions,
   type ServerEnded,
   type ServerReference,
@@ -11,5 +10,17 @@ export {
   type StartError,
   type StartResult,
 } from "./host.js";
+export {
+  OfflineMcpTool,
+  type OfflineDiscovery,
+  type OfflineDiscoveryError,
+  type OfflineDiscoveryResult,
+  type OfflineEnableRefusal,
+  type OfflineEnableResult,
+  type OfflinePeer,
+  type OfflinePeerLink,
+  type OfflineToolReview,
+  type OfflineToolStatus,
+} from "./offline.js";
 export { SUPPORTED_PROTOCOL_VERSIONS, type McpToolOutput } from "./protocol.js";
 export type { ObjectSchema, SchemaNode } from "./schema.js";
