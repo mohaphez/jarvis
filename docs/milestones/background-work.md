@@ -1,6 +1,61 @@
 # Independent jobs, result delivery and memory
 
-**M4, M5 and M7 · independent jobs and private inbox library implemented, synthetic evidence only · checked December 16, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed, retain a bounded result, expose metadata and optionally offer one generic local notice. The [terminal client](../typescript-cli.md) does not yet expose these interfaces. Production notices, external tools and memory remain unsupported.
+**M4, M5 and M7 · independent jobs, private inbox library and terminal owner commands implemented, synthetic evidence only · checked December 16, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed, retain a bounded result, expose metadata and optionally offer one generic local notice. The [terminal client](../typescript-cli.md#background-jobs-trusted-hosts-only) exposes it through owner-only `jobs` commands, but only when an embedding application injects a trusted lock-state host. The production `jarvis` command has none, so jobs stay unavailable there. Production lock monitoring, notices, external tools and memory remain unsupported.
+
+## Terminal owner jobs
+
+[`OwnerJobs`](../../apps/cli/src/owner-jobs.ts) is the only CLI consumer. It holds the single
+jobs grammar used by both `help` and dispatch, the fixed proposal and every job text. The
+[owner](../../apps/cli/src/owner.ts) routes lines whose first word is `jobs` to it. Session
+commands and the control-socket contract are unchanged, so no job command, field or result
+crosses the socket.
+
+Facts come from the optional [`TrustedJobHost` port](../../apps/cli/src/ports.ts): one fixed
+read-only adapter, a synchronous `available()` sample, and `subscribe(listener)`. The host
+calls the listener with `changed`, `locked`, `revoked`, `private` or `emergency_stop` before
+the change applies. `main.ts` supplies no host. With no host, the CLI refuses explicitly.
+When standard output is redirected, the host cannot be subscribed or sampled, or the host
+reports no access, the CLI refuses before reading storage. An invalid adapter is rejected before storage.
+
+Lifecycle: dormant, opening, open, stopping, closed. The first explicit command subscribes,
+checks access and opens one `IndependentJobRunner` under the process's existing profile lease
+and normalized profile path. Overlapping commands are refused. A lock, revocation or
+private transition invalidates disclosure, withdraws any job question, increments the
+lifecycle and calls `stop("locked" | "revoked")`. The next command after access returns
+reopens. An open that finishes after access ended is stopped, never used. An emergency stop
+closes jobs for the run. Shutdown invalidates synchronously when it is requested, stops the
+runner and waits for it before the owner releases the profile. Voice sleep, idle closure and
+`stop` never stop independent work.
+
+Disclosure facts are host access, mute, any question being prepared or open, a usage or job
+read during a question, owner shutdown and the runner lifecycle. Each change calls
+`OwnerJobs.invalidate()` before it applies, which also calls `runner.invalidateDisclosure()`.
+Commands capture the revision after their confirmation and recheck everything at the single
+output point after all waits. Private output never enters [`Screen`](../../apps/cli/src/screen.ts)'s
+held lines or the [`TerminalOutput`](../../apps/cli/src/output.ts) retry queue. `writeNow`
+makes one nonblocking write on the terminal's own description only when nothing is queued
+or in flight. A pipe, file, closed or busy output refuses. A partial write is reported and
+its remainder dropped. The earliest applicable content or metadata deadline bounds a list:
+if any included entry expires before output, the entire stale response is withheld.
+
+Questions share the owner's single slot and its serialized fresh-input barrier. A job
+question requires the exact typed word (`approve`, `show`, `cancel` or `delete`). The owner
+accepts an answer only after writing the complete question directly to the terminal. Microphone
+and connection questions take priority and withdraw it. The controller keeps the confirmation's
+abort signal through the last wait. Before approval, read, cancellation or deletion it checks
+the host, the terminal and that signal together. Host changes, mute, stop and shutdown withdraw
+the answer even if it was just typed. Restoring access requires a fresh command and answer.
+During any question, a `jobs` line is refused without parsing, and pasted answers after it
+are drained like `usage`. Approval comes
+only from the runner's `approve` callback for the frozen intent and is never stored. Jobs
+never call `interact`, open capture or a connection, change voice limits or show automatic
+notices. `onInboxReady` and `offerNotice` stay unused.
+
+Extension point: a trusted application with a real lock monitor implements `TrustedJobHost`
+and passes it to `runCli`. Automatic notices additionally need positive unlock evidence, a
+safe-pause signal, an opt-in and a sink that proves immediate emission. Changing the fixed
+proposal, adding inputs, adding a second adapter or exposing jobs on the socket needs a new
+design decision.
 
 ## Implemented local checkpoint interface
 
@@ -173,6 +228,38 @@ Claim work atomically, call the tool outside the transaction, then settle once a
 
 ## Verification
 
+**PASS, synthetic terminal owner journeys:** the compiled `runCli` in a disposable
+PTY with offline voice/provider doubles and an injected trusted host covered the following:
+
+- Approved one job during a conversation, then voice slept. Two completions resolved one result.
+  Two explicit reads and a reopen showed it with one dispatch, one connection and close, no
+  `interact` and no automatic text.
+- Today, yesterday, ISO-day, topic, mixed-case, ambiguous and malformed lookups.
+- Denial, approval text pasted before the barrier, `usage`, overlong input and `jobs` during a
+  job question, and stop withdrawal.
+- Deletion, cancellation after dispatch (unknown, late result rejected, new jobs blocked) and a
+  restart with expired content and no dispatch. Another profile saw nothing.
+- Loss of host availability during a delete question left the result intact. When mute or
+  stop ran after the answer but before deletion began, a fresh read still showed the result.
+  A new delete confirmation removed it. Mute also withdrew pending approvals, reads and
+  cancellations without stopping work that had already started.
+- Lock then unlock, mute or a busy terminal at the output point withheld data. Locked,
+  unobservable and invalid hosts refused without storage. A lock during opening released the
+  lease for a later reopen.
+- Redirect stdout or pause PTY output before `jobs submit`, then type `approve`. Neither
+  run showed a proposal, dispatched an operation or created a checkpoint. Advancing time
+  past retention during output preparation withheld the stale job list. Emergency stop
+  prevented reopening even when the host was already locked and no runner had opened.
+- Triggering a wake while a job question was open withdrew it. Denying microphone access
+  left the single start available, with no job or connection. Only `process` and `always`
+  rearmed. Idle closure stayed at 10 seconds with work running.
+- Without a host, `help` omitted jobs and refusals were explicit. Voice still worked and no
+  checkpoint was created.
+
+The original consent replay exited 0 with both questions preserved for `jobs`, `usage`, an
+exact job ID, mixed case and spacing, an unknown subcommand and uppercase `JOBS`, with zero
+adapter operations and no saved permission. At the accepted base, `jobs` exited 1.
+
 **PASS, synthetic Linux library journey:** built the real agents/core/security/configuration
 packages, acquired an exclusive disposable profile owner, started one synthetic voice session
 and delayed a separately approved local lookup. Voice closed once; its session-owned job was
@@ -231,19 +318,20 @@ process exit reopened `uncertain` with no repeat. Content expiry hid text and bl
 and metadata expiry sealed the unresolved operation. No read or recovery approved or
 dispatched work.
 
-**NOT VERIFIED:** forced OS termination at other boundaries,
+**NOT VERIFIED:** a real lock monitor or any production job host, partial writes on a full terminal,
+forced OS termination at other boundaries,
 physical devices, live providers, cross-platform or alternate-runtime-root coordination,
 power-loss durability, production notifications, private speech, memory recall and performance targets
 across 30 attempts. M5 has focused offline evidence; it is not a complete M5/M7/M11 release gate.
 No repository test cases were added. Boundary/concurrency evidence goes to the later reviewed
 test phase; integration and the final full-suite gate remain coordinator-owned.
 
-## Next consumer and unsupported operations
+## Unsupported operations
 
-The next owner CLI consumes `lookup`, `readResult`, `onInboxReady` and `offerNotice` with the
-existing owner lease and trusted context. It must keep its original voice lifecycle and never
-infer an OS unlock decision. Inspection alone never means delivered. There is no CLI job
-dispatch, production result announcement, automatic microphone/provider
-activation, external tool/model adapter, persistent grant, reconciliation/reset, memory archive
-or history search. The host must continue to wire independent lock/revocation/shutdown signals;
-normal conversation needs no checkpoint and keeps its existing lifecycle.
+The terminal owner consumes `start`, `lookup`, `readResult`, `cancel`, `delete` and `stop`
+with the existing owner lease. It never infers an OS unlock decision. The following remain
+unsupported: a production lock monitor or job host, automatic or spoken result
+announcements (`onInboxReady` and `offerNotice` are unused), automatic microphone or provider
+activation, inputs or a second adapter, external tool or model adapters, persistent grants,
+reconciliation or reset of unknown work, memory archive and history search. Normal
+conversation needs no checkpoint and keeps its lifecycle.

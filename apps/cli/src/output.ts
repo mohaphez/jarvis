@@ -1,4 +1,4 @@
-import { constants, openSync, write } from "node:fs";
+import { constants, openSync, write, writeSync } from "node:fs";
 
 import { hasControlCharacters } from "@jarvis/sdk";
 
@@ -6,6 +6,11 @@ import { hasControlCharacters } from "@jarvis/sdk";
 const MAX_QUEUED_BYTES = 64 * 1024;
 /** Retry delay after a nonblocking descriptor reported that it is full. */
 const RETRY_MS = 25;
+/** Largest private block written in one direct attempt. */
+const MAX_DIRECT_BYTES = 8 * 1024;
+
+/** A direct attempt wrote everything, part of it (the rest is dropped) or nothing. */
+export type DirectWrite = "written" | "partial" | "refused";
 
 /** Standard output or error as Node provides it. */
 export interface OutputStream extends NodeJS.WritableStream {
@@ -42,6 +47,8 @@ export class TerminalOutput {
    */
   readonly available: boolean;
   readonly #writeChunk: ChunkWriter;
+  /** The separate nonblocking terminal description, or `null` for a pipe, a file or a failed reopen. */
+  readonly #terminal: number | null;
   readonly #queue: Buffer[] = [];
   readonly #drained: (() => void)[] = [];
   #queuedBytes = 0;
@@ -51,6 +58,7 @@ export class TerminalOutput {
   constructor(stream: OutputStream) {
     this.interactive = stream.isTTY === true;
     const terminal = this.interactive ? reopenNonblocking(stream.fd) : null;
+    this.#terminal = terminal;
     this.available = !this.interactive || terminal !== null;
     if (this.interactive) {
       this.#closed = terminal === null;
@@ -95,6 +103,33 @@ export class TerminalOutput {
 
   line(text = ""): void {
     this.write(`${text}\n`);
+  }
+
+  get privateTerminal(): boolean {
+    return this.#terminal !== null && !this.#closed;
+  }
+
+  /**
+   * One immediate nonblocking attempt for private text, outside the queue. Only an open
+   * terminal with nothing queued or in flight accepts it; a pipe, file, closed or busy output
+   * refuses. Nothing is retried or queued: after a partial write the rest is dropped.
+   */
+  writeNow(text: string): DirectWrite {
+    const terminal = this.#terminal;
+    const bytes = Buffer.from(text, "utf8");
+    if (terminal === null || this.#closed || this.#writing || this.#queue.length > 0 || bytes.length === 0 || bytes.length > MAX_DIRECT_BYTES) {
+      return "refused";
+    }
+    let written: number;
+    try {
+      written = writeSync(terminal, bytes, 0, bytes.length, null);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EAGAIN") {
+        this.#close();
+      }
+      return "refused";
+    }
+    return written === bytes.length ? "written" : written === 0 ? "refused" : "partial";
   }
 
   /** Resolves `true` once everything queued was written, or `false` at the deadline. */

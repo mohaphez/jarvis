@@ -7,7 +7,7 @@
 ## What it does and does not do
 
 - Jarvis talks. It answers questions, keeps track of the current conversation for follow-ups and helps with language questions.
-- It cannot browse, sign in to or read any account, remember earlier conversations, set timers or run any action or tool. Modules, jobs and MCP servers are not part of this client yet.
+- It cannot browse, sign in to or read any account, remember earlier conversations, set timers or run any action or tool. Modules and MCP servers are not part of this client yet. The terminal-only [background jobs](#background-jobs-trusted-hosts-only) exist only when an embedding application supplies a trusted lock-state host; the `jarvis` command does not, so jobs are unavailable there.
 - Local microphone use, wake standby and each exact hosted destination have separate permission questions. Choose `once`, `process` (until Jarvis stops), `always` for that one scope, or `deny`. Legacy `yes` remains temporary. Only `always` is saved, and saved choices can be inspected and revoked.
 - Conversation text is shown in the terminal only when standard output is a terminal. It is never written to a file, pipe or log, and Jarvis keeps no recording.
 
@@ -157,11 +157,69 @@ If input cannot be refreshed, the question stays pending and replies remain bloc
 or denies the question, and there is no automatic retry loop. The original deadline and
 urgent controls or EOF still cancel it.
 
+A `jobs` command typed during either question, in any case or spacing and with any arguments,
+is refused the same way: its arguments are not read, nothing is opened or started, pasted
+answers after it are discarded, and the question keeps its original deadline.
+
 The final allowed session keeps its normal deadlines. After it ends, standby is off and
 further starts or standby requests refuse before permission prompts or provider work.
 Unmute cannot restore the spent allowance. Saved choices remain unchanged. These counts
 are not charged calls, and no confirmed monetary totals or zero-cost claim are available.
 Reasoning and job budgets are separate. See [voice usage](milestones/voice-usage.md).
+
+### Background jobs (trusted hosts only)
+
+`jobs` commands let the profile owner approve one fixed local lookup, let it finish after the
+conversation ends, and read its result later in the same terminal. They need facts the
+`jarvis` command cannot supply: a trusted host must report that this computer is unlocked,
+unrevoked and not private, report every change before it applies, and provide the single
+read-only adapter. Linux has no such lock monitor here. Without one, `help` does not list jobs
+and every `jobs` command answers that jobs are not available, before reading storage or
+starting work. Redirecting standard output also disables jobs, even with a trusted host.
+No flag, environment variable, setting, provider, module or control-socket
+request can enable them. Offline journeys inject the host through `CliPorts.jobs`.
+
+| Command | Effect |
+| --- | --- |
+| `jobs` | List this profile's jobs: metadata only, newest first, at most 8 rows. |
+| `jobs status <job-id>` | One job's state, adapter and version, dates and result availability. Works when the list is truncated. |
+| `jobs topic <label>` | Jobs whose short label contains the code. Jarvis lists up to 8 matches with IDs and never picks one for you. |
+| `jobs day today\|yesterday\|YYYY-MM-DD` | Jobs created on that calendar day in the local time zone. |
+| `jobs read <result-id>` | After a fresh `show`, display one kept result. |
+| `jobs cancel <job-id>` | After a fresh `cancel`, cancel a job that awaits approval or is running. |
+| `jobs delete <job-id>` | After a fresh `delete`, remove the kept result; minimal metadata stays until it expires. |
+| `jobs submit` | Propose the host's fixed lookup. It runs once only after a fresh `approve`. |
+| `jobs help` | Show these commands. |
+
+The first word must be `jobs`; case and spacing are ignored. Other subcommands, missing or
+extra arguments and malformed IDs are refused locally. Nothing typed is
+passed to the adapter: the proposal has no inputs.
+
+The proposal shows its purpose, adapter and version, one dispatch, the deadline (60 seconds
+for approval and work), retention (result text up to 24 hours, metadata up to 7 days, in this
+profile only), and what sleep, cancel and quit do. Each question needs fresh typed input. Text
+pasted before the prompt is discarded, and anything except the exact word declines. A blank
+line, a timeout, `stop`, `mute`, `quit` or any microphone or connection question withdraws
+it without approval. Jarvis checks again before acting. If the host becomes unavailable or
+you mute before the action starts, the old answer no longer counts, even after you unmute.
+Type the command again to get a new question. If the terminal cannot display the full proposal and question immediately,
+Jarvis declines rather than accepting a blind answer. Approval covers that one job only and is never saved.
+
+Saying “sleep”, typing `stop` and idle closure end only the conversation. The job keeps
+running and opens no connection or microphone, and it does not refresh idle time. `jobs
+cancel` cancels it. Quitting Jarvis, a lock, lost permission and private mode cancel it too.
+An emergency stop turns jobs off for the rest of the run. Work that was already sent and then
+cancelled or interrupted stays `outcome unknown`. Jarvis never retries it, and it blocks new
+jobs until a later version can reconcile it.
+
+Job information is written only to an interactive terminal, in one direct nonblocking attempt
+when no question is open, the microphone is not muted and no other output is pending. It is
+never queued, held behind a question, retried, spoken, logged or written to a redirected
+output. Jarvis checks everything again just before the write. Any change during the read
+withholds the output, even a lock followed at once by an unlock: type the command again.
+Result text is untrusted. It is shown between markers, one line at a time, made terminal-safe
+and limited to 64 lines. Jarvis never announces results, so read them with `jobs read`.
+See [background work](milestones/background-work.md#terminal-owner-jobs).
 
 ### Standby
 

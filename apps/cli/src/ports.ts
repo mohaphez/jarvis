@@ -1,3 +1,4 @@
+import type { IndependentLocalAdapter } from "@jarvis/agents";
 import type { ProviderDestination } from "@jarvis/configuration";
 import type { ConsentBoundCredentials, ProviderSource, VoiceSource } from "@jarvis/conversation";
 import type { WakeOption } from "@jarvis/voice";
@@ -9,6 +10,27 @@ import type { TerminalOutput } from "./output.js";
 export interface CredentialStore extends ConsentBoundCredentials {
   store(destination: ProviderDestination, secret: string, signal: AbortSignal): Promise<void>;
   remove(destination: ProviderDestination, signal: AbortSignal): Promise<void>;
+}
+
+/**
+ * A change the trusted job host reports synchronously, before the fact changes. `changed`
+ * covers any other fact the host owns, such as an unlock or a new grant. The other values end
+ * job access: running and pending work is cancelled and nothing more is shown.
+ */
+export type JobHostChange = "changed" | "locked" | "revoked" | "private" | "emergency_stop";
+
+/**
+ * Optional facts from a trusted embedder that can observe the desktop, for the terminal-only
+ * `jobs` commands. `main.ts` supplies none: Linux has no lock monitor here, so jobs stay
+ * unavailable in the production command. Nothing typed, configured or sent can supply it.
+ */
+export interface TrustedJobHost {
+  /** The one fixed local read-only computation. Never module code, a shell, a provider or the network. */
+  readonly adapter: IndependentLocalAdapter;
+  /** Synchronous read-only sample: literal `true` only while unlocked, unrevoked and not private. */
+  available(): boolean;
+  /** Report every change synchronously before it applies. Returns the unsubscribe function. */
+  subscribe(listener: (change: JobHostChange) => void): () => void;
 }
 
 /**
@@ -27,4 +49,6 @@ export interface CliPorts {
   readonly credentials: () => CredentialStore;
   readonly voice: (wake: WakeOption) => VoiceSource;
   readonly providers: (credentials: CredentialStore) => ProviderSource;
+  /** Absent in production. See `TrustedJobHost`. */
+  readonly jobs?: TrustedJobHost;
 }

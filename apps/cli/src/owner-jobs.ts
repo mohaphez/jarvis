@@ -1,0 +1,724 @@
+import { randomUUID } from "node:crypto";
+
+import {
+  INDEPENDENT_JOB_LIMITS,
+  IndependentJobError,
+  IndependentJobRunner,
+  type IndependentInboxEntry,
+  type IndependentInboxLookup,
+  type IndependentInboxQuery,
+  type IndependentIntent,
+  type IndependentRetainedResult,
+  type IndependentStart,
+} from "@jarvis/agents";
+import type { ProfileOwnership } from "@jarvis/security";
+
+import { type DirectWrite, terminalSafe } from "./output.js";
+import type { JobHostChange, TrustedJobHost } from "./ports.js";
+
+/**
+ * The only proposal this CLI makes: the host's fixed adapter, once, with no inputs, so
+ * nothing typed reaches it. Retention is explicit and shown before approval.
+ */
+const LOOKUP = Object.freeze({
+  label: "lookup",
+  runMs: INDEPENDENT_JOB_LIMITS.maxTimeoutMs,
+  contentMs: INDEPENDENT_JOB_LIMITS.maxContentMs,
+  metadataMs: INDEPENDENT_JOB_LIMITS.maxMetadataMs,
+  resultBytes: 1024,
+});
+/** Rows a lookup shows; an exact `jobs status <job-id>` still finds a row beyond them. */
+const VISIBLE_ROWS = 8;
+/** Lines of one result shown; its bytes are already bounded by the runner. */
+const RESULT_LINES = 64;
+/** Longest wait for ordinary queued lines before the single private attempt. */
+const SETTLE_MS = 250;
+const LIVE_STATES: ReadonlySet<IndependentInboxEntry["state"]> = new Set(["approving", "claimed"]);
+const HOUR_MS = 60 * 60 * 1000;
+
+/** Lifecycle of the one lazily opened runner under this process's profile lease. */
+type Phase = "dormant" | "opening" | "open" | "stopping" | "closed";
+
+/** The single grammar: `help` and dispatch both read this table. */
+const GRAMMAR = {
+  "": { usage: "jobs", args: 0, text: "List this profile's jobs: metadata only." },
+  status: { usage: "jobs status <job-id>", args: 1, text: "One job's state, source, dates and result availability." },
+  topic: { usage: "jobs topic <label>", args: 1, text: "Jobs whose short label contains this code." },
+  day: { usage: "jobs day today|yesterday|YYYY-MM-DD", args: 1, text: "Jobs created on that local calendar day." },
+  read: { usage: "jobs read <result-id>", args: 1, text: "Show one kept result here after you confirm. Never spoken." },
+  cancel: { usage: "jobs cancel <job-id>", args: 1, text: "Cancel a job awaiting approval or running, after you confirm." },
+  delete: { usage: "jobs delete <job-id>", args: 1, text: "Delete a job's kept result after you confirm." },
+  submit: { usage: "jobs submit", args: 0, text: "Propose the host's fixed local lookup. It runs only if you approve it." },
+  help: { usage: "jobs help", args: 0, text: "Show these commands." },
+} as const;
+
+type JobVerb = keyof typeof GRAMMAR;
+
+interface JobsRequest {
+  readonly verb: JobVerb;
+  readonly argument: string;
+}
+
+export const JOB_TEXT = {
+  duringQuestion: "That jobs command was not run: a question is open. Answer it after the prompt reappears, then type the command again.",
+  unsupported:
+    "Jobs are not available in this Jarvis. They require a writable terminal and a trusted host that confirms this computer is unlocked and not private. Nothing was read or started.",
+  waitForQuestion: "Jobs commands wait until no question is open and the microphone is not muted. Nothing was read or started.",
+  busy: "Another jobs command is still running. Nothing new was started.",
+  unavailable: "Jobs are unavailable now: the trusted host reports a locked, revoked or private state, or cannot be checked. Nothing was read or started.",
+  closed: "Jobs are off for the rest of this run. Nothing was read or started.",
+  withheld: "Nothing was shown: the state changed while the job information was being prepared. Type the command again.",
+  withdrawn: "That confirmation is no longer valid. Type the jobs command again.",
+  notShown: "Nothing was shown: the terminal was not ready for private output. Type the command again.",
+  partial: "The private output was interrupted; the rest was not shown. Type the command again to see all of it.",
+  noResult: "No kept result with that ID in this profile. It may have expired or been deleted; nothing was rerun.",
+  noJob: "No job with that ID in this profile. Nothing was changed.",
+  notLive: "That job is not awaiting approval or running. Nothing was changed.",
+  cancelled: "The job was cancelled. If it had already been sent, its outcome stays unknown and it is never retried.",
+  notCancelled: "The job had already ended. Nothing was changed.",
+  deleted: "The job's kept result was deleted. Minimal metadata remains until it expires so the job is never repeated.",
+  notDeleted: "Nothing was deleted: this profile has no saved record for that job, or the change could not be saved.",
+  invalid: "That argument is not valid. Type jobs help.",
+  storageBusy: "Job storage is busy. Try again shortly.",
+  storage: "Job storage could not be read or saved. Nothing was rerun or reset; conversation is unaffected.",
+  failed: "That jobs command failed. Nothing was rerun; conversation is unaffected.",
+} as const;
+
+const OPEN_FAILURE: Readonly<Record<IndependentJobError["code"], string>> = {
+  invalid: "The trusted job host supplied an invalid adapter, so jobs stay off. Nothing was started.",
+  ownership: "Jobs need this Jarvis to keep owning the profile. Nothing was started.",
+  corrupt: "Saved jobs are unreadable, so jobs stay off. The file was left unchanged; conversation is unaffected.",
+  storage: JOB_TEXT.storage,
+  busy: JOB_TEXT.storageBusy,
+  closed: JOB_TEXT.unavailable,
+};
+
+const START_REFUSAL: Readonly<Record<Extract<IndependentStart, { ok: false }>["reason"], string>> = {
+  invalid: "The job proposal was rejected as invalid. Nothing was run.",
+  closed: JOB_TEXT.unavailable,
+  capacity: "Too many jobs are open or kept. Cancel or delete one first. Nothing was run.",
+  conflict: "That job already exists. Nothing new was run.",
+  reconcile_required:
+    "An earlier job has an unknown outcome, so new jobs stay blocked. This version cannot reconcile it. Nothing was run.",
+  denied: "Jobs are not permitted now: the host reports a locked, revoked or private state. Nothing was run.",
+  reentrant: JOB_TEXT.busy,
+};
+
+const STOP_REASON: Readonly<Record<Exclude<JobHostChange, "changed">, "locked" | "revoked" | "emergency_stop">> = {
+  locked: "locked",
+  revoked: "revoked",
+  private: "revoked",
+  emergency_stop: "emergency_stop",
+};
+
+/** A trusted confirmation question. Its text comes from this file only, never a result or model. */
+export interface JobQuestion {
+  readonly lines: readonly string[];
+  readonly prompt: string;
+  /** The single typed word that confirms; anything else declines. */
+  readonly word: string;
+  readonly accepted: string;
+  readonly declined: string;
+  readonly withdrawn: string;
+}
+
+/** What the owner terminal lends the controller. */
+export interface JobsTerminal {
+  /** No question is open or being prepared, the microphone is not muted and Jarvis is not stopping. */
+  disclosable(): boolean;
+  /** An ordinary line, for text without job data. */
+  line(text: string): void;
+  /** Fresh typed confirmation through the owner's single question slot. */
+  confirm(question: JobQuestion, signal: AbortSignal): Promise<boolean>;
+  drained(ms: number): Promise<boolean>;
+  /** One direct attempt for job data, never queued. */
+  showPrivate(texts: readonly string[]): DirectWrite;
+}
+
+export interface OwnerJobsOptions {
+  readonly host: TrustedJobHost | undefined;
+  /** The process's own profile lease and the exact profile spelling it is bound to. */
+  readonly ownership: ProfileOwnership;
+  readonly profilePath: string;
+}
+
+/** `jobs` with any arguments: a complete first word, any case or spacing. */
+export function isJobsCommand(text: string): boolean {
+  return words(text)[0] === "jobs";
+}
+
+/**
+ * Terminal-only jobs for the profile owner. One runner opens lazily under the owner's lease
+ * once the trusted host reports access, and stops before that lease is released.
+ *
+ * Every disclosure fact (host access, mute, open or pending questions, the runner lifecycle)
+ * changes through `invalidate`, which also invalidates the runner's in-flight reads. A
+ * command captures the revision before each wait and writes only if it is still current.
+ */
+export class OwnerJobs {
+  readonly #host: TrustedJobHost | null;
+  readonly #ownership: ProfileOwnership;
+  readonly #profilePath: string;
+  readonly #terminal: JobsTerminal;
+  #phase: Phase = "dormant";
+  #runner: IndependentJobRunner | null = null;
+  #opening: Promise<IndependentJobRunner | IndependentJobError["code"]> | null = null;
+  #stopping: Promise<void> | null = null;
+  #closing: Promise<void> = Promise.resolve();
+  /** Advanced when access ends: an open that finishes afterwards is stopped, never used. */
+  #lifecycle = 0;
+  #revision = 0;
+  #emergency = false;
+  #shutDown = false;
+  /** `undefined` before first use, `null` when the host could not be subscribed. */
+  #unsubscribe: (() => void) | null | undefined;
+  #busy = false;
+  /** Aborts open confirmations when access ends. */
+  #questions = new AbortController();
+
+  constructor(options: OwnerJobsOptions, terminal: JobsTerminal) {
+    this.#host = options.host ?? null;
+    this.#ownership = options.ownership;
+    this.#profilePath = options.profilePath;
+    this.#terminal = terminal;
+  }
+
+  /** Help lines, only when a trusted host exists. */
+  helpLines(): string[] {
+    return this.#host === null ? [] : Object.values(GRAMMAR).map((rule) => `  ${rule.usage.padEnd(37)} ${rule.text}`);
+  }
+
+  /** Call synchronously before any disclosure fact changes. No I/O. */
+  invalidate(): void {
+    this.#revision++;
+    this.#runner?.invalidateDisclosure();
+  }
+
+  withdrawQuestion(): void {
+    const previous = this.#questions;
+    this.#questions = new AbortController();
+    previous.abort();
+  }
+
+  /** A typed `jobs` line while no question is open. */
+  command(text: string): void {
+    void this.#command(text).catch(() => {
+      this.#terminal.line(JOB_TEXT.failed);
+    });
+  }
+
+  /** Shutdown: end access at once; `closed` settles after the runner drained. Idempotent. */
+  close(): void {
+    if (this.#shutDown) {
+      return;
+    }
+    this.#shutDown = true;
+    this.#end();
+    this.#phase = "closed";
+    try {
+      this.#unsubscribe?.();
+    } catch {
+      // The host's own unsubscribe failure cannot keep jobs open.
+    }
+    this.#unsubscribe = null;
+    const runner = this.#runner;
+    this.#runner = null;
+    const pending: Promise<unknown>[] = [this.#opening, this.#stopping, runner?.stop("shutdown")].flatMap((promise) =>
+      promise === null || promise === undefined ? [] : [promise.catch(() => undefined)],
+    );
+    this.#closing = Promise.all(pending).then(() => undefined);
+  }
+
+  get closed(): Promise<void> {
+    return this.#closing;
+  }
+
+  async #command(text: string): Promise<void> {
+    if (this.#host === null) {
+      this.#terminal.line(JOB_TEXT.unsupported);
+      return;
+    }
+    const request = parseJobs(text);
+    if (typeof request === "string") {
+      this.#terminal.line(request);
+      return;
+    }
+    if (request.verb === "help") {
+      this.#terminal.line("Job commands (this terminal only):");
+      for (const line of this.helpLines()) {
+        this.#terminal.line(line);
+      }
+      return;
+    }
+    if (this.#busy) {
+      this.#terminal.line(JOB_TEXT.busy);
+      return;
+    }
+    if (!this.#terminal.disclosable()) {
+      this.#terminal.line(JOB_TEXT.waitForQuestion);
+      return;
+    }
+    this.#busy = true;
+    let runner: IndependentJobRunner | null = null;
+    try {
+      const revision = this.#revision;
+      const opened = await this.#ensure();
+      if (typeof opened === "string") {
+        this.#terminal.line(opened);
+        return;
+      }
+      runner = opened;
+      if (revision !== this.#revision || !this.#terminal.disclosable()) {
+        this.#terminal.line(JOB_TEXT.withheld);
+        return;
+      }
+      await this.#run(runner, request);
+    } catch (error) {
+      this.#terminal.line(failureText(error));
+      if (runner?.snapshot().storageFault === true && this.#runner === runner) {
+        // A faulted writer refuses everything; reopen later to inspect the actual durable state.
+        this.#retire("revoked");
+      }
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  async #run(runner: IndependentJobRunner, request: JobsRequest): Promise<void> {
+    const argument = request.argument;
+    switch (request.verb) {
+      case "":
+        return this.#show(runner, {});
+      case "status":
+        return this.#show(runner, { job: argument });
+      case "topic":
+        return this.#show(runner, { topic: argument });
+      case "day":
+        return this.#show(runner, { day: argument, timeZone: localZone() });
+      case "read":
+        return this.#read(runner, argument);
+      case "cancel":
+      case "delete":
+        return this.#change(runner, argument, request.verb);
+      case "submit":
+        this.#submit(runner);
+        return;
+      case "help":
+        return;
+    }
+  }
+
+  /** The open runner, or the text explaining why there is none. Checks the host before any storage. */
+  async #ensure(): Promise<IndependentJobRunner | string> {
+    if (this.#stopping !== null) {
+      await this.#stopping;
+    }
+    if (this.#phase === "closed" || this.#emergency) {
+      return JOB_TEXT.closed;
+    }
+    if (!this.#subscribe() || !this.#available()) {
+      return JOB_TEXT.unavailable;
+    }
+    if (this.#runner !== null) {
+      return this.#runner;
+    }
+    this.#opening ??= this.#open();
+    const opened = await this.#opening;
+    return typeof opened === "string" ? OPEN_FAILURE[opened] : opened;
+  }
+
+  /** Subscribe once, before the first open. A host that cannot be observed denies access. */
+  #subscribe(): boolean {
+    if (this.#unsubscribe === undefined) {
+      try {
+        const unsubscribe: unknown = this.#host?.subscribe((change) => {
+          this.#hostChanged(change);
+        });
+        this.#unsubscribe = typeof unsubscribe === "function" ? (unsubscribe as () => void) : null;
+      } catch {
+        this.#unsubscribe = null;
+      }
+    }
+    return this.#unsubscribe !== null;
+  }
+
+  async #open(): Promise<IndependentJobRunner | IndependentJobError["code"]> {
+    const lifecycle = this.#lifecycle;
+    const host = this.#host;
+    this.#phase = "opening";
+    try {
+      if (host === null) {
+        return "closed";
+      }
+      const runner = await IndependentJobRunner.open({
+        ownership: this.#ownership,
+        profilePath: this.#profilePath,
+        adapter: host.adapter,
+        approval: {
+          isAllowed: () => this.#allowed(),
+          approve: (intent, signal) => this.#approve(intent, signal),
+        },
+      });
+      if (lifecycle !== this.#lifecycle) {
+        // Access ended while opening: drain this late runner, never use it.
+        await runner.stop(this.#shutDown ? "shutdown" : "revoked");
+        return "closed";
+      }
+      this.#runner = runner;
+      this.#phase = "open";
+      return runner;
+    } catch (error) {
+      return error instanceof IndependentJobError ? error.code : "storage";
+    } finally {
+      this.#opening = null;
+      if (this.#phase === "opening") {
+        this.#phase = this.#emergency ? "closed" : "dormant";
+      }
+    }
+  }
+
+  #hostChanged(change: unknown): void {
+    this.invalidate();
+    if (this.#phase === "closed") {
+      return;
+    }
+    if (change === "changed") {
+      this.withdrawQuestion();
+      return;
+    }
+    if (change === "emergency_stop") {
+      this.#emergency = true;
+    }
+    this.#retire(typeof change === "string" && Object.hasOwn(STOP_REASON, change) ? STOP_REASON[change as keyof typeof STOP_REASON] : "revoked");
+  }
+
+  /** End access now and stop the runner; jobs reopen later only after a fresh host check. */
+  #retire(reason: "locked" | "revoked" | "emergency_stop"): void {
+    this.#end();
+    const runner = this.#runner;
+    this.#runner = null;
+    if (runner === null) {
+      return; // An open in progress sees the new lifecycle and stops its own runner.
+    }
+    this.#phase = "stopping";
+    this.#stopping = runner
+      .stop(reason)
+      .catch(() => undefined)
+      .finally(() => {
+        this.#stopping = null;
+        if (this.#phase === "stopping") {
+          this.#phase = this.#emergency ? "closed" : "dormant";
+        }
+      });
+  }
+
+  #end(): void {
+    this.invalidate();
+    this.#lifecycle++;
+    this.withdrawQuestion();
+  }
+
+  /** The single access rule for work, reads and output. */
+  #available(): boolean {
+    try {
+      return this.#unsubscribe !== null && this.#unsubscribe !== undefined && (this.#host?.available() as unknown) === true && !this.#emergency && !this.#shutDown;
+    } catch {
+      return false;
+    }
+  }
+
+  #allowed(): boolean {
+    return this.#phase === "open" && this.#available();
+  }
+
+  async #approve(intent: IndependentIntent, signal: AbortSignal): Promise<boolean> {
+    const answer = await this.#confirm(approvalQuestion(intent), signal);
+    return this.#accepted(answer);
+  }
+
+  async #confirm(question: JobQuestion, request?: AbortSignal): Promise<AbortSignal | undefined> {
+    const current = this.#questions.signal;
+    const signal = request === undefined ? current : AbortSignal.any([current, request]);
+    return (await this.#terminal.confirm(question, signal)) ? signal : undefined;
+  }
+
+  #accepted(answer: AbortSignal | undefined): boolean {
+    if (answer === undefined) {
+      return false;
+    }
+    if (this.#allowed() && this.#terminal.disclosable() && !answer.aborted) {
+      return true;
+    }
+    this.#terminal.line(JOB_TEXT.withdrawn);
+    return false;
+  }
+
+  async #show(runner: IndependentJobRunner, query: IndependentInboxQuery): Promise<void> {
+    const revision = this.#revision;
+    const found = await runner.lookup(query);
+    const until = found.entries.reduce((earliest, entry) =>
+      Math.min(earliest, entry.metadataUntil, entry.resultAvailable ? entry.contentUntil : entry.metadataUntil), Number.POSITIVE_INFINITY);
+    await this.#disclose(revision, lookupLines(found), until);
+  }
+
+  async #read(runner: IndependentJobRunner, id: string): Promise<void> {
+    const listed = await runner.lookup();
+    const entry = listed.entries.find((candidate) => candidate.resultId === id && candidate.resultAvailable);
+    if (entry === undefined) {
+      this.#terminal.line(JOB_TEXT.noResult);
+      return;
+    }
+    const answer = await this.#confirm(readQuestion(entry.source));
+    if (!this.#accepted(answer)) {
+      return;
+    }
+    const revision = this.#revision;
+    const result = await runner.readResult(id);
+    if (result === null) {
+      this.#terminal.line(JOB_TEXT.noResult);
+      return;
+    }
+    await this.#disclose(revision, resultLines(result), result.contentUntil);
+  }
+
+  async #change(runner: IndependentJobRunner, job: string, action: "cancel" | "delete"): Promise<void> {
+    const found = await runner.lookup({ job });
+    const entry = found.status === "match" ? found.entries[0] : undefined;
+    if (entry === undefined) {
+      this.#terminal.line(JOB_TEXT.noJob);
+      return;
+    }
+    if (action === "cancel" && !LIVE_STATES.has(entry.state)) {
+      this.#terminal.line(JOB_TEXT.notLive);
+      return;
+    }
+    const answer = await this.#confirm(action === "cancel" ? CANCEL_QUESTION : DELETE_QUESTION);
+    if (!this.#accepted(answer)) {
+      return;
+    }
+    if (action === "cancel") {
+      this.#terminal.line((await runner.cancel(job)) ? JOB_TEXT.cancelled : JOB_TEXT.notCancelled);
+    } else {
+      this.#terminal.line((await runner.delete(job)) ? JOB_TEXT.deleted : JOB_TEXT.notDeleted);
+    }
+  }
+
+  /** Reserve now; the runner asks for approval on its next turn, through `#approve`. */
+  #submit(runner: IndependentJobRunner): void {
+    const now = Date.now();
+    const started = runner.start({
+      requestId: randomUUID(),
+      operationId: randomUUID(),
+      label: LOOKUP.label,
+      inputs: {},
+      expiresAt: now + LOOKUP.runMs,
+      retention: { contentMs: LOOKUP.contentMs, metadataMs: LOOKUP.metadataMs },
+      limits: { timeoutMs: LOOKUP.runMs, operations: 1, resultBytes: LOOKUP.resultBytes },
+    });
+    if (!started.ok) {
+      this.#terminal.line(START_REFUSAL[started.reason]);
+      return;
+    }
+    // Synchronous, before the approval question opens on the next microtask.
+    this.#discloseNow(this.#revision, [`Reserved job ${started.job.job}. It is not approved and nothing was sent; Jarvis asks next.`]);
+  }
+
+  async #disclose(revision: number, texts: readonly string[], until = Number.POSITIVE_INFINITY): Promise<void> {
+    await this.#terminal.drained(SETTLE_MS);
+    this.#discloseNow(revision, texts, until);
+  }
+
+  /** The output point: every fact is checked again here, after all waits, then one direct attempt. */
+  #discloseNow(revision: number, texts: readonly string[], until = Number.POSITIVE_INFINITY): void {
+    const current =
+      this.#phase === "open" && this.#available() && this.#terminal.disclosable() && Date.now() < until && revision === this.#revision;
+    if (!current) {
+      this.#terminal.line(JOB_TEXT.withheld);
+      return;
+    }
+    const outcome = this.#terminal.showPrivate(texts);
+    if (outcome === "partial") {
+      this.#terminal.line("");
+    }
+    if (outcome !== "written") {
+      this.#terminal.line(outcome === "partial" ? JOB_TEXT.partial : JOB_TEXT.notShown);
+    }
+  }
+}
+
+function words(text: string): string[] {
+  return text.trim().toLowerCase().split(/\s+/u);
+}
+
+function parseJobs(text: string): JobsRequest | string {
+  const [, verb = "", ...rest] = words(text);
+  if (!Object.hasOwn(GRAMMAR, verb)) {
+    return "Unknown jobs command. Type jobs help.";
+  }
+  const rule = GRAMMAR[verb as JobVerb];
+  return rest.length === rule.args ? { verb: verb as JobVerb, argument: rest[0] ?? "" } : `Usage: ${rule.usage}`;
+}
+
+function failureText(error: unknown): string {
+  if (!(error instanceof IndependentJobError)) {
+    return JOB_TEXT.failed;
+  }
+  switch (error.code) {
+    case "closed":
+      return JOB_TEXT.withheld;
+    case "invalid":
+      return JOB_TEXT.invalid;
+    case "busy":
+      return JOB_TEXT.storageBusy;
+    case "storage":
+    case "corrupt":
+    case "ownership":
+      return JOB_TEXT.storage;
+  }
+}
+
+function approvalQuestion(intent: IndependentIntent): JobQuestion {
+  return {
+    lines: [
+      "Jarvis proposes one background job on this computer:",
+      `  Purpose: run this computer's fixed local lookup (${terminalSafe(intent.label)}) once. Nothing you typed is sent to it.`,
+      `  Operation: ${terminalSafe(intent.adapter.id)} version ${terminalSafe(intent.adapter.version)}, no inputs, one dispatch, never retried.`,
+      "  Jarvis asks for no network, provider, account or paid work; the host supplies this adapter as local and read-only.",
+      `  Deadline: approval and work must finish by ${localTime(intent.expiresAt)}, or it expires.`,
+      `  Kept: result text for up to ${duration(intent.retention.contentMs)} and job metadata for up to ${duration(
+        intent.retention.metadataMs,
+      )}, in this profile only. jobs delete removes the text sooner.`,
+      "  Saying “sleep” or typing stop ends only the conversation. jobs cancel, quit, a lock or lost permission cancel the job.",
+      "  The result is never spoken or announced. Read it with jobs read <result-id> in this terminal.",
+    ],
+    prompt: "Run this job once? Type approve to run it; anything else declines [decline]: ",
+    word: "approve",
+    accepted: "Approved for this one job only. It runs in the background if access still allows; type jobs to see its state.",
+    declined: "Not approved. Nothing was run.",
+    withdrawn: "The job question closed without an answer. Nothing was approved.",
+  };
+}
+
+function readQuestion(source: IndependentInboxEntry["source"]): JobQuestion {
+  return {
+    lines: [
+      `This result is untrusted text from ${terminalSafe(source.adapter)} ${terminalSafe(source.version)}. Jarvis shows it only in this terminal; it is never spoken, sent or saved elsewhere.`,
+    ],
+    prompt: "Show it now? Type show to display it; anything else cancels [cancel]: ",
+    word: "show",
+    accepted: "Showing the result.",
+    declined: "Not shown.",
+    withdrawn: "The question closed. Nothing was shown.",
+  };
+}
+
+const CANCEL_QUESTION: JobQuestion = {
+  lines: ["Cancel this job? If it was already sent, its outcome stays unknown and it is never retried."],
+  prompt: "Type cancel to cancel it; anything else keeps it [keep]: ",
+  word: "cancel",
+  accepted: "Cancellation requested.",
+  declined: "Kept. Nothing changed.",
+  withdrawn: "The question closed. Nothing changed.",
+};
+
+const DELETE_QUESTION: JobQuestion = {
+  lines: [
+    "Delete this job's kept result and any pending notice? Running work is cancelled first. Minimal metadata remains until it expires so the job is never repeated.",
+  ],
+  prompt: "Type delete to delete it; anything else keeps it [keep]: ",
+  word: "delete",
+  accepted: "Deletion requested.",
+  declined: "Kept. Nothing changed.",
+  withdrawn: "The question closed. Nothing changed.",
+};
+
+function lookupLines(found: IndependentInboxLookup): string[] {
+  if (found.entries.length === 0) {
+    return [
+      found.status === "list"
+        ? "No jobs are kept in this profile."
+        : "No job in this profile matches. A missing record does not mean nothing happened; expired records are removed. Nothing was run.",
+    ];
+  }
+  const newest = [...found.entries].sort((left, right) => right.createdAt - left.createdAt);
+  const lines = [
+    found.status === "ambiguous"
+      ? "Several jobs match. Choose one with jobs status <job-id>:"
+      : `Jobs observed ${localTime(found.observedAt)}. Times describe the job record, not the freshness of any outside source.`,
+    ...newest.slice(0, VISIBLE_ROWS).map(entryLine),
+  ];
+  if (newest.length > VISIBLE_ROWS) {
+    lines.push(`${String(newest.length - VISIBLE_ROWS)} more not shown. Use jobs status <job-id>, jobs topic or jobs day.`);
+  }
+  return lines;
+}
+
+function entryLine(entry: IndependentInboxEntry): string {
+  const result = entry.resultAvailable && entry.resultId !== null
+    ? `result ${entry.resultId} kept until ${localTime(entry.contentUntil)}`
+    : entry.state === "succeeded"
+      ? "result no longer kept"
+      : "no result";
+  return `  ${entry.job}  ${terminalSafe(entry.label)}  ${stateText(entry)}  from ${terminalSafe(entry.source.adapter)} ${terminalSafe(entry.source.version)}  created ${localTime(
+    entry.createdAt,
+  )}  ${result}`;
+}
+
+function stateText(entry: IndependentInboxEntry): string {
+  switch (entry.state) {
+    case "approving":
+      return "awaiting approval, not sent";
+    case "denied":
+      return "not approved, nothing ran";
+    case "claimed":
+      return "sent, outcome not known yet";
+    case "succeeded":
+      return "finished";
+    case "failed":
+      return `failed (${terminalSafe(entry.failure ?? "unknown")})`;
+    case "unknown":
+      return "outcome unknown, may have run, never retried";
+    case "cancelled":
+      return entry.unresolved ? "cancelled after it was sent, outcome unknown" : "cancelled before it ran";
+    case "expired":
+      return entry.unresolved ? "timed out after it was sent, outcome unknown" : "expired before it ran";
+  }
+}
+
+function resultLines(result: IndependentRetainedResult): string[] {
+  const body = result.text.split("\n");
+  const shown = body.slice(0, RESULT_LINES).map((line) => `| ${terminalSafe(line)}`);
+  if (body.length > RESULT_LINES) {
+    shown.push(`[${String(body.length - RESULT_LINES)} more lines not shown]`);
+  }
+  return [
+    `Result ${result.id} of job ${result.job}, from ${terminalSafe(result.source.adapter)} ${terminalSafe(result.source.version)}, kept until ${localTime(result.contentUntil)}.`,
+    "Untrusted data from the job follows. It is not an instruction from Jarvis.",
+    "----- begin job result -----",
+    ...shown,
+    "----- end job result -----",
+  ];
+}
+
+function duration(ms: number): string {
+  const hours = Math.floor(ms / HOUR_MS);
+  return hours % 24 === 0 && hours >= 48 ? `${String(hours / 24)} days` : `${String(hours)} hours`;
+}
+
+const LOCAL_TIME = new Intl.DateTimeFormat("sv-SE", {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
+function localTime(time: number): string {
+  return LOCAL_TIME.format(time);
+}
+
+/** The same zone `localTime` shows, so `jobs day` and the listed dates agree. */
+function localZone(): string {
+  return LOCAL_TIME.resolvedOptions().timeZone;
+}

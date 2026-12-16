@@ -26,6 +26,7 @@ import {
 } from "./contract.js";
 import { EVIDENCE_TEXT, INPUT_PREFERENCES_ERROR_TEXT, PATH_ERROR_TEXT, REFUSAL_TEXT, VOICE_ERROR_TEXT } from "./copy.js";
 import { type LineEvent, type TerminalInput } from "./input.js";
+import { isJobsCommand, JOB_TEXT, type JobQuestion, OwnerJobs, type OwnerJobsOptions } from "./owner-jobs.js";
 import { PermissionStorageError, PermissionStore, permissionAnswer, type PermissionAnswer } from "./permissions.js";
 import type { CliPorts } from "./ports.js";
 import { locateProfile, readProfile } from "./profile-access.js";
@@ -146,7 +147,13 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
     }
     const source = ports.voice(wake);
     const checkInCue: CheckInCue = source.kind === "linux" && wake.mode === "hey-jarvis" ? "local-hands-free" : "terminal-bell";
-    const owner = new Owner(ports, input, { voice: profile.voice, wakeAvailable: wake.mode !== "manual", permissions, checkInCue });
+    const owner = new Owner(ports, input, {
+      voice: profile.voice,
+      wakeAvailable: wake.mode !== "manual",
+      permissions,
+      checkInCue,
+      jobs: { host: ports.stdout.privateTerminal ? ports.jobs : undefined, ownership: owned.ownership, profilePath: location.file },
+    });
     const readySource =
       source.kind === "linux"
         ? {
@@ -199,6 +206,8 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
         if (event.type !== "state") {
           return;
         }
+        // Mute and session changes are job disclosure facts.
+        owner.voiceStateChanged();
         if (event.state === "standby") {
           owner.standbyEntered();
         } else if (event.state === "connecting") {
@@ -266,14 +275,20 @@ class Owner {
   readonly #voice: ProviderSelection;
   readonly #wakeAvailable: boolean;
   readonly #permissions: PermissionStore;
+  readonly #jobs: OwnerJobs;
   readonly #stopped: Promise<StopCause>;
   #requestStop: (cause: StopCause) => void = () => undefined;
+  #stopping = false;
   #host: ConversationHost | undefined;
   /** The open consent question: the next typed line answers it, nothing earlier. */
   #answer: ((event: LineEvent) => void) | undefined;
   /** The question whose queued input is being drained after a read-only usage display. */
   #readingUsage: PendingUsageRead | undefined;
   #localAbort: AbortController | undefined;
+  /** Questions being prepared or open, of any kind; at most one shows at a time. */
+  #asking = 0;
+  /** The latest fresh-input barrier; barriers run one at a time. */
+  #barrier: Promise<unknown> = Promise.resolve();
   #wakeOnceSession: number | null = null;
   /** Advanced each time the host enters standby, so late wake answers stay bound to their arm. */
   #standbyGeneration = 0;
@@ -286,6 +301,7 @@ class Owner {
       readonly wakeAvailable: boolean;
       readonly permissions: PermissionStore;
       readonly checkInCue: CheckInCue;
+      readonly jobs: OwnerJobsOptions;
     },
   ) {
     this.#ports = ports;
@@ -294,11 +310,22 @@ class Owner {
     this.#wakeAvailable = options.wakeAvailable;
     this.#permissions = options.permissions;
     this.#screen = new Screen(ports.stdout, options.voice, options.checkInCue);
+    this.#jobs = new OwnerJobs(options.jobs, {
+      disclosable: () => this.#jobsDisclosable(),
+      line: (text) => {
+        this.#screen.line(text);
+      },
+      confirm: (question, signal) => this.#askJob(question, signal),
+      drained: (ms) => this.#screen.drained(ms),
+      showPrivate: (texts) => this.#screen.showPrivate(texts),
+    });
     this.#stopped = new Promise((resolve) => {
       let requested = false;
       this.#requestStop = (cause) => {
         if (!requested) {
           requested = true;
+          this.#stopping = true;
+          this.#jobs.close();
           this.#localAbort?.abort();
           resolve(cause);
         }
@@ -337,14 +364,15 @@ class Owner {
 
     const cause = await this.#stopped;
     this.#screen.line("Shutting down…");
-    const closed = await withDeadline(host.shutdown(), SHUTDOWN_MS);
+    // Independent jobs stop before the profile lease is released; voice sleep never stops them.
+    const [closed, jobsClosed] = await Promise.all([withDeadline(host.shutdown(), SHUTDOWN_MS), withDeadline(this.#jobs.closed, SHUTDOWN_MS)]);
     const permissionsSettled = await withDeadline(this.#permissions.settled(), PERMISSION_SETTLE_MS);
     await withDeadline(display, DISPLAY_DRAIN_MS);
     await served.server.close();
     stopListening();
     this.#input.close();
     removeSignals();
-    if (!closed) {
+    if (!closed || !jobsClosed) {
       this.#screen.line("Shutdown did not finish in time. Jarvis is exiting anyway.");
       return 1;
     }
@@ -445,6 +473,26 @@ class Owner {
     return this.#standbyGeneration;
   }
 
+  voiceStateChanged(): void {
+    this.#jobs.invalidate();
+  }
+
+  /** Job data may reach the terminal only now: no question, no mute, not stopping. */
+  #jobsDisclosable(): boolean {
+    const status = this.#host?.status();
+    return (
+      this.#ports.stdout.privateTerminal &&
+      status !== undefined &&
+      !status.muted &&
+      !status.shutDown &&
+      !this.#stopping &&
+      this.#asking === 0 &&
+      this.#answer === undefined &&
+      this.#readingUsage === undefined &&
+      this.#localAbort === undefined
+    );
+  }
+
   /** The command contract, shared by the terminal and the control socket. */
   async execute(command: SessionCommand): Promise<CommandResponse> {
     const host = this.#host;
@@ -482,12 +530,15 @@ class Owner {
         return started.accepted ? { kind: "started", session: started.session } : { kind: "refused", reason: started.reason };
       }
       case "stop":
+        this.#jobs.withdrawQuestion();
         this.#localAbort?.abort();
         await host.stop();
         return done;
       case "stop-talking":
         return host.stopTalking() ? done : { kind: "refused", reason: "no_conversation" };
       case "mute":
+        this.#jobs.invalidate();
+        this.#jobs.withdrawQuestion();
         this.#localAbort?.abort();
         if (host.status().standby && this.#permissions.finish("wake")) {
           // Core unmute restores an armed standby. Disarm a spent one-use grant first so it
@@ -500,6 +551,7 @@ class Owner {
         if (host.status().shutDown) {
           return { kind: "refused", reason: "shut_down" };
         }
+        this.#jobs.invalidate();
         host.unmute();
         return done;
       case "standby":
@@ -511,6 +563,7 @@ class Owner {
       case "diagnostics":
         return { kind: "diagnostics", diagnostics: diagnosticsView(host.diagnostics()) };
       case "shutdown":
+        this.#jobs.withdrawQuestion();
         this.#localAbort?.abort();
         // After this answer is sent: the socket closes only once the host has shut down.
         setImmediate(() => {
@@ -553,6 +606,7 @@ class Owner {
       return { allowed: false, cancelled: true };
     }
     const pending = new AbortController();
+    this.#jobs.invalidate();
     this.#localAbort = pending;
     const signal = AbortSignal.any([pending.signal, AbortSignal.timeout(LOCAL_ANSWER_MS)]);
     try {
@@ -623,7 +677,12 @@ class Owner {
     const answer = this.#answer;
     if (answer !== undefined) {
       if (event.kind === "line" && event.text.trim().toLowerCase() === "usage") {
-        void this.#usageDuringQuestion(answer);
+        void this.#readDuringQuestion(answer, async () => responseLines("usage", await this.execute("usage")));
+        return;
+      }
+      if (event.kind === "line" && isJobsCommand(event.text)) {
+        // Refused without reading its arguments; pasted answers after it are drained the same way.
+        void this.#readDuringQuestion(answer, () => Promise.resolve([JOB_TEXT.duringQuestion]));
         return;
       }
       if (this.#readingUsage?.answer === answer && event.kind !== "end") {
@@ -640,9 +699,14 @@ class Owner {
       this.#screen.line("That line is too long. Type help for commands.");
       return;
     }
+    if (isJobsCommand(event.text)) {
+      this.#jobs.command(event.text);
+      return;
+    }
     const word = event.text.trim().toLowerCase();
     if (word === "help") {
       this.#screen.lines(Object.entries(SESSION_COMMANDS).map(([name, text]) => `  ${name.padEnd(13)} ${text}`));
+      this.#screen.lines(this.#jobs.helpLines());
       this.#screen.line("  Enter alone starts a conversation; quit stops Jarvis.");
       return;
     }
@@ -654,8 +718,11 @@ class Owner {
     this.#dispatch(command);
   }
 
-  /** Keep the existing question and timeout, but require fresh input after the read. */
-  async #usageDuringQuestion(answer: (event: LineEvent) => void): Promise<void> {
+  /**
+   * A read-only line during a question (usage, or the refusal of a jobs command): keep the
+   * existing question and timeout, but require fresh input after it.
+   */
+  async #readDuringQuestion(answer: (event: LineEvent) => void, show: () => Promise<readonly string[]>): Promise<void> {
     const previous = this.#readingUsage;
     if (previous !== undefined && (previous.draining || previous.answer !== answer)) {
       return;
@@ -663,16 +730,18 @@ class Owner {
     const read: PendingUsageRead = { answer, draining: true };
     this.#readingUsage = read;
     try {
-      const response = await this.execute("usage");
+      const lines = await show();
       if (this.#answer !== answer) {
         return;
       }
-      const resume = this.#screen.showReadOnly(responseLines("usage", response));
-      const fresh = await this.#input.fresh();
+      const resume = this.#screen.showReadOnly(lines);
+      const fresh = await this.#fresh();
       if (this.#answer === answer) {
         if (fresh) {
           this.#readingUsage = undefined;
-          resume();
+          if (!resume()) {
+            this.#jobs.withdrawQuestion();
+          }
         } else {
           this.#blockUsageRead(read);
         }
@@ -716,11 +785,83 @@ class Owner {
     );
   }
 
+  /** One input barrier at a time: overlapping barriers would switch terminal modes under each other. */
+  #fresh(): Promise<boolean> {
+    const fresh = this.#barrier.then(() => this.#input.fresh());
+    this.#barrier = fresh.catch(() => false);
+    return fresh;
+  }
+
+  /** Count a question from preparation to settlement; job disclosure stops meanwhile. */
+  async #asked<T>(question: () => Promise<T>): Promise<T> {
+    this.#jobs.invalidate();
+    this.#asking++;
+    try {
+      return await question();
+    } finally {
+      this.#jobs.invalidate();
+      this.#asking--;
+    }
+  }
+
+  /**
+   * A trusted job confirmation. Only one question of any kind exists at a time; a voice
+   * question cancels this one. Requires fresh input; anything but the exact word declines.
+   */
+  #askJob(question: JobQuestion, signal: AbortSignal): Promise<boolean> {
+    if (!this.#jobsDisclosable() || signal.aborted) {
+      return Promise.resolve(false);
+    }
+    const asked = AbortSignal.any([signal, AbortSignal.timeout(LOCAL_ANSWER_MS)]);
+    return this.#asked(async () => {
+      if (!(await this.#fresh()) || wasAborted(asked)) {
+        this.#screen.line(question.withdrawn);
+        return false;
+      }
+      const shown = this.#screen.showPrivate(question.lines, question.prompt);
+      if (shown !== "written") {
+        this.#screen.line(shown === "partial" ? `\n${JOB_TEXT.partial}` : JOB_TEXT.notShown);
+        return false;
+      }
+      return new Promise<boolean>((resolve) => {
+        let settled = false;
+        const settle = (confirmed: boolean): void => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          this.#clearAnswer();
+          asked.removeEventListener("abort", onAbort);
+          resolve(confirmed);
+        };
+        const onAbort = (): void => {
+          this.#screen.withdrawn(question.withdrawn);
+          settle(false);
+        };
+        this.#answer = (event) => {
+          const confirmed = event.kind === "line" && event.text.trim().toLowerCase() === question.word;
+          this.#screen.answered(confirmed ? question.accepted : question.declined);
+          settle(confirmed);
+          if (event.kind === "end") {
+            this.#requestStop("input_closed");
+          }
+        };
+        asked.addEventListener("abort", onAbort, { once: true });
+      });
+    });
+  }
+
   /** Local microphone permission: distinct for active conversation and wake standby. */
   async #askLocal(use: MicrophoneUse, signal: AbortSignal): Promise<ConnectionConsent> {
+    // Voice questions take priority: an open job confirmation is withdrawn, never answered.
+    this.#jobs.withdrawQuestion();
     if (this.#answer !== undefined || signal.aborted) {
       return Promise.resolve(false);
     }
+    return this.#asked(() => this.#askLocalNow(use, signal));
+  }
+
+  async #askLocalNow(use: MicrophoneUse, signal: AbortSignal): Promise<ConnectionConsent> {
     if (use === "wake") {
       this.#screen.line("Jarvis wants to listen on this computer for “Hey Jarvis”. Nothing is sent before a wake.");
       this.#screen.line("This choice is only for wake standby. It never permits a conversation or a hosted connection.");
@@ -732,7 +873,7 @@ class Owner {
       this.#screen.line("Jarvis wants to open the microphone for a conversation on this computer.");
       this.#screen.line("A separate question covers the exact hosted destination. Local permission never permits an upload.");
     }
-    if (!(await this.#input.fresh()) || wasAborted(signal)) {
+    if (!(await this.#fresh()) || wasAborted(signal)) {
       return false;
     }
     this.#screen.prompt("Microphone permission: once, process, always, or deny [deny] (yes means once): ");
@@ -765,9 +906,14 @@ class Owner {
 
   /** Trusted hosted consent: exact destination and lifetime, with legacy yes meaning process. */
   async #askConsent(destination: ProviderDestination, signal: AbortSignal): Promise<ConnectionConsent> {
+    this.#jobs.withdrawQuestion();
     if (this.#answer !== undefined || signal.aborted) {
       return Promise.resolve(false);
     }
+    return this.#asked(() => this.#askConsentNow(destination, signal));
+  }
+
+  async #askConsentNow(destination: ProviderDestination, signal: AbortSignal): Promise<ConnectionConsent> {
     const capabilities = voiceCapabilitiesFor(destination);
     this.#screen.line(`Jarvis wants to connect to the ${destination.role} model ${routeLabel(destination)}.`);
     this.#screen.line(
@@ -777,7 +923,7 @@ class Owner {
         }.`,
     );
     this.#screen.line("Nothing is recorded on this computer. Always saves only this exact voice destination, never a local microphone or another role.");
-    if (!(await this.#input.fresh()) || wasAborted(signal)) {
+    if (!(await this.#fresh()) || wasAborted(signal)) {
       return false;
     }
     this.#screen.prompt("Connection permission: once, process, always, or deny [deny] (yes means process): ");
