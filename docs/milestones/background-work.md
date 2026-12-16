@@ -1,6 +1,6 @@
 # Independent jobs, result delivery and memory
 
-**M4, M5 and M7 · independent jobs, private inbox library, terminal owner commands, opt-in generic notices and status-only reconciliation of unknown work implemented, synthetic evidence only · checked December 16, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed, retain a bounded result, expose metadata and optionally offer one generic local notice. A [callback bridge](../../packages/agents/src/independent-callback.ts) lets a trusted lookup answer later through a completion bound to its one call. An [executor-backed tool source](#executor-backed-local-tool) lets the same runner call one registered module tool of capability kind `local` through the shared executor; the terminal client can propose it when a trusted host supplies the tool and its fixed inputs, shown with a synthetic [offline example](../typescript-cli.md#offline-tool-example). The [terminal client](../typescript-cli.md#background-jobs-trusted-hosts-only) exposes jobs through owner-only `jobs` commands and, when the host also reports an opt-in, shows the fixed line “A job result is ready.” at a safe pause. Both need an embedding application that injects a trusted lock-state host. The production `jarvis` command has none, so jobs and notices stay unavailable there. Production lock monitoring, spoken notices, external tools and memory remain unsupported.
+**M4, M5 and M7 · independent jobs, private inbox library, terminal owner commands, opt-in generic notices and status-only reconciliation of unknown work implemented, synthetic evidence only · checked December 16, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed, retain a bounded result, expose metadata and optionally offer one generic local notice. A [callback bridge](../../packages/agents/src/independent-callback.ts) lets a trusted lookup answer later through a completion bound to its one call, and an [offline worker double](#offline-worker-double) shows the same reply from an in-process worker in the style of an external one. An [executor-backed tool source](#executor-backed-local-tool) lets the same runner call one registered module tool of capability kind `local` through the shared executor; the terminal client can propose it when a trusted host supplies the tool and its fixed inputs, shown with a synthetic [offline example](../typescript-cli.md#offline-tool-example). The [terminal client](../typescript-cli.md#background-jobs-trusted-hosts-only) exposes jobs through owner-only `jobs` commands and, when the host also reports an opt-in, shows the fixed line “A job result is ready.” at a safe pause. Both need an embedding application that injects a trusted lock-state host. The production `jarvis` command has none, so jobs and notices stay unavailable there. Production lock monitoring, spoken notices, external tools, external workers and memory remain unsupported.
 
 ## Terminal owner jobs
 
@@ -214,6 +214,54 @@ for its fixed adapter and passes it with `TrustedJobHost`. A status record for a
 user-entered outcomes, automatic or scheduled checks, retries, or unsealing an expired
 identity each need a new decision.
 
+## Offline worker double
+
+**Goal.** Show how a worker that answers later, like an external worker, can complete one
+approved job through the existing call-bound completion, after voice has closed, without a
+second job engine. This is a trusted in-process double, not a worker process or integration.
+
+**Entry points.** [`offlineWorkerAdapter`](../../packages/agents/src/worker-completion.ts),
+`OfflineWorker`, `OfflineWorkItem`, `OfflineWorkerReply` and `OFFLINE_WORKER_REPLY_FIELDS`
+from `@jarvis/agents`; the runnable
+[example](../../packages/agents/examples/offline-worker.mjs). Contract and expected output:
+[package guide](../../packages/agents/README.md#offline-worker-double). No CLI command or
+production host uses it.
+
+**Flow.** The runner claims the job durably, then `callbackAdapter` calls `begin` once and
+this adapter calls `accept(item, reply)`. `item` is frozen: the adapter identity and version
+captured when the adapter was built, the operation ID, the approved inputs, the result limit
+and the call's signal. `reply` belongs to that call only. The first exact
+`{ operationId, adapter, version, report }` naming this adapter, version and operation while
+the call is open returns `true`. The report then goes through the existing `freezeReport`.
+Settlement, retention, deduplication, notices and recovery are the runner's.
+
+**Invariants.**
+
+- A wrong adapter, version or operation, a reply crossed from another call, a missing or extra
+  envelope field (such as a claimed permission or a tool) and any non-plain object return
+  `false`. The call stays open, so these never consume it.
+- A matching envelope with a malformed, progress-like, oversize (bytes, multibyte included)
+  or control-character report settles once as `failed`, `invalid_result`, with no text.
+- Duplicate, late and post-abort replies return `false`. A throwing or rejecting `accept`
+  makes the job `unknown`. A rejection after a reply does not replace it.
+- Resolving `accept`'s promise is not completion. The runner never waits for an
+  uncooperative worker after cancellation, expiry, lock or `stop`.
+- The adapter keeps no registry, store, timer or listener beyond the bridge's one abort
+  listener per call. The reply uses the signal and completion function, not the work item.
+- Text is untrusted data behind `readResult`. A lost reply leaves the job unresolved and blocks
+  new jobs until `reconcile(job)` reads the worker's own status record through the existing
+  `evidence` source. The work is never sent again and no text is returned. The example keeps
+  its status record in memory.
+
+**Trade-off.** A progress-like report from a matching worker settles as `failed`,
+`invalid_result`, not as completion and not as a second report type. Keeping one report
+validation was chosen over a progress protocol nobody consumes.
+
+Extension point: a real external worker would supply its own transport, process or network
+permission, authenticated exchange, durable status record and output bounds behind the same
+`reply` rule and `evidence` source. Each needs a new decision. Check
+[`independent-callback.ts`](../../packages/agents/src/independent-callback.ts) and the
+reconciliation contract together when changing the reply rule.
 ## Executor-backed local tool
 
 **Status.** Checked December 16, 2026, with synthetic evidence only. A trusted host can bind
@@ -450,6 +498,40 @@ Claim work atomically, call the tool outside the transaction, then settle once a
 
 ## Verification
 
+**PASS, synthetic offline worker journeys (December 16, 2026):** compiled public entries,
+disposable profiles under short temporary directories, blocked fetch calls and in-process
+worker doubles only.
+
+- [Example](../../packages/agents/examples/offline-worker.mjs) as documented: the declined
+  approval made 0 work items. The approved `{"topic":"atlas"}` arrived unchanged as
+  `synthetic.worker@v1`, and the conversation stopped at 300 ms while the reply was held.
+  Replies returned `false` (wrong version), `true` and `false` (duplicate). One untrusted
+  explicit read showed the first, action-like text, and nothing acted on it. A restart kept
+  the job `succeeded` and deduplicated the repeat. The lost reply expired unresolved. After a
+  restart, a new request was refused with `reconcile_required` and the repeat was
+  deduplicated. `reconcile` returned `succeeded` with no result and 0 inbox signals. Totals:
+  3 approvals (1 declined), 2 work items, 1 status check, 3 runner opens, conversation
+  opened 1 and closed 1, 1 inbox signal. Cleanup: 0 timers, 0 listeners, profile removed.
+- Library cases: a resolved `accept` left the job `claimed`, and the item was frozen with
+  exactly five fields. With two operations on two runners, wrong worker, version and
+  operation and replies crossed in both directions all returned `false`, and both calls
+  stayed open. Then the first valid reply won (text `A first`, and `failed` `not_found` with
+  no result), and duplicates were refused.
+- Ten malformed envelopes (missing field, `permission`, `tool`, getter, throwing proxy, class
+  instance, null prototype, null, string, numeric operation) did not consume the call. Seven
+  malformed reports (extra `permission`, `progress`, `started`, control characters, a
+  non-string, 258-byte multibyte text, a bad code) settled `failed` `invalid_result` with no
+  text. Exactly 256 multibyte bytes succeeded.
+- A thrown or rejected `accept` gave `unknown`, unresolved. A rejection after a reply kept the
+  reply. Cancel, timeout (about 0.3 s), `stop("locked")` and `stop("shutdown")` with an
+  uncooperative worker aborted its signal within 4 ms (except timeout). Late replies were
+  refused, no text was kept, and new work was blocked with `reconcile_required`.
+- Lost reply then reopen: wrong operation, wrong version, an unknown status word and a success
+  carrying text gave `unavailable`, and `unknown` gave `unknown`. The job stayed unresolved.
+  Matching evidence saved `succeeded` once, and a second check was `ineligible`. There was no
+  text, no notice, 1 work item, 1 approval and 6 status checks.
+- Every case: 0 abort listeners left, 0 unhandled rejections. The earlier callback and
+  reconciliation drivers passed again on this change.
 **PASS, synthetic terminal tool journeys (December 16, 2026):** the compiled CLI in real
 pseudo-terminals with an injected trusted host whose source is the
 [offline tool example](../typescript-cli.md#offline-tool-example)'s `synthetic.weather`
@@ -702,6 +784,9 @@ across 30 attempts. M5 has focused offline evidence; it is not a complete M5/M7/
 For the executor-backed tool, a real module process or stdio implementation, a host that
 observes a real lock, the terminal proposal on narrow or non-UTF-8 terminals and OS
 termination between the durable claim and the executor call are also NOT VERIFIED.
+For the offline worker double, a real external worker, worker process, transport, callback
+credential, network permission, durable worker status record and OS termination while a reply
+is held are NOT VERIFIED.
 No repository test cases were added. Boundary/concurrency evidence goes to the later reviewed
 test phase; integration and the final full-suite gate remain coordinator-owned.
 
@@ -713,8 +798,8 @@ notices and `reconcile` when the host has a status record. It never infers an OS
 decision or an opt-in. The following remain
 unsupported: a production lock monitor or job host, spoken or detailed result
 announcements, automatic microphone or provider
-activation, typed or chosen inputs, more than one source per run, external tool or model
-adapters, persistent grants, tool work other than one host-bound `local` capability,
+activation, typed or chosen inputs, more than one source per run, external tool, worker or
+model adapters, persistent grants, tool work other than one host-bound `local` capability,
 reconciliation without a host status record, reset or retry of unknown work, unsealing an
 expired identity, memory archive and history search. Normal
 conversation needs no checkpoint and keeps its lifecycle.

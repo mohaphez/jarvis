@@ -421,6 +421,76 @@ reject mismatches before resolving. It must propagate abort and bound its proces
 It receives no reusable grant, notice authority, origin token or owner access. This slice
 does not implement a process, remote callback credential, public webhook or stdio transport.
 
+### Offline worker double
+
+`offlineWorkerAdapter(worker)` shows how a worker that answers later, in the style of an
+external worker, would use the [delayed completion contract](#delayed-completion-contract).
+The worker here is a trusted **in-process double**: an object the host writes, with `id`,
+`version`, `inputFields` and `accept(item, reply)`. It is not a worker process, socket,
+webhook, hosted model or real integration, and it gets no grant, database, CLI or host handle.
+The adapter is built on `callbackAdapter` and adds no registry, store, timer or retry.
+
+The runner calls `accept` once per job, after the durable claim. `item` is frozen plain data
+plus the call's signal:
+
+| Field | Value |
+| --- | --- |
+| `worker` | `{ id, version }`: the runner's already selected adapter identity, captured once when the adapter is built |
+| `operationId` | the approved operation |
+| `inputs` | the approved inputs, exactly as the runner froze them for the approval |
+| `resultBytes` | the job's result limit |
+| `signal` | the call's own lifetime: aborted by cancellation, expiry, lock, `stop` or settlement |
+
+`reply` is bound to that one call. It takes exactly the own data fields
+`OFFLINE_WORKER_REPLY_FIELDS`, `{ operationId, adapter, version, report }`, and returns `true`
+only for the first envelope that names this adapter, version and operation while the call is
+open. These return `false` and leave the call open, so a wrong reply never consumes the right
+call:
+
+- another adapter or version, or another operation (including a reply crossed from another call);
+- a missing or extra field, such as a claimed `permission`, a `tool` or a worker choice;
+- an accessor, a class instance, a proxy or anything that is not a plain object.
+
+A matching envelope passes `report` to the runner's existing `freezeReport`:
+`{ status: "succeeded", text }` within `resultBytes`, `{ status: "failed", code }` or
+`{ status: "unknown" }`. Anything else, including a progress or "started" status, oversize
+or control-character text and extra report fields, settles once as `failed`,
+`invalid_result`, with no text. There is no progress message: resolving the promise
+returned by `accept` does not complete the job, and the job stays `claimed` until a reply or
+the deadline. A duplicate, late, cancelled or crossed reply returns `false` and changes
+nothing. If `accept` throws or rejects before a reply, the job is `unknown`, never retried.
+The runner does not wait for an uncooperative worker after abort.
+
+Accepted text is untrusted data, kept only for the job's retention and read only through
+`readResult`. It never runs a tool, starts voice or approves anything. When a reply is lost,
+the job ends `cancelled`, `expired` or `unknown` with `unresolved: true` and blocks new jobs
+for the adapter. Recovery is status-only: the host passes the worker's own read-only status
+record as the runner's `evidence` and calls [`reconcile(job)`](#reconciling-an-unknown-outcome).
+It never sends the work again and never returns text.
+
+Run the [example](examples/offline-worker.mjs) from the workspace root, after
+`pnpm --filter @jarvis/agents run build`, with a short `TMPDIR`:
+
+```sh
+node packages/agents/examples/offline-worker.mjs
+```
+
+It uses one disposable profile and an offline `SessionEngine`. A declined approval starts
+nothing. One approved job (`{"topic":"atlas"}`) starts during a synthetic conversation, which
+ends 300 ms later while the reply is held. After 1 s the double sends a wrong-version reply
+(`false`), the matching reply with action-like text (`true`) and a changed duplicate
+(`false`). The explicit read shows the first text, marked untrusted. A restart keeps the job
+`succeeded`, and the repeated request is deduplicated with no new work item. A second
+approved job finishes in the double, but its reply is lost: it expires unresolved. After
+another restart, a new request is refused with `reconcile_required` and the repeated one is
+deduplicated. `reconcile` reads the double's status record and saves `succeeded` with no
+result text and no inbox signal. Summary: 3 approval questions (1 declined), 2 work items,
+1 status check, 3 runner opens, conversation opened 1 and closed 1, 1 inbox signal. Cleanup
+reports 0 worker timers and 0 abort listeners, and the profile is removed.
+
+A real external worker would also need a transport, process or network permissions, an
+authenticated exchange, a durable status record of its own and output limits. None of these
+exist here.
 ### Executor-backed local tool
 
 A trusted host can give the runner one registered module tool instead of a local adapter:
@@ -740,5 +810,8 @@ opt-in choices and the conversation host's in-process pause observation, as desc
 - **Session runner:** jobs, keys and results live in memory for one session. Independent local
   work uses the separately approved checkpoint path above; the owner CLI uses it only with an
   injected trusted host.
+- **No external worker.** `offlineWorkerAdapter` serves only an in-process double. No worker
+  process, transport, callback credential, webhook or worker status store exists, and no CLI
+  or production host uses it.
 - **No live verification.** Every journey used a synthetic engine session, synthetic voice and
   provider adapters, a synthetic stdio MCP server and a synthetic model worker.
