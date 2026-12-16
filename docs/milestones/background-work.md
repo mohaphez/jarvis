@@ -1,6 +1,6 @@
 # Independent jobs, result delivery and memory
 
-**M4, M5 and M7 · independent jobs, private inbox library, terminal owner commands and opt-in generic notices implemented, synthetic evidence only · checked December 16, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed, retain a bounded result, expose metadata and optionally offer one generic local notice. A [callback bridge](../../packages/agents/src/independent-callback.ts) lets a trusted lookup answer later through a completion bound to its one call. The [terminal client](../typescript-cli.md#background-jobs-trusted-hosts-only) exposes jobs through owner-only `jobs` commands and, when the host also reports an opt-in, shows the fixed line “A job result is ready.” at a safe pause. Both need an embedding application that injects a trusted lock-state host. The production `jarvis` command has none, so jobs and notices stay unavailable there. Production lock monitoring, spoken notices, external tools and memory remain unsupported.
+**M4, M5 and M7 · independent jobs, private inbox library, terminal owner commands, opt-in generic notices and status-only reconciliation of unknown work implemented, synthetic evidence only · checked December 16, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed, retain a bounded result, expose metadata and optionally offer one generic local notice. A [callback bridge](../../packages/agents/src/independent-callback.ts) lets a trusted lookup answer later through a completion bound to its one call. The [terminal client](../typescript-cli.md#background-jobs-trusted-hosts-only) exposes jobs through owner-only `jobs` commands and, when the host also reports an opt-in, shows the fixed line “A job result is ready.” at a safe pause. Both need an embedding application that injects a trusted lock-state host. The production `jarvis` command has none, so jobs and notices stay unavailable there. Production lock monitoring, spoken notices, external tools and memory remain unsupported.
 
 ## Terminal owner jobs
 
@@ -125,6 +125,69 @@ Extension point: a desktop or speech sink implements the same delivery rule thro
 `offerNotice` with its own direct output. Spoken notices, a production lock monitor and
 per-result notice choices need new decisions.
 
+## Reconciling unknown outcomes
+
+**Goal.** When a trusted local lookup was sent but its outcome was lost, the owner can check
+what happened to that recorded operation without running the lookup again. This is not a way
+to retry a job, clear history or enter an outcome by hand.
+
+**Entry points.** [`IndependentJobRunner.reconcile(job, signal?)`](../../packages/agents/src/independent.ts)
+and the [reconciliation contract](../../packages/agents/src/reconciliation.ts):
+`IndependentEvidenceSource`, the strict `freezeEvidence` validator, the shared
+`isReconcilable` rule and `INDEPENDENT_RECONCILE_LIMITS.observeMs` (10 seconds). The host
+supplies the optional source as `evidence` at `IndependentJobRunner.open`; the CLI receives it
+as the optional [`TrustedJobHost.evidence`](../../apps/cli/src/ports.ts) and exposes
+`jobs reconcile <job-id>` in [`OwnerJobs`](../../apps/cli/src/owner-jobs.ts) only when it is
+present. `main.ts` supplies no host, so production has no reconciliation. User guide:
+[checking an unknown job](../typescript-cli.md#checking-an-unknown-job-hosts-with-a-status-record-only);
+library contract and runnable example:
+[package guide](../../packages/agents/README.md#reconciling-an-unknown-outcome).
+
+**Eligibility.** Only a retained terminal record whose dispatched effect was never observed:
+`unknown`, or `cancelled`/`expired` with `unresolved`. Never an active claim, a job whose call
+or transition is still open in this process, a known outcome, a record of another adapter or
+version, expired metadata or a sealed store. The CLI applies the same `isReconcilable` rule
+before asking, and the runner applies it again in the writer.
+
+**State machine.** Explicit trusted request (owner typed `jobs reconcile`, fresh typed
+`check`, final access/terminal/signal check) → in the writer after the retention sweep, select
+and reserve at most one observation per operation, at most four in flight and within the
+shared eight-callback ceiling → observe outside the writer with the caller's withdrawal
+signal, `stop` and the 10-second deadline → only a definite answer continues → recheck access,
+the disclosure revision and the signal → in the writer, sweep, require the same identity in
+the same unresolved state, recheck immediately before the save, and commit one conditional
+settlement. The settlement reuses the existing terminal representations: `succeeded` with no
+text or result identity, or `failed` with the validated code, `unresolved: false`. IDs,
+deadlines, retention and dedupe are unchanged; no checkpoint schema change. No inbox signal,
+notice, result, approval, dispatch, voice activity or second writer.
+
+**Invariants.** The runner builds the status request from its own immutable record (profile
+digest, job, operation, fingerprint, adapter and version); the owner names only the job. The
+answer must be exactly `{ operationId, adapter, version, status }` (plus `code` for failure)
+naming that operation, adapter and version. Malformed, uncorrelated, late, thrown, missing or
+`unknown` answers leave the job unknown; absence is never failure. Lock, revocation, private
+mode, mute, `stop`, `quit`, ownership loss or a disclosure change during the check withdraw it
+with nothing saved. A check that outlives its deadline keeps the operation reserved until the
+source settles, so a second check reports `busy` instead of overlapping. A failed save poisons
+the writer as before, and reopening shows the job still unknown. After confirmation an
+identical retained request deduplicates to the new state; genuinely new work requires its own
+approval. If cancellation occurs while registering the deadline, the runner skips the status
+call. If unresolved metadata expires at the final save check, the runner discards the answer
+and seals the store. Reconciliation cannot unseal it.
+
+**Trade-offs.** A confirmed success shows `finished`, `no result kept`: the result text was
+never received, and the schema has no field to distinguish it from deleted content, so the
+list says `no result kept` for every finished job without a kept result. Any disclosure change
+during the check (for example an unrelated job's cancellation) stops it rather than risk
+settling under stale consent; the owner can type the command again. The confirmed message
+uses the direct private output; if that write is withheld, the state is already saved and
+`jobs status` shows it.
+
+Extension point: a desktop host with a real status record implements `IndependentEvidenceSource`
+for its fixed adapter and passes it with `TrustedJobHost`. A status record for another adapter,
+user-entered outcomes, automatic or scheduled checks, retries, or unsealing an expired
+identity each need a new decision.
+
 ## Implemented local checkpoint interface
 
 The [package guide](../../packages/agents/README.md#independent-local-jobs) describes the callable
@@ -247,8 +310,8 @@ expires separately from finite metadata while the owner runs and on next open/in
 files can remain while the application is stopped, but expired content is not returned.
 An unresolved record is never evicted to admit work.
 After its metadata deadline its identifiers are removed and a content-free sealed-store flag
-blocks all new jobs. This deliberately sacrifices availability until trusted reconciliation
-exists; there is no reset/retry method in this slice. Deletion never authorizes a retry.
+blocks all new jobs. This deliberately sacrifices availability: reconciliation cannot check an
+identity that no longer exists, and there is no reset or retry method. Deletion never authorizes a retry.
 
 Restart preserves known terminal results within retention, changes unfinished claims to
 `unknown` and never dispatches or restores approval. A new request ID cannot bypass unresolved
@@ -295,6 +358,40 @@ Claim work atomically, call the tool outside the transaction, then settle once a
 “What did we do yesterday?” uses the user's local calendar day, not the last 24 hours. List authorized job titles and opted-in, reviewed summaries with their sources. Distinguish completed from pending work. If nothing was saved, say “I have no saved history for yesterday.” Never infer that nothing happened. Follow the [memory design](../architecture/memory.md) for Markdown ownership, derived search, deletion and retrieval limits. Sending excerpts to a hosted model requires permission for that destination.
 
 ## Verification
+
+**PASS, synthetic reconciliation journeys (December 16, 2026):** the compiled `runCli` in
+disposable PTYs, with offline voice and provider doubles and a trusted host whose adapter is
+the compiled `callbackAdapter` and whose synthetic status record answers on command:
+
+- A job was approved and sent during a conversation, then the process was killed before any
+  answer, leaving a durable `claimed` record. After restart it was listed `outcome unknown`,
+  and `jobs submit` was refused with the reconcile guidance and no approval question.
+  `jobs reconcile` with a `check` answer and a confirming record saved `finished`, `no result
+  kept`; the stored record had no text, result identity, notice or failure. Restart and
+  reopen: 0 dispatches, 0 connections, 1 status check, 0 `interact`. A second reconcile was
+  refused as already known. After reopening, `jobs submit` asked for a fresh approval.
+- Cancelled after dispatch, then confirmed failed: `failed (not_found)`, one dispatch, one check.
+- Without a status record, `jobs help` omits reconcile, the command explains it, and a
+  blocked submit says this Jarvis cannot check it. Without a host, the command is refused
+  before storage. Usage, malformed IDs and missing jobs are refused without a check.
+- One process: `unknown`, an uncorrelated operation, a success carrying text and a throwing
+  record each left the job unknown. A declined answer, and a lock or `mute` while the
+  question was open, made no check. A lock or `mute` during the check stopped it; the late
+  answer saved nothing. A record that did not answer ended after 10.0 seconds; checking
+  again while it was still open reported `busy`. Another `jobs` command during a check was
+  refused. The final confirmation saved once: 8 checks, each aborted afterwards, 1 dispatch.
+- `quit` during a check aborted it and exited in about 0.1 s; reopening still showed unknown.
+
+The compiled library with a disposable profile per case covered expired after dispatch,
+an active claim (no check), 13 malformed or uncorrelated answers, a deadline with a late
+answer, a withdrawn signal (listener removed), two simultaneous checks (one `succeeded`, one
+`busy`, one observation), revocation, disclosure invalidation, `stop` and reentrant calls from
+the record, another adapter version, metadata expiry before and during a check (`sealed`, no
+resurrection), a failed save (writer poisoned, checkpoint bytes unchanged, still unknown after
+reopen), 31 kept results plus one unknown at the 32-record limit (32 records, the other 31
+byte-identical, 25,546 bytes) and a second writer refused while a check was open. The
+package example prints one run and a `succeeded` record with no result. The earlier
+callback, notice, owner confirmation, boundary and wake replays passed again on this checkout.
 
 **PASS, synthetic notice journeys (December 16, 2026):** the compiled `runCli` in
 disposable PTYs with offline voice/provider doubles and a trusted host whose adapter is the
@@ -426,7 +523,8 @@ process exit reopened `uncertain` with no repeat. Content expiry hid text and bl
 and metadata expiry sealed the unresolved operation. No read or recovery approved or
 dispatched work.
 
-**NOT VERIFIED:** a real lock monitor or any production job host, partial writes on a full terminal,
+**NOT VERIFIED:** a real lock monitor or any production job host or status record, partial writes on a full terminal
+(including a withheld reconcile confirmation),
 an `uncertain` notice produced through the terminal sink (covered only by the library journeys),
 forced OS termination at other boundaries,
 physical devices, live providers, cross-platform or alternate-runtime-root coordination,
@@ -439,9 +537,11 @@ test phase; integration and the final full-suite gate remain coordinator-owned.
 
 The terminal owner consumes `start`, `lookup`, `readResult`, `cancel`, `delete` and `stop`
 with the existing owner lease, plus `onInboxReady` and `offerNotice` for opt-in generic
-notices. It never infers an OS unlock decision or an opt-in. The following remain
+notices and `reconcile` when the host has a status record. It never infers an OS unlock
+decision or an opt-in. The following remain
 unsupported: a production lock monitor or job host, spoken or detailed result
 announcements, automatic microphone or provider
 activation, inputs or a second adapter, external tool or model adapters, persistent grants,
-reconciliation or reset of unknown work, memory archive and history search. Normal
+reconciliation without a host status record, reset or retry of unknown work, unsealing an
+expired identity, memory archive and history search. Normal
 conversation needs no checkpoint and keeps its lifecycle.

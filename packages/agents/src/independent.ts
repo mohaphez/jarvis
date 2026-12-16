@@ -16,6 +16,10 @@ import {
   type IndependentInboxEntry, type IndependentInboxLookup, type IndependentInboxQuery,
   type IndependentNoticeOutcome, type IndependentNoticeSink, type IndependentRetainedResult,
 } from "./inbox.js";
+import {
+  freezeEvidence, INDEPENDENT_RECONCILE_LIMITS, isReconcilable,
+  type IndependentEvidence, type IndependentEvidenceRequest, type IndependentEvidenceSource, type IndependentReconcileOutcome,
+} from "./reconciliation.js";
 
 const callbackScope = new AsyncLocalStorage<boolean>();
 
@@ -24,6 +28,8 @@ export interface IndependentRunnerOptions {
   readonly profilePath: string;
   readonly adapter: IndependentLocalAdapter;
   readonly approval: IndependentApproval;
+  /** Optional trusted read-only status record for `adapter`. Absent: `reconcile` is unsupported. */
+  readonly evidence?: IndependentEvidenceSource;
   readonly clock?: MonotonicClock;
   /** Read-only sample. Explicit time/policy changes must first invalidate disclosure. */
   readonly wallNow?: () => number;
@@ -74,12 +80,15 @@ type TerminalTransition = Pick<IndependentRecord, "unresolved" | "text" | "pendi
 export class IndependentJobRunner {
   readonly #options: IndependentRunnerOptions;
   readonly #adapter: IndependentLocalAdapter;
+  readonly #evidence: IndependentEvidenceSource["check"] | null;
   readonly #lease: IndependentWriterLease;
   readonly #clock: MonotonicClock;
   readonly #wallNow: () => number;
   readonly #origin: number;
   readonly #wallOrigin: number;
   readonly #live = new Map<string, LiveJob>();
+  /** At most one status observation per operation, aborted by stop. */
+  readonly #observing = new Map<string, AbortController>();
   readonly #onOwnershipLost: () => void;
   #checkpoint: Checkpoint;
   #tail: Promise<unknown> = Promise.resolve();
@@ -99,9 +108,11 @@ export class IndependentJobRunner {
   #maintenanceRequested = false;
   #inboxListener: (() => void) | null = null;
 
-  private constructor(options: IndependentRunnerOptions, adapter: IndependentLocalAdapter, lease: IndependentWriterLease, checkpoint: Checkpoint) {
+  private constructor(options: IndependentRunnerOptions, adapter: IndependentLocalAdapter, evidence: IndependentEvidenceSource["check"] | null,
+    lease: IndependentWriterLease, checkpoint: Checkpoint) {
     this.#options = options;
     this.#adapter = adapter;
+    this.#evidence = evidence;
     this.#lease = lease;
     this.#checkpoint = checkpoint;
     this.#clock = options.clock ?? systemClock;
@@ -119,8 +130,10 @@ export class IndependentJobRunner {
     // This is a trusted host seam, not an adapter registry selected by a request.
     const source = options.adapter;
     const inputFields: unknown = source.inputFields;
+    const evidence = options.evidence;
+    const observe = typeof evidence?.check === "function" ? evidence.check.bind(evidence) : null;
     if (typeof source.id !== "string" || !CODE.test(source.id) || typeof source.version !== "string" || !CODE.test(source.version) ||
-      !validInputFields(inputFields) ||
+      !validInputFields(inputFields) || (evidence !== undefined && observe === null) ||
       typeof source.run !== "function" || typeof options.approval.approve !== "function" || typeof options.approval.isAllowed !== "function") {
       throw new IndependentJobError("invalid");
     }
@@ -136,7 +149,7 @@ export class IndependentJobRunner {
       const checkpoint = await loadCheckpoint(options.profilePath, digest(options.profilePath), now);
       if (now < checkpoint.highWaterMs) throw new IndependentJobError("invalid");
       if (lease.signal.aborted) throw new IndependentJobError("ownership");
-      const runner = new IndependentJobRunner(options, adapter, lease, checkpoint);
+      const runner = new IndependentJobRunner(options, adapter, observe, lease, checkpoint);
       initializing = runner;
       lease.signal.addEventListener("abort", runner.#onOwnershipLost, { once: true });
       if (!runner.#usable()) throw new IndependentJobError("ownership");
@@ -387,6 +400,122 @@ export class IndependentJobRunner {
     return live !== undefined && this.#usable() ? this.#end(live, "cancelled") : false;
   }
 
+  /**
+   * Explicit trusted check of one retained unresolved operation through the configured
+   * read-only status source. Never dispatches, prompts, creates a result or notice, or
+   * extends retention. Settles once through the writer, and only while the same access,
+   * disclosure revision, ownership and record still hold. `signal` withdraws the request.
+   */
+  async reconcile(job: string, signal?: AbortSignal): Promise<IndependentReconcileOutcome> {
+    if (typeof job !== "string" || !UUID.test(job) || (signal !== undefined && !(signal instanceof AbortSignal))) {
+      throw new IndependentJobError("invalid");
+    }
+    if (callbackScope.getStore() === true || this.#parsing) return "busy";
+    if (this.#evidence === null) return "unsupported";
+    const guard = this.#disclosureGuard();
+    const currentRequest = (): boolean => signal?.aborted !== true && this.#disclosureCurrent(guard);
+    const holds = (): boolean => currentRequest() && this.#allowed() && currentRequest();
+    if (!holds()) return "stopped";
+    const selected = await this.#write(async () => {
+      await this.#prune();
+      if (!holds()) return "stopped" as const;
+      const chosen = this.#reconcilable(job);
+      if (typeof chosen === "string") return chosen;
+      // Reserved synchronously with the selection, before any other writer entry runs.
+      const abort = new AbortController();
+      this.#observing.set(chosen.operationId, abort);
+      this.#callbacks++;
+      return { record: chosen, abort };
+    });
+    if (typeof selected === "string") return selected;
+    const { record, abort } = selected;
+    const evidence = await this.#observe(record, abort, signal, holds);
+    if (typeof evidence === "string") return evidence;
+    if (evidence.status === "unknown") return "unknown";
+    if (!holds()) return "stopped";
+    return this.#write(async () => {
+      await this.#prune();
+      if (this.#checkpoint.sealed) return "sealed";
+      const current = this.#checkpoint.records.find((entry) => entry.job === record.job);
+      if (current === undefined || !sameUnresolved(current, record)) return "ineligible";
+      const settled: IndependentRecord = Object.freeze({ ...current, version: 2, state: evidence.status, unresolved: false,
+        failure: evidence.status === "failed" ? evidence.code : null, text: null, pendingResult: null, notice: null });
+      const canSettle = (): boolean => holds() && this.#lastNow < current.metadataUntil;
+      if (!await this.#commit(this.#checkpoint.records.map((entry) => entry === current ? settled : entry), this.#checkpoint.sealed, canSettle)) {
+        if (this.#lastNow >= current.metadataUntil && this.#usable()) {
+          await this.#prune();
+          if (this.snapshot().sealed) return "sealed";
+        }
+        return "stopped";
+      }
+      // A settled live reservation reports the durable state to identical later requests.
+      const live = this.#live.get(settled.requestId);
+      if (live !== undefined) live.state = settled.state;
+      return evidence.status;
+    });
+  }
+
+  /** Eligibility after pruning: retained, unresolved, terminal, settled in this process, same source. */
+  #reconcilable(job: string): IndependentRecord | Exclude<IndependentReconcileOutcome, "succeeded" | "failed" | "unknown" | "unavailable" | "stopped"> {
+    if (this.#checkpoint.sealed) return "sealed";
+    const record = this.#checkpoint.records.find((entry) => entry.job === job);
+    if (record === undefined || !isReconcilable(record)) return "ineligible";
+    const live = this.#live.get(record.requestId);
+    // A dispatch whose call or transition is still open is active, never probed.
+    if (live !== undefined && (!live.abort.signal.aborted || live.callbackPending || live.pending !== null)) return "ineligible";
+    if (record.adapter !== this.#adapter.id || record.adapterVersion !== this.#adapter.version) return "unsupported";
+    if (this.#observing.has(record.operationId) || this.#observing.size >= INDEPENDENT_JOB_LIMITS.maxActive ||
+      this.#callbacks >= INDEPENDENT_JOB_LIMITS.maxCallbacks) return "busy";
+    return record;
+  }
+
+  /** One bounded status call outside the writer. Its reservation lasts until the source settles. */
+  #observe(record: IndependentRecord, abort: AbortController, signal: AbortSignal | undefined,
+    holds: () => boolean): Promise<IndependentEvidence | "unavailable" | "stopped"> {
+    const identity: Omit<IndependentEvidenceRequest, "signal"> = Object.freeze({
+      profile: this.#checkpoint.profile, job: record.job, operationId: record.operationId, fingerprint: record.fingerprint,
+      adapter: Object.freeze({ id: record.adapter, version: record.adapterVersion }),
+    });
+    const check = this.#evidence;
+    return new Promise((resolve) => {
+      let open = true;
+      let timer: Timer | null = null;
+      const finish = (value: IndependentEvidence | "unavailable" | "stopped"): void => {
+        if (!open) return;
+        open = false;
+        timer?.cancel();
+        signal?.removeEventListener("abort", withdrawn);
+        abort.abort();
+        resolve(value);
+      };
+      const withdrawn = (): void => { finish("stopped"); };
+      abort.signal.addEventListener("abort", withdrawn, { once: true });
+      signal?.addEventListener("abort", withdrawn, { once: true });
+      let pending: Promise<unknown>;
+      try {
+        if (check === null || signal?.aborted === true) throw new IndependentJobError("closed");
+        timer = this.#clock.setTimer(INDEPENDENT_RECONCILE_LIMITS.observeMs, () => { finish("unavailable"); });
+        if (abort.signal.aborted) timer.cancel();
+        if (this.#now() >= record.metadataUntil || !holds() || abort.signal.aborted) {
+          finish("stopped");
+          pending = Promise.resolve();
+        } else {
+          pending = callbackScope.run(true, () => Promise.resolve(check(Object.freeze({ ...identity, signal: abort.signal }))));
+        }
+      } catch {
+        finish(signal?.aborted === true || abort.signal.aborted ? "stopped" : "unavailable");
+        pending = Promise.resolve();
+      }
+      void pending.then(
+        (value) => { finish(callbackScope.run(true, () => freezeEvidence(value, identity)) ?? "unavailable"); },
+        () => { finish("unavailable"); },
+      ).finally(() => {
+        if (this.#observing.get(record.operationId) === abort) this.#observing.delete(record.operationId);
+        this.#callbacks--;
+      });
+    });
+  }
+
   snapshot(): { readonly callbacks: number; readonly records: number; readonly closed: boolean; readonly storageFault: boolean; readonly sealed: boolean } {
     return Object.freeze({ callbacks: this.#callbacks, records: this.#checkpoint.records.length, closed: this.#closed,
       storageFault: this.#poisoned, sealed: this.#checkpoint.sealed });
@@ -410,6 +539,7 @@ export class IndependentJobRunner {
       live.timer = null;
       live.abort.abort();
     }
+    for (const observation of this.#observing.values()) observation.abort();
     // Close shares the one reserved maintenance slot, then drains already admitted readers.
     const maintenance = this.#requestMaintenance();
     this.#closing = Promise.all([maintenance, this.#tail]).then(() => undefined).finally(() => {
@@ -654,6 +784,14 @@ export class IndependentJobRunner {
 
 function status(record: IndependentRecord | LiveJob): IndependentStatus {
   return Object.freeze({ job: record.job, requestId: record.requestId, state: record.state });
+}
+
+/** Compare-and-set precondition: the same identity, still in the observed unresolved state. */
+function sameUnresolved(current: IndependentRecord, observed: IndependentRecord): boolean {
+  return current.requestId === observed.requestId && current.operationId === observed.operationId &&
+    current.fingerprint === observed.fingerprint && current.adapter === observed.adapter &&
+    current.adapterVersion === observed.adapterVersion && current.createdAt === observed.createdAt &&
+    current.state === observed.state && current.unresolved && isReconcilable(current);
 }
 
 function validInputFields(value: unknown): value is readonly string[] {

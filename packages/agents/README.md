@@ -152,7 +152,7 @@ as `unknown` in `executor.unresolved()`, and the person reconciles it there.
 
 ## Independent local jobs
 
-`IndependentJobRunner.open({ ownership, profilePath, adapter, approval, clock?, wallNow? })`
+`IndependentJobRunner.open({ ownership, profilePath, adapter, approval, evidence?, clock?, wallNow? })`
 opens one checkpoint writer under an authentic `ProfileOwnership` from `@jarvis/security`.
 It does not acquire or release the application's owner. A second writer, copied owner or
 different profile spelling is refused. Independent checkpoints reject directory symlinks,
@@ -235,9 +235,9 @@ short codes, timing/budget metadata, state and explicitly retained result text. 
 separately from metadata while the owner runs and on the next open/inspection. An offline
 application cannot erase files on schedule; expired content is never returned after reopen.
 When unresolved metadata expires, its identifiers are removed and
-a content-free `sealed` flag refuses all new work for that profile. This slice deliberately
-has no reconciliation or reset method. A later trusted reconciliation design must resolve
-that flag before more work can run; deleting content alone does not authorize retries.
+a content-free `sealed` flag refuses all new work for that profile. There is no reset
+method, and [reconciliation](#reconciling-an-unknown-outcome) cannot clear the flag: the
+expired identity no longer exists to check. Deleting content alone does not authorize retries.
 Deadlines use monotonic elapsed time and a wall-time high-water mark. Clock rollback cannot
 extend a running job; reopening with wall time below persisted time is refused.
 
@@ -420,6 +420,101 @@ validate exact framing, operation correlation, adapter/version and bounded repor
 reject mismatches before resolving. It must propagate abort and bound its process/output.
 It receives no reusable grant, notice authority, origin token or owner access. This slice
 does not implement a process, remote callback credential, public webhook or stdio transport.
+
+### Reconciling an unknown outcome
+
+A dispatched operation whose result was never observed stays `unresolved`: `unknown` (lost
+acknowledgement, restart, a throwing lookup), or `cancelled`/`expired` after dispatch. It
+blocks new work for its adapter. `reconcile(job, signal?)` asks a trusted host's read-only
+status record what already happened to that one operation. It never runs the adapter again,
+prompts for approval, creates result text or a notice, or changes deadlines and retention.
+
+The host configures the optional `evidence` source once at `open`, for the runner's own
+adapter and version. It is `{ check(request) }`, where `request` is built from the runner's
+immutable record: `profile` digest, `job`, `operationId`, `fingerprint`,
+`adapter: { id, version }` and an abort `signal`. The caller names only the job ID. The
+source must be local, read-only and bounded: never module code, a shell, the network or a
+hosted model. It answers with exactly
+`{ operationId, adapter, version, status: "succeeded" }`,
+`{ operationId, adapter, version, status: "failed", code }` (a short code) or
+`{ operationId, adapter, version, status: "unknown" }`, naming the requested operation,
+adapter and version. Anything else, including extra fields such as text, accessors,
+throws, rejections and answers after the deadline, is unusable and changes nothing.
+Absence of an answer is never treated as failure.
+
+The state machine, with the existing single writer:
+
+1. Synchronous checks: valid job ID, not inside a runner callback, a configured source,
+   current access (`isAllowed`), the caller's signal and the disclosure revision.
+2. Inside the writer, after the retention sweep: the store is not sealed; the record is
+   retained, unresolved and terminal (`isReconcilable`); no live call or pending transition
+   remains for it in this process; its adapter and version match the runner's. Then reserve:
+   at most one observation per operation, at most four in flight and within the shared
+   eight-callback ceiling.
+3. Outside the writer: one `check` call under a `INDEPENDENT_RECONCILE_LIMITS.observeMs`
+   (10 seconds) deadline, aborted by the caller's signal, `stop`, the deadline or its own
+   answer. The reservation lasts until the source's promise settles, so a check that outlives
+   its deadline keeps the operation `busy` rather than starting a second one.
+4. Only a definite `succeeded` or `failed` continues. Access, the disclosure revision and the
+   caller's signal are checked again, then inside the writer the sweep runs, the record must
+   have the same identity and still be in the observed unresolved state, and the checks run
+   once more immediately before the save (compare-and-set). The record becomes `succeeded`
+   without text or result ID, or `failed` with the code, and `unresolved: false`. Every ID,
+   deadline and retention time is kept, and no inbox signal is sent.
+
+`reconcile` resolves to `succeeded` or `failed` only after that save. Otherwise nothing was
+saved: `unsupported` (no source, or a record of another adapter or version), `ineligible`
+(missing, expired, still running or already known), `sealed`, `busy` (already checked, at the
+bound or reentrant), `unknown` (the source does not know), `unavailable` (no usable answer by
+the deadline) or `stopped` (access, consent, ownership, lifecycle or the caller's signal
+changed). An invalid ID rejects with `invalid`; a failed save poisons the writer exactly like
+any other transition and rejects with `storage`, and reopening shows the job still unknown.
+After a confirmation, an identical retained request deduplicates to the new state and never
+runs; genuinely new work needs its own approval. Expired metadata stays sealed.
+
+Runnable synthetic example, after the build step under [Synthetic replay](#synthetic-replay):
+
+```js
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { IndependentJobRunner } from "./packages/agents/dist/index.js";
+import { acquireProfileOwnership } from "./packages/security/dist/index.js";
+
+const directory = await mkdtemp("/tmp/jreconcile.");
+await mkdir(`${directory}/runtime`, { mode: 0o700 });
+const profilePath = `${directory}/profile/profile.json`;
+const owner = await acquireProfileOwnership(`${directory}/runtime`, profilePath);
+if (!owner.ok) throw new Error(owner.error.code);
+let runner;
+let runs = 0;
+try {
+  runner = await IndependentJobRunner.open({
+    ownership: owner.ownership, profilePath,
+    approval: { isAllowed: () => true, approve: async () => true }, // offline demonstration only
+    adapter: { id: "synthetic", version: "v1", inputFields: [],
+      run: async () => { runs++; throw new Error("acknowledgement lost"); } },
+    // Synthetic status record: it reports, it never runs the lookup.
+    evidence: { check: async ({ operationId, adapter }) =>
+      ({ operationId, adapter: adapter.id, version: adapter.version, status: "succeeded" }) },
+  });
+  const started = runner.start({ requestId: randomUUID(), operationId: randomUUID(), label: "lookup", inputs: {},
+    expiresAt: Date.now() + 1000, retention: { contentMs: 1000, metadataMs: 2000 },
+    limits: { timeoutMs: 1000, operations: 1, resultBytes: 128 } });
+  let entry;
+  while (entry?.state !== "unknown") {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    entry = (await runner.lookup({ job: started.job.job })).entries[0];
+  }
+  const outcome = await runner.reconcile(started.job.job);
+  const after = (await runner.lookup({ job: started.job.job })).entries[0];
+  console.log({ runs, outcome, state: after.state, unresolved: after.unresolved, result: after.resultAvailable });
+  // { runs: 1, outcome: "succeeded", state: "succeeded", unresolved: false, result: false }
+} finally {
+  await runner?.stop("shutdown");
+  await owner.ownership.release();
+  await rm(directory, { recursive: true });
+}
+```
 
 ### Synthetic replay
 
