@@ -1,6 +1,6 @@
 # Independent jobs, result delivery and memory
 
-**M4, M5 and M7 · independent local library implemented, synthetic evidence only · checked December 15, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed and retain a bounded result. The [terminal client](../typescript-cli.md) does not dispatch these jobs or recall old sessions. Inbox delivery, notifications, external tools and memory remain proposals.
+**M4, M5 and M7 · independent jobs and private inbox library implemented, synthetic evidence only · checked December 16, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed, retain a bounded result, expose metadata and optionally offer one generic local notice. The [terminal client](../typescript-cli.md) does not yet expose these interfaces. Production notices, external tools and memory remain unsupported.
 
 ## Implemented local checkpoint interface
 
@@ -23,7 +23,90 @@ independent. The host must wire those lifecycle events before exposing the libra
 Opening interrupted by owner release rejects and drains its lease without returning a runner.
 Deletion reports success only after commit. Inspection applies the same retention rule as
 pruning after its final policy/clock callbacks, withholding content and metadata that expire
-during the read.
+during the read. The same rule supplies `lookup` metadata and explicit `readResult` retrieval.
+
+## Private inbox and lookup interface
+
+The [inbox contract](../../packages/agents/src/inbox.ts) and
+[package guide](../../packages/agents/README.md#private-inbox-and-one-time-notices) define the
+next owner CLI's interface. `lookup` includes current approval/denial reservations and durable
+terminal states without returning result text. It provides short labels, adapter/version
+provenance, observation and retention times, current-process status and result availability.
+Filter by exact job UUID, bounded label topic and an explicit time zone's local calendar date,
+including `today` and `yesterday`. Multiple matches return `ambiguous` with alternatives. Reads
+never rerun work, prompt for job approval or change a voice session's idle clock. Missing or
+expired results do not imply that no work occurred. Approval denials remain in bounded volatile
+reservations only; no denied request or raw lookup input is stored.
+
+`readResult(resultId)` explicitly retrieves retained untrusted text under current local policy.
+It returns `null` after deletion, expiry or for another profile. Notice delivery does not consume
+content. Compatibility `inspect()` remains content-bearing for trusted local callers. None of
+these reads authorizes sending data to a provider, speaking it or saving memory.
+
+The stable result identity, still called `pendingResult` in checkpoint records, is distinct
+from `notice`. A notice transitions `pending` to durable `claimed` before any output, then to
+`delivered`, `suppressed` or `uncertain`. Literal true from direct synchronous local emission is
+required to acknowledge delivery. False, throws, failed acknowledgment or interrupted claims
+are never automatically retried. Restart changes a claimed notice to uncertain and emits
+nothing. Losing eligibility after claim sacrifices the notice rather than risking repetition.
+An ineligible offer before claim stays pending. Retrieval remains available independently.
+
+`onInboxReady` allows one synchronous event listener with no payload and no restart replay.
+Successful retained settlement signals outside the writer. Subscribe before starting work;
+inspect metadata once when opening. There is no watcher, polling loop, retained event queue,
+new process or automatic output. Listener failure cannot undo settlement.
+
+`start(request, origin)` optionally binds a fresh process-local `Symbol()` to the originating
+conversation. `offerNotice(resultId, sink)` requires fresh positive work authorization and
+trusted host context before claim and again after storage, immediately before emission. It
+requires opted-in, known unlocked, unmuted, non-private state, a safe pause without user or
+assistant speech, pending reply or credential prompt. An active session must match the exact
+origin symbol. Registered global symbols are refused. A restarted process cannot reconstruct
+it from a session number. Asleep output
+requires separate explicit offline permission. The sink receives only the fixed generic
+`INDEPENDENT_RESULT_NOTICE`, with no job ID, label, provenance or result bytes. Output must be
+direct local synchronous output, never a delayed screen queue or hosted speech. The library
+does not supply positive OS-unlock evidence. A CLI without that evidence must keep unsolicited
+notices disabled. Stop/revocation lifecycle wiring remains mandatory.
+
+The host must also call `invalidateDisclosure()` synchronously before changing a disclosure
+input, including changes inside sampling callbacks. This covers grant, mute, privacy, lock,
+session, speech, pending answer, credential prompt, consent and offline-permission transitions,
+and explicit clock adjustments during a sample. The call invalidates only in-flight reads and
+offers, with no I/O, job cancellation or pending-notice consumption. `stop` remains required
+for lock, revocation, emergency stop and shutdown. Sampling ports are read-only; a finite
+callback order cannot detect arbitrary silent mutation by the last callback.
+
+`inspect`, `lookup`, `readResult` and both notice eligibility checks share one bounded
+authorization/retention/lifecycle boundary. It observes policy, context and time twice, then
+confirms policy/context after the clock. Revision, ownership and generation checks follow
+each host callback. Claim preconditions also run after the writer's clock sample and before
+storage. Time advanced by earlier policy/context callbacks counts toward expiry. There is no
+polling or retry loop. Host invalidation, rather than a particular callback count, closes
+reentrant changes during the final sample or storage wait. The next CLI must wire the actual
+transitions before exposing these interfaces.
+
+The read boundary extends to the public promise. Its settling continuation rechecks the
+captured revision, generation and ownership, then resolves immediately with frozen data, with
+no host callback or promise adoption after that check. Invalidation, `stop` or `delete` before
+settlement rejects the read as `closed` without metadata or content.
+
+All durable transitions reuse the existing writer and retention rule. Schema 2 adds strict
+notice validation while accepting earlier valid schema-1 checkpoints. Upgrade preserves
+identities and unresolved operations; it never resets replay protection or grants authority.
+Schema 2 derives `version` from `state` and omits null optional fields, so every record that
+carries a notice is at least 5 bytes smaller than in schema 1. A full schema-1 checkpoint
+near the unchanged 262,144-byte cap, with or without an unresolved claim, recovers and
+records notice transitions without eviction or a larger cap.
+Unknown fields, schemas and inconsistent content/notice states fail closed. No grants, origin
+tokens or callback credentials are stored.
+
+The existing adapter promise is the completion capability. Its single resolver remains bound
+to the immutable operation context after voice sleep; duplicates and changed later resolutions
+cannot settle again. Late, revoked or malformed completions cannot revive content. There is no
+global result setter or completion by guessed job ID. A later stdio bridge must correlate its
+bounded, validated response to that one context and resolver, propagate abort, and keep provider
+and disclosure authority in the host. No stdio transport exists in this slice.
 
 The source of truth is the [strict checkpoint format](../../packages/agents/src/checkpoints.ts),
 serialized by that runner under an [authentic exclusive writer lease](../../packages/security/src/ownership.ts).
@@ -108,24 +191,59 @@ not reset evidence. The owner-drain replay holds a real checkpoint rename and ve
 owner remains contended until the old writer finishes.
 
 Run the [package replay](../../packages/agents/README.md#synthetic-replay) after
-`pnpm --filter @jarvis/agents run check`; it should print one call, one result and a pending
-identity. Broader private verification uses synthetic ports around the same compiled exports
+`pnpm --filter @jarvis/agents run check`; it should print one generic notice, then one call,
+one result, delivered notice state and a separate explicit synthetic read. Broader private
+verification uses synthetic ports around the same compiled exports
 and records actual outcomes without committing fixtures or logs. Scoped configuration/security
 checks, consumer type checks, link/whitespace checks and the test-policy guard accompany review.
 
-**NOT VERIFIED:** actual OS process death (owner loss represents the durable-claim boundary),
+**PASS, synthetic inbox journey:** the compiled runner and exclusive owner retained one result
+after a synthetic voice session closed. Concurrent offers emitted exactly one fixed generic
+notice; metadata contained no result text, and explicit retrieval worked after notice and
+restart. Thirteen unsafe/malformed contexts left the notice pending. Storage-delayed claims
+with mute, deletion, stop, expiry or revocation emitted nothing. Failed/throwing output and a
+failed acknowledgment were uncertain without replay after reopening. Another profile and a
+forged owner could not access the result. Restart could not reuse the original active-session
+identity; explicit offline permission was required. Lookup covered approving, denied, failed,
+unknown, cancelled, expired and successful states, ambiguous topics, exact ID, local midnight,
+and daylight-saving calendar dates. Prior schema retained identity and unresolved effects;
+unknown schemas and notice states were rejected. A 100-reader burst rejected 36 with `busy`
+while mandatory cancellation drained. Disposal released every synthetic owner and profile.
+
+Further compiled repair replays exercise mute and grant loss around the actual stored notice
+state, both before claim and after a durable claim. Pending offers stay pending; claimed
+offers suppress output and never replay. Shared read checks withhold both metadata and text
+on grant loss, and policy-advanced time expires content. Separate revision-only changes in
+policy, context and clock callbacks invalidate reads/offers even while their sampled flags
+remain eligible. The fixed callback budget terminates without retrying to stability. The
+earlier journey, documented example and scoped checks still pass. An isolated child exiting
+at emission left a durable claim; reopening recovered uncertain with zero repeated notices,
+dispatches or approval prompts. These observations require the host protocol described above.
+
+Final repair replays held each of `inspect`, `lookup` and `readResult` unsettled after its
+last policy sample. Revision-only invalidation, revocation with `stop("revoked")` and the start
+of deletion each rejected all three reads as `closed`; the three controls fulfilled. Strict
+schema-1 checkpoints of 262,140 bytes with an unresolved `claimed` or `unknown` operation
+opened, recovered, kept every result identity and text, and delivered exactly one notice. A
+full legacy profile recorded all 31 notice transitions in 261,894 bytes; every result encoded
+as `suppressed` takes 261,929 bytes from a 262,144-byte legacy file. Emission interrupted by
+process exit reopened `uncertain` with no repeat. Content expiry hid text and blocked notices,
+and metadata expiry sealed the unresolved operation. No read or recovery approved or
+dispatched work.
+
+**NOT VERIFIED:** forced OS termination at other boundaries,
 physical devices, live providers, cross-platform or alternate-runtime-root coordination,
-power-loss durability, notifications, private speech, calendar recall and performance targets
+power-loss durability, production notifications, private speech, memory recall and performance targets
 across 30 attempts. M5 has focused offline evidence; it is not a complete M5/M7/M11 release gate.
 No repository test cases were added. Boundary/concurrency evidence goes to the later reviewed
 test phase; integration and the final full-suite gate remain coordinator-owned.
 
 ## Next consumer and unsupported operations
 
-P1.2 consumes the exported `IndependentRecord`: `job`, `version`, `pendingResult`, adapter
-provenance, state and expiry plus explicitly retained untrusted text. It must add reviewed
-delivery transitions and current-profile disclosure checks. Inspection alone never means
-delivered. There is no CLI job dispatch, result announcement, automatic microphone/provider
+The next owner CLI consumes `lookup`, `readResult`, `onInboxReady` and `offerNotice` with the
+existing owner lease and trusted context. It must keep its original voice lifecycle and never
+infer an OS unlock decision. Inspection alone never means delivered. There is no CLI job
+dispatch, production result announcement, automatic microphone/provider
 activation, external tool/model adapter, persistent grant, reconciliation/reset, memory archive
 or history search. The host must continue to wire independent lock/revocation/shutdown signals;
 normal conversation needs no checkpoint and keeps its existing lifecycle.

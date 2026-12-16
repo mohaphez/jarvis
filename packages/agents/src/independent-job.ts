@@ -53,13 +53,15 @@ export interface IndependentLocalAdapter {
 }
 
 export interface IndependentApproval {
-  /** Host checks unlocked, not revoked, not private and current independent-job policy. */
+  /** Read-only unlocked/unrevoked/non-private policy sample. Invalidate before host changes. */
   isAllowed(): boolean;
   /** Only literal true from trusted local UI approves exactly this intent. */
   approve(intent: IndependentIntent, signal: AbortSignal): Promise<boolean>;
 }
 
 export type IndependentState = "claimed" | "succeeded" | "failed" | "unknown" | "cancelled" | "expired";
+
+export type IndependentNoticeState = "pending" | "claimed" | "delivered" | "uncertain" | "suppressed";
 
 /** Operational metadata. Inputs, prompts, credentials and grants are never checkpointed. */
 export interface IndependentRecord {
@@ -80,6 +82,8 @@ export interface IndependentRecord {
   readonly resultBytes: number;
   /** P1.2 handoff: the pending identity is committed in the same write as success. */
   readonly pendingResult: string | null;
+  /** Absent only on records constructed by older callers. Decoded records always include it. */
+  readonly notice?: IndependentNoticeState | null;
   readonly text: string | null;
   readonly failure: string | null;
 }
