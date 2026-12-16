@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { type MonotonicClock, systemClock, type Timer, type WorkTicket } from "@jarvis/core";
 import {
+  ENGINE_VERSION,
   hasControlCharacters,
   isSemanticVersion,
   MODULE_LIMIT_CEILINGS,
@@ -15,6 +16,22 @@ import { validate } from "@jarvis/sdk/validation";
 import { z } from "zod";
 
 import { canonicalJson, fingerprintOf } from "./canonical.js";
+import {
+  createBinding,
+  type IndependentToolBindResult,
+  type IndependentToolCall,
+  type IndependentToolDefinition,
+  type IndependentToolDispatch,
+  type IndependentToolHandle,
+  type IndependentToolOutcome,
+  type IndependentToolProposal,
+  type IndependentToolProposeRequest,
+  type IndependentToolProposeResult,
+  type IndependentToolRefusal,
+  type IndependentToolRequest,
+  isStringFields,
+  resolveLocalTool,
+} from "./independent-tool.js";
 
 /** Largest normalized argument object, in UTF-8 bytes of its canonical JSON. */
 export const MAX_ARGUMENT_BYTES = 16 * 1024;
@@ -22,6 +39,7 @@ const MAX_TOOLS = 1024;
 const MAX_GRANTS = 128;
 const MAX_TRACKED_OPERATIONS = 64;
 const MAX_UNRESOLVED = 16;
+const MAX_BINDINGS = 16;
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const FAILURE_CODE = /^[a-z][a-z0-9_]{0,47}$/;
 const CAPABILITY_KINDS: readonly string[] = ["local", "read-private", "network", "remote-effect"];
@@ -244,6 +262,39 @@ interface UnresolvedEntry {
 
 type Check = { readonly grant: GrantRecord } | { readonly denial: DenialReason };
 
+type Normalized =
+  | { readonly ok: true; readonly canonical: string }
+  | { readonly ok: false; readonly reason: "invalid_arguments" | "arguments_too_large"; readonly issues?: readonly ValidationIssue[] };
+
+/** One bound tool for separately approved work. At most one attached handle at a time. */
+interface BindingState {
+  readonly key: string;
+  readonly registration: ToolRegistration;
+  readonly definition: IndependentToolDefinition;
+  readonly dispatch: Dispatcher;
+  closed: boolean;
+  /** The attached handle's in-flight aborts, or `null` while detached. */
+  handle: Set<AbortController> | null;
+}
+
+/**
+ * The executor's private state of one independent proposal, keyed weakly by the proposal object
+ * the runner holds: dropping the proposal drops this, so no registry or timer is retained.
+ */
+interface IndependentEntry {
+  readonly binding: BindingState;
+  readonly handle: Set<AbortController>;
+  readonly epoch: number;
+  readonly profile: string;
+  readonly job: string;
+  readonly operationId: string;
+  readonly signal: AbortSignal;
+  readonly deadlineAt: number;
+  /** Frozen normalized arguments until consumed, then `null`. */
+  arguments: unknown;
+  consumed: boolean;
+}
+
 /**
  * The one local executor every tool call passes through (native and MCP). Deny by default:
  *
@@ -265,6 +316,11 @@ type Check = { readonly grant: GrantRecord } | { readonly denial: DenialReason }
  *    denied until `reconcile`. A late report after authority ended is `stale`, no result.
  * 4. `endSession` deletes that session's operation records. Unknown outcomes stay only as a
  *    payload-free summary and fingerprint.
+ * 5. `bindIndependentTool` is the only path for work that outlives a session: one registered
+ *    `local` tool, one trusted host implementation, and one-use proposals bound to a job. It
+ *    shares normalization, the module's concurrency slots, the timeout and result bounds with
+ *    session operations, and never uses a grant, ticket or session. Lock, emergency stop,
+ *    module removal and replacement retire it; `endSession` does not.
  *
  * Arbitrary shell execution is not a tool: only registered module tools exist here.
  */
@@ -280,6 +336,10 @@ export class ToolExecutor {
   readonly #unresolvedFingerprints = new Set<string>();
   /** Dispatches still running per module, released only when the dispatcher itself settles. */
   readonly #active = new Map<string, number>();
+  readonly #bindings = new Map<string, BindingState>();
+  readonly #independent = new WeakMap<IndependentToolProposal, IndependentEntry>();
+  /** Advanced by lock and emergency stop: every earlier independent proposal is void. */
+  #epoch = 0;
   #locked = false;
 
   constructor(options: ExecutorOptions = {}) {
@@ -300,6 +360,11 @@ export class ToolExecutor {
       return false;
     }
     this.#tools.set(key, snapshot);
+    const binding = this.#bindings.get(key);
+    if (binding !== undefined) {
+      // A replacement, even with the same name and content, is a different tool.
+      this.#closeBinding(binding);
+    }
     this.#sweep();
     return true;
   }
@@ -309,6 +374,11 @@ export class ToolExecutor {
     for (const [key, registration] of this.#tools) {
       if (registration.identity.module === module) {
         this.#tools.delete(key);
+      }
+    }
+    for (const binding of [...this.#bindings.values()]) {
+      if (binding.registration.identity.module === module) {
+        this.#closeBinding(binding);
       }
     }
     this.#revokeWhere((grant) => grant.module === module);
@@ -407,17 +477,25 @@ export class ToolExecutor {
   /** Lock: deny new grants and proposals; every open operation, dispatched or not, aborts. */
   lock(): void {
     this.#locked = true;
+    this.#epoch++;
     this.#cancelWhere(() => true, "locked");
+    for (const binding of this.#bindings.values()) {
+      abortAll(binding.handle);
+    }
   }
 
   unlock(): void {
     this.#locked = false;
   }
 
-  /** Emergency stop: abort every open operation and revoke every grant. */
+  /** Emergency stop: abort every open operation, revoke every grant and close every binding. */
   emergencyStop(): void {
+    this.#epoch++;
     this.#cancelWhere(() => true, "cancelled");
     this.#revokeWhere(() => true);
+    for (const binding of [...this.#bindings.values()]) {
+      this.#closeBinding(binding);
+    }
   }
 
   // Operations ----------------------------------------------------------------------------
@@ -486,29 +564,21 @@ export class ToolExecutor {
     if (registration === undefined) {
       return { ok: false, reason: "unknown_tool" };
     }
-    let parsed: ParseResult<unknown>;
-    try {
-      parsed = registration.validateArguments(proposal.arguments);
-    } catch {
-      parsed = { ok: false, issues: [{ path: "", code: "validator_failed" }] };
+    const normalized = normalizeArguments(registration, proposal.arguments);
+    if (!normalized.ok) {
+      return normalized.issues === undefined
+        ? { ok: false, reason: normalized.reason }
+        : { ok: false, reason: normalized.reason, issues: normalized.issues };
     }
-    if (!parsed.ok) {
-      return { ok: false, reason: "invalid_arguments", issues: parsed.issues };
-    }
-    const canonical = canonicalJson(parsed.value);
-    if (canonical === null) {
-      return { ok: false, reason: "invalid_arguments" };
-    }
-    if (utf8ByteLength(canonical) > MAX_ARGUMENT_BYTES) {
-      return { ok: false, reason: "arguments_too_large" };
-    }
+    const { canonical } = normalized;
+    const value = frozenJson(canonical);
     const job = proposal.job ?? null;
     if (this.#findGrant(registration, proposal.session, job) === undefined) {
       return { ok: false, reason: "no_grant" };
     }
     const { identity, target, capability } = registration;
     const fingerprint = fingerprintOf(
-      canonicalJson({ identity, target, session: proposal.session, job, arguments: parsed.value }) ?? "",
+      canonicalJson({ identity, target, session: proposal.session, job, arguments: value }) ?? "",
     );
     if (this.#unresolvedFingerprints.has(fingerprint)) {
       return { ok: false, reason: "reconcile_required" };
@@ -547,7 +617,7 @@ export class ToolExecutor {
         this.#cancel(record, "cancelled");
       },
       view,
-      arguments: frozenJson(canonical),
+      arguments: value,
       ticket,
       timers: [],
       phase: "proposed",
@@ -635,12 +705,8 @@ export class ToolExecutor {
       arguments: record.arguments,
       deadlineAt,
     });
-    const running = start(() => dispatch(invocation, signal));
-    // The slot is held until the dispatcher really stops, even after the executor gave up.
-    running.then(release, release);
-    const reported = await awaitDetached(running, signal);
+    const definitive = await runDispatch(dispatch, invocation, signal, release);
 
-    const definitive = reported === ABORTED || reported === THREW ? null : dispatchResult(reported);
     // Authority is rechecked while the ticket is still held; finishing it says if work is current.
     const authorized = !signal.aborted && !("denial" in this.#check(record));
     const current = this.#finishTicket(record);
@@ -654,6 +720,263 @@ export class ToolExecutor {
       return this.#settle(record, { status: "failed", code: definitive.code });
     }
     return this.#settle(record, boundedResult(definitive.result, record.registration.limits.maxResultBytes));
+  }
+
+  // Independent tools ---------------------------------------------------------------------
+
+  /**
+   * Bind one registered tool of SDK capability kind `local` and its one trusted local
+   * implementation for separately approved work. See {@link resolveLocalTool} for the rule.
+   * The binding captures the current registration snapshot: any later `register` of that tool,
+   * `removeModule`, emergency stop or `close` retires it for good.
+   */
+  bindIndependentTool(request: IndependentToolRequest): IndependentToolBindResult {
+    if (this.#locked) {
+      return { ok: false, reason: "locked" };
+    }
+    let manifest: unknown;
+    let engineVersion: unknown;
+    let reference: unknown;
+    let dispatch: unknown;
+    try {
+      ({ manifest, engineVersion, tool: reference, dispatch } = request);
+    } catch {
+      return { ok: false, reason: "invalid" };
+    }
+    const tool = toolReference(reference);
+    const version = engineVersion ?? ENGINE_VERSION;
+    if (tool === null || typeof dispatch !== "function" || typeof version !== "string" || !isSemanticVersion(version)) {
+      return { ok: false, reason: "invalid" };
+    }
+    const key = toolKey(tool);
+    const registration = this.#tools.get(key);
+    const resolved = resolveLocalTool(manifest, version, tool, registration);
+    if (!resolved.ok) {
+      return resolved;
+    }
+    // Parsing reads host-supplied objects: recheck that nothing replaced the registration meanwhile.
+    // A lock meanwhile needs no recheck here: every proposal and dispatch checks the lock itself.
+    if (registration === undefined || this.#tools.get(key) !== registration) {
+      return { ok: false, reason: "unknown_tool" };
+    }
+    if (this.#bindings.has(key) || this.#bindings.size >= MAX_BINDINGS) {
+      return { ok: false, reason: "busy" };
+    }
+    const state: BindingState = {
+      key,
+      registration,
+      definition: resolved.definition,
+      dispatch: dispatch as Dispatcher,
+      closed: false,
+      handle: null,
+    };
+    this.#bindings.set(key, state);
+    const binding = createBinding(state.definition, () => this.#attach(state), () => {
+      this.#closeBinding(state);
+    });
+    return { ok: true, binding };
+  }
+
+  #attach(state: BindingState): IndependentToolHandle | null {
+    if (state.closed || state.handle !== null) {
+      return null;
+    }
+    const inflight = new Set<AbortController>();
+    state.handle = inflight;
+    return Object.freeze({
+      definition: state.definition,
+      propose: (request: IndependentToolProposeRequest) => this.#proposeIndependent(state, inflight, request),
+      dispatch: (proposal: IndependentToolProposal, call: IndependentToolCall) =>
+        this.#dispatchIndependent(state, inflight, proposal, call),
+      release: () => {
+        abortAll(inflight);
+        if (state.handle === inflight) {
+          state.handle = null;
+        }
+      },
+    });
+  }
+
+  #closeBinding(state: BindingState): void {
+    state.closed = true;
+    abortAll(state.handle);
+    if (this.#bindings.get(state.key) === state) {
+      this.#bindings.delete(state.key);
+    }
+  }
+
+  /** Every condition the binding itself must still meet, as a refusal or `null`. */
+  #bindingRefusal(state: BindingState, handle: Set<AbortController>): IndependentToolRefusal | null {
+    if (state.closed || state.handle !== handle) {
+      return "closed";
+    }
+    if (this.#locked) {
+      return "locked";
+    }
+    return this.#tools.get(state.key) === state.registration ? null : "tool_changed";
+  }
+
+  #proposeIndependent(
+    state: BindingState,
+    handle: Set<AbortController>,
+    request: IndependentToolProposeRequest,
+  ): IndependentToolProposeResult {
+    const refused = (reason: IndependentToolRefusal): IndependentToolProposeResult => ({ ok: false, reason });
+    const unusable = this.#bindingRefusal(state, handle);
+    if (unusable !== null) {
+      return refused(unusable);
+    }
+    const { profile, job, operationId, inputs, remainingMs, signal } = request;
+    if (!isIdentifier(profile) || !isIdentifier(job) || !isIdentifier(operationId) || !(signal instanceof AbortSignal)) {
+      return refused("mismatch");
+    }
+    if (!isStringFields(inputs)) {
+      return refused("invalid_arguments");
+    }
+    const supplied = canonicalJson(inputs);
+    if (supplied === null) {
+      return refused("invalid_arguments");
+    }
+    // The proposal's own deadline starts before the validator, like the caller's measurement.
+    const now = this.#clock.now();
+    // The same validator, canonical form and bound as a session proposal.
+    const normalized = normalizeArguments(state.registration, supplied);
+    if (!normalized.ok) {
+      return refused(normalized.reason);
+    }
+    if (normalized.canonical !== supplied) {
+      return refused("arguments_changed");
+    }
+    // The validator is host code: everything it could have changed is rechecked after it.
+    const after = this.#bindingRefusal(state, handle);
+    if (after !== null) {
+      return refused(after);
+    }
+    if (signal.aborted) {
+      return refused("cancelled");
+    }
+    if (!(typeof remainingMs === "number" && remainingMs > 0 && Number.isFinite(remainingMs))) {
+      return refused("expired");
+    }
+    const proposal: IndependentToolProposal = Object.freeze({
+      view: Object.freeze({ ...state.definition, arguments: normalized.canonical }),
+    });
+    this.#independent.set(proposal, {
+      binding: state,
+      handle,
+      epoch: this.#epoch,
+      profile,
+      job,
+      operationId,
+      signal,
+      deadlineAt: now + remainingMs,
+      arguments: frozenJson(normalized.canonical),
+      consumed: false,
+    });
+    return { ok: true, proposal };
+  }
+
+  #dispatchIndependent(
+    state: BindingState,
+    handle: Set<AbortController>,
+    proposal: IndependentToolProposal,
+    call: IndependentToolCall,
+  ): IndependentToolDispatch {
+    const refused = (reason: IndependentToolRefusal): IndependentToolDispatch => ({ dispatched: false, reason });
+    const entry = this.#independent.get(proposal);
+    if (entry?.binding !== state || entry.handle !== handle) {
+      return refused("mismatch");
+    }
+    const { profile, job, operationId, remainingMs } = call;
+    if (profile !== entry.profile || job !== entry.job || operationId !== entry.operationId) {
+      return refused("mismatch");
+    }
+    if (entry.consumed) {
+      return refused("consumed");
+    }
+    entry.consumed = true;
+    const args = entry.arguments;
+    entry.arguments = null;
+    let now: number;
+    try {
+      now = this.#clock.now();
+    } catch {
+      return refused("cancelled");
+    }
+    const currentRefusal = (): IndependentToolRefusal | null => {
+      const reason = this.#bindingRefusal(state, handle);
+      if (reason !== null) return reason;
+      if (entry.epoch !== this.#epoch) return "revoked";
+      return entry.signal.aborted ? "cancelled" : null;
+    };
+    const unusable = currentRefusal();
+    if (unusable !== null) {
+      return refused(unusable);
+    }
+    const limits = state.registration.limits;
+    const deadlineAt =
+      typeof remainingMs === "number" && Number.isFinite(remainingMs)
+        ? Math.min(now + limits.callTimeoutSeconds * 1000, entry.deadlineAt, now + remainingMs)
+        : now;
+    if (!Number.isFinite(deadlineAt) || deadlineAt <= now) {
+      return refused("expired");
+    }
+    const release = this.#reserveSlot(state.registration);
+    if (release === null) {
+      return refused("busy");
+    }
+    const abort = new AbortController();
+    const onJobAbort = (): void => {
+      abort.abort();
+    };
+    entry.signal.addEventListener("abort", onJobAbort, { once: true });
+    handle.add(abort);
+    let timer: Timer | undefined;
+    const cleanup = (): void => {
+      entry.signal.removeEventListener("abort", onJobAbort);
+      handle.delete(abort);
+      timer?.cancel();
+    };
+    let readyAt: number;
+    try {
+      timer = this.#clock.setTimer(deadlineAt - now, onJobAbort);
+      readyAt = this.#clock.now();
+    } catch {
+      release();
+      cleanup();
+      return refused("cancelled");
+    }
+    const withdrawn = currentRefusal();
+    if (withdrawn !== null || abort.signal.aborted || !(readyAt >= now && readyAt < deadlineAt)) {
+      release();
+      cleanup();
+      return refused(withdrawn ?? "expired");
+    }
+    const invocation: Invocation = Object.freeze({
+      id: operationId,
+      tool: state.definition.tool,
+      target: state.definition.target,
+      arguments: args,
+      deadlineAt,
+    });
+    const outcome = runDispatch(state.dispatch, invocation, abort.signal, release).then(
+      (definitive): IndependentToolOutcome => {
+        cleanup();
+        const current = !abort.signal.aborted && currentRefusal() === null;
+        abort.abort();
+        if (definitive === null) {
+          return { status: "unknown" };
+        }
+        if (!current) {
+          return { status: "stale", applied: definitive.applied };
+        }
+        if (!definitive.applied) {
+          return { status: "failed", code: definitive.code };
+        }
+        return boundedResult(definitive.result, limits.maxResultBytes);
+      },
+    );
+    return { dispatched: true, outcome };
   }
 
   /** All authorization conditions for an open operation, with the grant that satisfies them. */
@@ -877,6 +1200,53 @@ function phaseOf(record: OperationRecord): Phase {
   return record.phase;
 }
 
+/**
+ * The one argument rule for session and independent proposals: the registered validator, then
+ * canonical JSON of its output within {@link MAX_ARGUMENT_BYTES}.
+ */
+function normalizeArguments(registration: ToolRegistration, input: unknown): Normalized {
+  let parsed: ParseResult<unknown>;
+  try {
+    parsed = registration.validateArguments(input);
+  } catch {
+    parsed = { ok: false, issues: [{ path: "", code: "validator_failed" }] };
+  }
+  if (!parsed.ok) {
+    return { ok: false, reason: "invalid_arguments", issues: parsed.issues };
+  }
+  const canonical = canonicalJson(parsed.value);
+  if (canonical === null) {
+    return { ok: false, reason: "invalid_arguments" };
+  }
+  if (utf8ByteLength(canonical) > MAX_ARGUMENT_BYTES) {
+    return { ok: false, reason: "arguments_too_large" };
+  }
+  return { ok: true, canonical };
+}
+
+/**
+ * Call the dispatcher once and wait for its report or the signal. The slot is held until the
+ * dispatcher really stops, even after the executor gave up. `null` when the outcome is unknown:
+ * it threw, the signal aborted first, or the report is malformed.
+ */
+async function runDispatch(
+  dispatch: Dispatcher,
+  invocation: Invocation,
+  signal: AbortSignal,
+  release: () => void,
+): Promise<DispatchResult | null> {
+  const running = start(() => dispatch(invocation, signal));
+  running.then(release, release);
+  const reported = await awaitDetached(running, signal);
+  return reported === ABORTED || reported === THREW ? null : dispatchResult(reported);
+}
+
+function abortAll(controllers: Set<AbortController> | null): void {
+  for (const controller of controllers ?? []) {
+    controller.abort();
+  }
+}
+
 /** Call a callback that may throw synchronously; always returns a promise. */
 function start<T>(callback: () => Promise<T>): Promise<T> {
   try {
@@ -924,6 +1294,15 @@ function toolKey(tool: ToolReference): string {
 
 function isIdentifier(value: unknown): value is string {
   return typeof value === "string" && IDENTIFIER.test(value);
+}
+
+/** An own-data tool reference with valid identifiers, copied; otherwise `null`. */
+function toolReference(value: unknown): ToolReference | null {
+  if (typeof value !== "object" || value === null) {
+    return null;
+  }
+  const { module, server, tool } = value as Partial<Record<keyof ToolReference, unknown>>;
+  return isIdentifier(module) && isIdentifier(server) && isIdentifier(tool) ? Object.freeze({ module, server, tool }) : null;
 }
 
 function isOriginList(origins: readonly string[] | undefined): boolean {
@@ -1009,7 +1388,7 @@ function dispatchResult(value: unknown): DispatchResult | null {
   return null;
 }
 
-function boundedResult(result: unknown, maxBytes: number): ExecutionOutcome {
+function boundedResult(result: unknown, maxBytes: number): Extract<ExecutionOutcome, { readonly status: "succeeded" }> {
   const canonical = canonicalJson(result ?? null);
   if (canonical === null) {
     return { status: "succeeded", result: null, omitted: "not_json" };

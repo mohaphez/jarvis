@@ -45,3 +45,37 @@ replacement reject directory aliases, including links before missing nested path
 owner and profile handling preserve their existing path rules. Synthetic contention, forged-owner,
 writer-drain and separate-profile checks are recorded in the
 [background work milestone](../../docs/milestones/background-work.md).
+
+## Independent local tool binding
+
+`ToolExecutor.bindIndependentTool({ manifest, engineVersion?, tool, dispatch })` is the only
+way a tool call can run as separately approved work after a session. The trusted host
+supplies the decoded manifest it already holds, a `{ module, server, tool }` reference and
+its one local implementation. The executor binds the tool only when all of these hold:
+
+- `parseModuleManifest` accepts the manifest.
+- `checkEngineCompatibility` accepts it for `engineVersion`, by default this SDK's engine.
+- It declares the tool on a `stdio` server under a capability of kind `local`.
+- The current registration matches it exactly: module version, capability, local target, and
+  limits no higher than the manifest requests.
+
+`read-private`, `network` and `remote-effect` tools are refused (`not_local`) even with a
+local target. Local transport alone is never enough. A tool can have one live binding
+(`busy`), and the executor holds at most 16.
+
+The public binding exposes only its frozen `definition` and `close()`. It has no grant or
+execution methods. Pass that exact binding to `IndependentJobRunner.open({ tool, ... })`.
+Only one live runner can attach, and copying the definition does not copy the binding.
+The runner freezes the validated arguments before approval. It uses the matching proposal
+once, after approval and a durable claim. Dispatch shares this executor's argument
+validation, the module's `maxConcurrentCalls` slots with session operations, the call timeout
+and the result bound. When the module is full, the call is refused `busy` and nothing is
+queued. A proposal used once, for another job, from another handle or after a lock is refused.
+
+`endSession` and grant revocation do not affect independent work. Lock and emergency stop
+abort its in-flight calls and void earlier proposals. `removeModule`, any later `register` of
+the tool (even an identical one), emergency stop and `binding.close()` retire the binding;
+the host binds again to continue. The executor keeps no unknown independent outcomes: the
+runner's durable records own them, so there is one recovery authority. Usage and the full
+state machine are in the
+[agents guide](../agents/README.md#executor-backed-local-tool).

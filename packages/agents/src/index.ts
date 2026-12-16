@@ -44,9 +44,10 @@ export { IndependentJobError } from "./checkpoints.js";
 export {
   callbackAdapter, type IndependentCallbackCall, type IndependentCallbackSource,
 } from "./independent-callback.js";
+export type { IndependentToolSource } from "./independent-tool.js";
 export {
   INDEPENDENT_JOB_LIMITS, type IndependentApproval, type IndependentIntent, type IndependentLocalAdapter,
-  type IndependentRecord, type IndependentReport, type IndependentRequest, type IndependentState,
+  type IndependentRecord, type IndependentReport, type IndependentRequest, type IndependentSourceIdentity, type IndependentState,
   type IndependentNoticeState,
 } from "./independent-job.js";
 export {
