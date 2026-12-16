@@ -44,6 +44,9 @@ export { IndependentJobError } from "./checkpoints.js";
 export {
   callbackAdapter, type IndependentCallbackCall, type IndependentCallbackSource,
 } from "./independent-callback.js";
+export {
+  OFFLINE_WORKER_REPLY_FIELDS, offlineWorkerAdapter, type OfflineWorker, type OfflineWorkerReply, type OfflineWorkItem,
+} from "./worker-completion.js";
 export type { IndependentToolSource } from "./independent-tool.js";
 export {
   INDEPENDENT_JOB_LIMITS, type IndependentApproval, type IndependentIntent, type IndependentLocalAdapter,
