@@ -52,6 +52,14 @@ export {
   type ToolRegistration,
   type ToolTarget,
 } from "./executor.js";
+export type {
+  IndependentToolBinding,
+  IndependentToolBindRefusal,
+  IndependentToolBindResult,
+  IndependentToolDefinition,
+  IndependentToolRequest,
+  IndependentToolView,
+} from "./independent-tool.js";
 export {
   ModuleLauncher,
   type LaunchRefusal,

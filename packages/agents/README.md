@@ -152,7 +152,7 @@ as `unknown` in `executor.unresolved()`, and the person reconciles it there.
 
 ## Independent local jobs
 
-`IndependentJobRunner.open({ ownership, profilePath, adapter, approval, evidence?, clock?, wallNow? })`
+`IndependentJobRunner.open({ ownership, profilePath, adapter | tool, approval, evidence?, clock?, wallNow? })`
 opens one checkpoint writer under an authentic `ProfileOwnership` from `@jarvis/security`.
 It does not acquire or release the application's owner. A second writer, copied owner or
 different profile spelling is refused. Independent checkpoints reject directory symlinks,
@@ -166,8 +166,8 @@ the caller never receives a runner that needs stopping to finish that release.
 The host injects one trusted read-only local adapter with `id`, `version`, `inputFields` and
 `run({ inputs, operationId, signal, resultBytes })`. Requests cannot choose code or tools.
 This process does not sandbox injected code: never pass modules, shell, network, providers or
-blocking code to this interface. The next tool adapter must use the existing executor and OS
-restrictions, not this local seam.
+blocking code to this interface. A registered module tool uses the
+[executor-backed tool source](#executor-backed-local-tool) instead, never this local seam.
 
 `start(request)` returns a reserved `{ job, requestId, state: "approving" }` immediately, or a
 refusal. It does not mean work was approved or dispatched. Required request fields:
@@ -420,6 +420,149 @@ validate exact framing, operation correlation, adapter/version and bounded repor
 reject mismatches before resolving. It must propagate abort and bound its process/output.
 It receives no reusable grant, notice authority, origin token or owner access. This slice
 does not implement a process, remote callback credential, public webhook or stdio transport.
+
+### Executor-backed local tool
+
+A trusted host can give the runner one registered module tool instead of a local adapter:
+`IndependentJobRunner.open({ ..., tool: { id, version, inputFields, binding } })`, with
+exactly one of `adapter` or `tool`. `id`, `version` and `inputFields` are the same short
+codes and fixed string-field allowlist as for an adapter, and records, lookup, reconciliation
+and deduplication use them unchanged. The `binding` comes from
+[`ToolExecutor.bindIndependentTool`](../security/README.md#independent-local-tool-binding)
+and fixes the tool, its module version, capability, effective limits and the host's one
+implementation. A request can supply only the allowed string inputs. It can never choose a
+tool, an implementation, a grant or an address.
+
+What changes with a tool source:
+
+1. **Before approval.** `start` builds `intent.tool` from the binding: tool identity and
+   version, capability (`id`, `kind: "local"`, module-written `summary`), `target: local`,
+   effective `limits` (`callTimeoutSeconds`, `maxResultBytes`, `maxConcurrentCalls`) and
+   `arguments`, the canonical JSON of the inputs. The executor then runs the registered
+   validator on that text, with the same canonical form and 16 KiB bound as a session call.
+   If validation fails, `start` returns `invalid`. It also returns `invalid` when validation
+   would change the supplied fields (trim, lowercase, add a default), so approval never
+   covers different data. A closed, replaced or locked binding returns `denied`. The
+   approval sees the frozen `intent`, including `tool`, and the job fingerprint covers it.
+2. **After the durable claim.** The runner checks the job, operation, adapter version and
+   approved fingerprint against the committed record. It uses the record's identifiers and
+   deadline to make one synchronous call to the executor. The
+   executor consumes the matching proposal before reading the clock. It checks the binding,
+   lock, registration identity, job signal and remaining time, then reserves a shared slot
+   and arms the timer. It rechecks authority and time after timer setup. A failed setup or
+   withdrawn call releases the slot without dispatch. There is no await or host callback
+   between that final check and the call. The deadline is the tightest of the call timeout,
+   the job's remaining time (measured by the runner just before the call) and the proposal's
+   own deadline, on the executor's monotonic clock.
+3. **Settlement.** A success becomes the canonical JSON text of the result: inert data,
+   bounded by both `maxResultBytes` and the job's `resultBytes`, and returned only through
+   `readResult`. If the executor refuses before calling (`busy`, `closed`, `revoked`,
+   `tool_changed`, `cancelled`, `expired`), the job ends `failed` with that code and is not unresolved,
+   because nothing ran. A call that throws, times out, is aborted or reports malformed data
+   is `unknown`. A report after the binding stopped is `failed` with `stale` or
+   `stale_applied`. The runner's existing claim, deduplication, terminal and restart rules
+   apply unchanged. An unresolved call blocks the source until
+   [reconciliation](#reconciling-an-unknown-outcome), and restart never dispatches again.
+
+No session number, work ticket or session grant is involved. `endSession` and voice sleep do
+not touch this work. Lock, emergency stop, `removeModule`, a new `register` of the same tool
+(even unchanged) and `binding.close()` abort in-flight calls and refuse later ones. After a
+lock, every earlier proposal stays void even once unlocked. Emergency stop, removal,
+replacement and `close` retire the binding: the host must bind again, and a runner cannot
+open with a retired binding. `stop` releases the runner's attachment synchronously, so a
+later runner can attach the same live binding. The public binding exposes only `definition`
+and `close()`. It cannot propose or run a tool. A copy is not a valid binding.
+
+The trusted host must:
+
+- register the tool from a validated manifest and pass the same decoded manifest to
+  `bindIndependentTool`;
+- supply an implementation that is local computation on its arguments only;
+- show the whole `intent.tool`, labelled as module text where it is;
+- report lock, revocation and emergency stop to both the executor and the runner;
+- call `binding.close()` to disable the tool for independent work.
+
+Withdrawal means the job's signal aborted (cancel, expiry, lock, `stop`) or the binding
+stopped. Before dispatch, nothing runs. During dispatch, the implementation's signal aborts
+and the job stays unresolved, because an aborted call is not proof that nothing happened.
+
+Runnable offline example, after the build step under [Synthetic replay](#synthetic-replay).
+The synthetic source answers after a delay. The duplicate request observes the same job:
+
+```js
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { IndependentJobRunner } from "./packages/agents/dist/index.js";
+import { acquireProfileOwnership, ToolExecutor } from "./packages/security/dist/index.js";
+
+// The trusted host already holds this decoded manifest. Nothing is read from disk or started.
+const manifest = {
+  manifestVersion: 1, id: "synthetic.weather", version: "1.0.0", name: "Synthetic weather",
+  summary: "Offline example data only.", engine: { minimum: "0.1.0", below: "0.2.0" }, skills: [], settings: [],
+  capabilities: [{ id: "lookup", kind: "local", summary: "Reads one supplied city, date and units from a fixed table." }],
+  mcpServers: [{ id: "weather", transport: { type: "stdio", command: "bin/weather", args: [] },
+    tools: [{ name: "forecast", capability: "lookup", summary: "Synthetic forecast for one city and day." }] }],
+  limits: { callTimeoutSeconds: 10, maxResultBytes: 512, maxConcurrentCalls: 1 },
+};
+const tool = { module: "synthetic.weather", server: "weather", tool: "forecast" };
+const executor = new ToolExecutor(); // the same executor that serves session tool calls
+executor.register({
+  identity: { ...tool, version: manifest.version }, capability: manifest.capabilities[0],
+  target: { kind: "local" }, limits: manifest.limits,
+  validateArguments: (text) => { // canonical JSON text, as for an MCP call
+    const value = JSON.parse(text);
+    const ok = Object.keys(value).join() === "city,date,units" && typeof value.city === "string" &&
+      /^\d{4}-\d{2}-\d{2}$/.test(value.date) && ["celsius", "fahrenheit"].includes(value.units);
+    return ok ? { ok: true, value } : { ok: false, issues: [{ path: "", code: "invalid_arguments" }] };
+  },
+});
+let calls = 0;
+// Trusted synthetic source: a fixed offline answer after a delay. No network, process or account.
+const bound = executor.bindIndependentTool({ manifest, tool, dispatch: (call, signal) => new Promise((resolve) => {
+  calls++;
+  const timer = setTimeout(() => resolve({ applied: true,
+    result: { ...call.arguments, highC: 4, lowC: -3, source: "synthetic" } }), 50);
+  signal.addEventListener("abort", () => { clearTimeout(timer); resolve({ applied: false, code: "aborted" }); });
+}) });
+if (!bound.ok) throw new Error(bound.reason);
+
+const directory = await mkdtemp("/tmp/jtool.");
+await mkdir(`${directory}/runtime`, { mode: 0o700 });
+const profilePath = `${directory}/profile/profile.json`;
+const owner = await acquireProfileOwnership(`${directory}/runtime`, profilePath);
+if (!owner.ok) throw new Error(owner.error.code);
+let runner;
+try {
+  let shown;
+  runner = await IndependentJobRunner.open({
+    ownership: owner.ownership, profilePath,
+    tool: { id: "synthetic.weather", version: "v1", inputFields: ["city", "date", "units"], binding: bound.binding },
+    approval: { isAllowed: () => true, approve: async (intent) => { shown = intent.tool; return true; } }, // offline demo only
+  });
+  const ready = new Promise((resolve) => runner.onInboxReady(resolve));
+  const request = { requestId: randomUUID(), operationId: randomUUID(), label: "weather",
+    inputs: { city: "Urmia", date: "2026-12-16", units: "celsius" },
+    expiresAt: Date.now() + 5000, retention: { contentMs: 60_000, metadataMs: 120_000 },
+    limits: { timeoutMs: 5000, operations: 1, resultBytes: 256 } };
+  const started = runner.start(request);
+  await ready; // no voice session waits for this
+  const duplicate = runner.start(request);
+  const [entry] = (await runner.lookup({ job: started.job.job })).entries;
+  const result = await runner.readResult(entry.resultId); // explicit local read, untrusted data
+  console.log({ proposal: shown.arguments, timeoutSeconds: shown.limits.callTimeoutSeconds, calls,
+    duplicate: duplicate.deduplicated, text: result.text });
+  // { proposal: '{"city":"Urmia","date":"2026-12-16","units":"celsius"}', timeoutSeconds: 10, calls: 1,
+  //   duplicate: true, text: '{"city":"Urmia","date":"2026-12-16","highC":4,"lowC":-3,"source":"synthetic","units":"celsius"}' }
+} finally {
+  await runner?.stop("shutdown");
+  bound.binding.close();
+  await owner.ownership.release();
+  await rm(directory, { recursive: true });
+}
+```
+
+This is a library path only. The terminal client does not use it, the production `jarvis`
+command binds no tool, and no module process, network, account or real forecast is involved.
 
 ### Reconciling an unknown outcome
 

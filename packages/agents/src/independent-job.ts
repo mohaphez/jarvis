@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { hasControlCharacters, utf8ByteLength } from "@jarvis/sdk";
+import type { IndependentToolView } from "@jarvis/security";
 
 import { JOB_LIMITS } from "./jobs.js";
 
@@ -32,6 +33,11 @@ export interface IndependentRequest {
 export interface IndependentIntent extends IndependentRequest {
   readonly profile: string;
   readonly adapter: { readonly id: string; readonly version: string };
+  /**
+   * Present only for an executor-backed tool source: the exact registered tool, capability,
+   * limits and canonical validated arguments the implementation will receive. Show all of it.
+   */
+  readonly tool?: IndependentToolView;
 }
 
 export type IndependentReport =
@@ -51,6 +57,9 @@ export interface IndependentLocalAdapter {
     readonly resultBytes: number;
   }): Promise<IndependentReport>;
 }
+
+/** What the runner records and shows about its one source: a local adapter or a bound tool. */
+export type IndependentSourceIdentity = Pick<IndependentLocalAdapter, "id" | "version" | "inputFields">;
 
 export interface IndependentApproval {
   /** Read-only unlocked/unrevoked/non-private policy sample. Invalidate before host changes. */
@@ -125,7 +134,7 @@ export function digest(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-export function freezeIntent(value: unknown, profile: string, adapter: IndependentLocalAdapter, now: number): IndependentIntent | null {
+export function freezeIntent(value: unknown, profile: string, adapter: IndependentSourceIdentity, now: number): IndependentIntent | null {
   const request = fields(value, ["requestId", "operationId", "label", "inputs", "expiresAt", "retention", "limits"]);
   if (request === null) return null;
   const retention = fields(request["retention"], ["contentMs", "metadataMs"]);

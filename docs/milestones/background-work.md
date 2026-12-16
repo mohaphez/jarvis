@@ -1,6 +1,6 @@
 # Independent jobs, result delivery and memory
 
-**M4, M5 and M7 · independent jobs, private inbox library, terminal owner commands, opt-in generic notices and status-only reconciliation of unknown work implemented, synthetic evidence only · checked December 16, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed, retain a bounded result, expose metadata and optionally offer one generic local notice. A [callback bridge](../../packages/agents/src/independent-callback.ts) lets a trusted lookup answer later through a completion bound to its one call. The [terminal client](../typescript-cli.md#background-jobs-trusted-hosts-only) exposes jobs through owner-only `jobs` commands and, when the host also reports an opt-in, shows the fixed line “A job result is ready.” at a safe pause. Both need an embedding application that injects a trusted lock-state host. The production `jarvis` command has none, so jobs and notices stay unavailable there. Production lock monitoring, spoken notices, external tools and memory remain unsupported.
+**M4, M5 and M7 · independent jobs, private inbox library, terminal owner commands, opt-in generic notices and status-only reconciliation of unknown work implemented, synthetic evidence only · checked December 16, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed, retain a bounded result, expose metadata and optionally offer one generic local notice. A [callback bridge](../../packages/agents/src/independent-callback.ts) lets a trusted lookup answer later through a completion bound to its one call. An [executor-backed tool source](#executor-backed-local-tool) lets the same runner call one registered module tool of capability kind `local` through the shared executor (library only; no command uses it). The [terminal client](../typescript-cli.md#background-jobs-trusted-hosts-only) exposes jobs through owner-only `jobs` commands and, when the host also reports an opt-in, shows the fixed line “A job result is ready.” at a safe pause. Both need an embedding application that injects a trusted lock-state host. The production `jarvis` command has none, so jobs and notices stay unavailable there. Production lock monitoring, spoken notices, external tools and memory remain unsupported.
 
 ## Terminal owner jobs
 
@@ -188,6 +188,70 @@ for its fixed adapter and passes it with `TrustedJobHost`. A status record for a
 user-entered outcomes, automatic or scheduled checks, retries, or unsealing an expired
 identity each need a new decision.
 
+## Executor-backed local tool
+
+**Status.** D19 Wave 5, first slice, checked December 16, 2026: library only, with synthetic
+evidence. A trusted host can bind one registered module tool of SDK capability kind `local`
+and give it to `IndependentJobRunner` instead of a local adapter. The job is approved
+separately, outlives voice, makes one call through the same executor that serves session tool
+calls, and keeps one bounded result as inert data. It is not a terminal command, a production
+host, a module process or a real forecast. The planned terminal demonstration (a delayed
+synthetic Urmia lookup from the owner terminal) is the next slice. It will consume this
+interface unchanged.
+
+**Entry points.** [`ToolExecutor.bindIndependentTool`](../../packages/security/src/executor.ts)
+and the binding contract in [`independent-tool.ts`](../../packages/security/src/independent-tool.ts):
+`resolveLocalTool` is the one binding rule. The host can inspect the frozen definition or
+close the binding, but cannot execute it directly. `IndependentJobRunner.open({ tool })`
+attaches the original binding after acquiring the profile writer. The runner matches the
+approved fingerprint, adapter, job and operation to the durable claim before dispatch.
+[`agents/src/independent-tool.ts`](../../packages/agents/src/independent-tool.ts) maps the
+outcome to a report. `IndependentIntent.tool` is the
+immutable approval view. Guides:
+[security](../../packages/security/README.md#independent-local-tool-binding) and
+[agents, with a runnable offline example](../../packages/agents/README.md#executor-backed-local-tool).
+
+**State machine.** Host binds (manifest parsed and engine-checked again, declaration on a
+`stdio` server with a `local` capability, registration snapshot identical with limits no
+higher than requested) → `start`: freeze the intent, reserve identity, executor validates
+the canonical inputs and freezes a one-use proposal for this profile digest, job and
+operation → approval outside storage sees `intent.tool` → durable version-1 claim → final
+runner policy and clock check → consume the matching proposal before sampling the clock →
+check binding, lock epoch, registration identity, job signal and remaining time → reserve
+a shared slot, arm the timer and recheck authority and deadline → dispatch → settle once
+against the claim through the existing writer. Remaining time is
+bridged as milliseconds measured by the runner just before the call, then added to the
+executor's monotonic clock. The tightest of call timeout, job deadline and proposal deadline
+wins.
+
+**Invariants.** A request supplies only the allowlisted string inputs. Tool, implementation,
+limits and target come from the host's binding. Validation that would change the supplied
+fields refuses instead of asking about different data. No session number, work ticket,
+session grant or delegated grant is used or created, so `endSession` and voice sleep leave the
+work running. A refusal before the call (`busy`, `closed`, `revoked`, `tool_changed`,
+`expired`) ends the job `failed` and resolved, because nothing ran. After the call starts,
+cancellation, timeout, lock, emergency stop or a malformed report leave it unresolved. The
+runner's records are the only recovery authority, and the executor keeps no independent
+unknowns. Restart never dispatches again. The module's `maxConcurrentCalls` is shared with
+session calls, nothing is queued, and a slot is held until the implementation really settles.
+Lock voids every earlier proposal. Emergency stop, `removeModule`, any re-`register` of the
+tool and `close` retire the binding. Checkpoints keep their format: inputs and arguments are
+never stored, and only the retained result text is kept.
+
+**Decisions.** A seam inside the executor rather than a second executor, a per-job dispatcher
+or a reused session grant, because the
+[permission model](../security/permission-model.md) forbids transferring session grants. Only
+capability kind `local` counts: a `read-private` tool can also target local. Arguments are
+validated as canonical JSON text, the same form MCP registrations already accept. A
+successful result becomes canonical JSON text, so the existing inbox, notice and read paths
+apply unchanged.
+
+Extension point: the terminal task passes a host-built `tool` source through the trusted job
+host. The approval question displays `intent.tool`, and the CLI start refusals stay as they
+are. A real module tool needs its stdio implementation behind the same `Dispatcher` contract.
+`read-private`, `network` or `remote-effect` work, more than one tool per runner, automatic
+retries or a persistent binding each need a new decision.
+
 ## Implemented local checkpoint interface
 
 The [package guide](../../packages/agents/README.md#independent-local-jobs) describes the callable
@@ -358,6 +422,46 @@ Claim work atomically, call the tool outside the transaction, then settle once a
 “What did we do yesterday?” uses the user's local calendar day, not the last 24 hours. List authorized job titles and opted-in, reviewed summaries with their sources. Distinguish completed from pending work. If nothing was saved, say “I have no saved history for yesterday.” Never infer that nothing happened. Follow the [memory design](../architecture/memory.md) for Markdown ownership, derived search, deletion and retrieval limits. Sending excerpts to a hosted model requires permission for that destination.
 
 ## Verification
+
+**PASS, synthetic executor-backed tool journeys (December 16, 2026):** compiled security,
+agents, core and configuration packages from the worktree, an offline `SessionEngine`,
+disposable owners and profiles under `/tmp`, a synthetic manifest and a synthetic in-process
+implementation. No module process, network, account or provider was used.
+
+- Urmia, `2026-12-16`, `celsius`: before approval, the intent carried the frozen tool view
+  and the arguments `{"city":"Urmia","date":"2026-12-16","units":"celsius"}`. The same
+  executor ran a session tool job. Voice ended before the delayed answer: the session call
+  aborted and was listed unresolved (no arguments in its summary), while the independent
+  call continued. One dispatch, identical arguments at approval and at the source, one
+  result, one explicit read after restart. Duplicates before, after and across restart
+  deduplicated: 1 approval, voice 1 start, 1 close, 1 session progress, 0 outcomes. The
+  checkpoint schema was unchanged and stored no inputs.
+- Zero source calls for each refusal. Binding refusals: missing or removed tool, registered
+  version differs, extra field or manifest version 2, incompatible engine, wrong module or
+  tool, higher registered limits, changed capability text, `read-private` with a local
+  target, `network`, `remote-effect`, `http` server, no implementation, locked, second live
+  binding. `start` refused extra, missing, malformed, non-string or 4097-byte inputs and a
+  validator that lowercased the city. Also refused or withdrawn: denied approval,
+  cancellation and expiry during approval, policy withdrawal at the check after the claim,
+  registration replacement, `close` and executor lock during approval (failed `closed` or
+  `revoked`), and a changed request with the same request ID (conflict). Caller mutation
+  after `start` changed nothing. A proposal cannot be reused or moved to another job,
+  profile or handle. The session grant requirement is unchanged with and without a grant. A
+  separate profile read nothing.
+- With `maxConcurrentCalls: 1`, a session call holding the slot made the independent job fail
+  `busy` without a call; after release, a fresh job ran. The reverse refused the session call
+  `busy`. Cancelling in flight aborted the source signal; the late completion added no result
+  and the job stayed unresolved. A source that ignored abort became `unknown` after the
+  1-second timeout (about 1.01 s) and held the slot until it settled; reopening showed it
+  unknown, refused new requests with `reconcile_required` and made no second call. Abort with
+  rejection, throwing and rejecting sources and a malformed report left the job unresolved.
+  Oversized, non-JSON and bidirectional-override results failed without text. Executor lock,
+  `stop("locked")` and emergency stop aborted the source; a retired binding could not reopen.
+  Session grant revocation and `endSession` did not touch the independent call, and session
+  reconciliation still worked. No timers remained after cleanup.
+- During timer setup, cancellation, immediate timeout and a deadline that elapsed before
+  setup returned each produced zero calls. A timer setup error left the slot available for
+  the next call. A second attempt from the clock callback ran the operation only once.
 
 **PASS, synthetic reconciliation journeys (December 16, 2026):** the compiled `runCli` in
 disposable PTYs, with offline voice and provider doubles and a trusted host whose adapter is
@@ -530,6 +634,9 @@ forced OS termination at other boundaries,
 physical devices, live providers, cross-platform or alternate-runtime-root coordination,
 power-loss durability, production notifications, private speech, memory recall and performance targets
 across 30 attempts. M5 has focused offline evidence; it is not a complete M5/M7/M11 release gate.
+For the executor-backed tool, a real module process or stdio implementation, the terminal
+demonstration and OS termination between the durable claim and the executor call are also
+NOT VERIFIED.
 No repository test cases were added. Boundary/concurrency evidence goes to the later reviewed
 test phase; integration and the final full-suite gate remain coordinator-owned.
 
@@ -542,6 +649,7 @@ decision or an opt-in. The following remain
 unsupported: a production lock monitor or job host, spoken or detailed result
 announcements, automatic microphone or provider
 activation, inputs or a second adapter, external tool or model adapters, persistent grants,
+tool work other than one bound `local` capability (library only, no command),
 reconciliation without a host status record, reset or retry of unknown work, unsealing an
 expired identity, memory archive and history search. Normal
 conversation needs no checkpoint and keeps its lifecycle.
