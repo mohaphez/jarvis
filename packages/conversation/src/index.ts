@@ -15,6 +15,8 @@ export {
   type ConversationEvent,
   type ConversationHostOptions,
   type ConversationListener,
+  type ConversationPause,
+  type ConversationPauseKind,
   type ConversationStatus,
   type HostStartResult,
   type ProviderSource,

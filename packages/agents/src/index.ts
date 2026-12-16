@@ -42,6 +42,9 @@ export {
 } from "./independent.js";
 export { IndependentJobError } from "./checkpoints.js";
 export {
+  callbackAdapter, type IndependentCallbackCall, type IndependentCallbackSource,
+} from "./independent-callback.js";
+export {
   INDEPENDENT_JOB_LIMITS, type IndependentApproval, type IndependentIntent, type IndependentLocalAdapter,
   type IndependentRecord, type IndependentReport, type IndependentRequest, type IndependentState,
   type IndependentNoticeState,

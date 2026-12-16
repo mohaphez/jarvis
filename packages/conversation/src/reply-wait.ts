@@ -20,6 +20,16 @@ export interface WaitCounters {
 }
 
 /**
+ * Where the latest user turn stands, independent of the delayed notice display:
+ * - `none`: no user turn yet in this session (initial silence).
+ * - `unanswered`: a turn is open without assistant output, before or after the notice delay.
+ * - `waiting`: unanswered and the delayed notice is showing.
+ * - `cancelled`: the wait was cancelled ("stop talking") since the turn started.
+ * - `answered`: assistant output was seen since the turn started.
+ */
+export type TurnPhase = "none" | "unanswered" | "waiting" | "cancelled" | "answered";
+
+/**
  * Delayed-reply status for one session, per user turn.
  *
  * - `userTurnStarted` opens a turn: not answered yet, and any delay or notice is cancelled.
@@ -41,6 +51,8 @@ export class ReplyWait {
   #generation = 0;
   #waiting = false;
   #answered = false;
+  #opened = false;
+  #cancelled = false;
   #closed = false;
 
   constructor(clock: MonotonicClock, counters: WaitCounters, listener: WaitListener) {
@@ -58,11 +70,26 @@ export class ReplyWait {
     return this.#answered;
   }
 
+  get phase(): TurnPhase {
+    if (!this.#opened) {
+      return "none";
+    }
+    if (this.#cancelled) {
+      return "cancelled";
+    }
+    if (this.#waiting) {
+      return "waiting";
+    }
+    return this.#answered ? "answered" : "unanswered";
+  }
+
   userTurnStarted(): void {
     if (this.#closed) {
       return;
     }
     this.#answered = false;
+    this.#opened = true;
+    this.#cancelled = false;
     this.#settle("cancelled");
   }
 
@@ -97,6 +124,7 @@ export class ReplyWait {
   /** End any delay or notice without closing the turn (for example "stop talking"). */
   cancel(): void {
     if (!this.#closed) {
+      this.#cancelled = this.#opened;
       this.#settle("cancelled");
     }
   }
