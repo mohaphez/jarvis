@@ -3,6 +3,7 @@ import { voiceRouteOptions } from "@jarvis/providers";
 
 import { doctor, inspectMenuProfile } from "./doctor.js";
 import { MENU_COPY as copy, type MenuText } from "./menu-copy.js";
+import { createRunMenu, menuCommand } from "./menu-run.js";
 import { menuLine, pickMenu, type MenuItem } from "./menu-view.js";
 import type { CliPorts } from "./ports.js";
 import { routeId } from "./render.js";
@@ -11,6 +12,7 @@ interface Action {
   readonly label: MenuText;
   readonly help: MenuText;
   readonly args: readonly string[];
+  readonly details?: readonly string[];
 }
 
 type Dispatch = (args: readonly string[], ports: CliPorts) => Promise<number>;
@@ -36,7 +38,8 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
 
   async function execute(action: Action): Promise<number | undefined> {
     say(copy[action.help]);
-    say(`${copy.command}: jarvis ${action.args.join(" ")}`);
+    action.details?.forEach(say);
+    say(`${copy.command}: jarvis ${menuCommand(action.args)}`);
     say(copy.reviewNotice);
     const choice = await pick(copy.confirm, [item("back", "back"), item("continue", "proceed", action.help)]);
     if (choice !== "continue" || !(await ports.stdin().fresh()) || cancelled.signal.aborted) {
@@ -52,6 +55,10 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
     }
     return code;
   }
+
+  const run = createRunMenu({ ports, signal: cancelled.signal,
+    execute: (args, details) => execute({ label: "runStart", help: args[0] === "wake" ? "wakeHelp" : args[0] === "usage" ? "limitsHelp" : "startHelp", args, details }),
+  });
 
   async function actions(title: MenuText, entries: readonly Action[]): Promise<void> {
     while (!cancelled.signal.aborted && !input.closed) {
@@ -92,6 +99,7 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
         return 1;
       }
       summary(loaded.profile);
+      say(copy.runVisit);
       const choice = await pick(copy.settings, [
         item("model", "chooseModel", "modelsHelp"), item("key", "key", "keyHelp"),
         item("diagnostics", "diagnostics", "diagnosticsHelp"), item("audio", "audio", "audioHelp"),
@@ -127,7 +135,7 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
             { label: "audioReset", help: "audioResetHelp", args: ["audio", "reset"] },
           ]);
           break;
-        case "wake": say(copy.wakeHelp); say(copy.wakeExample); break;
+        case "wake": await run.wake(); break;
         case "access":
           await actions("access", [
             { label: "accessList", help: "accessHelp", args: ["permissions", "list"] },
@@ -135,10 +143,7 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
           ]);
           break;
         case "limits":
-          await doctor(ports);
-          say(copy.limitsHelp);
-          say(copy.limitsExample);
-          await actions("limits", [{ label: "usageNow", help: "limitsHelp", args: ["usage"] }]);
+          await run.limits();
           break;
         case "help": say(copy.helpText); break;
         case "modules": await dispatch(["modules"], ports); break;
@@ -168,8 +173,8 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
           case "quit": return 0;
           case "model": await chooseModel(); break;
           case "start": {
-            const result = await execute({ label: "start", help: "startHelp", args: ["run"] });
-            if (result !== undefined) return result;
+            const result = await run.start();
+            if (result !== undefined && result !== 2) return result;
             break;
           }
           case "settings":

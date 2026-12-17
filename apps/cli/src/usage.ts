@@ -1,4 +1,13 @@
 import type { VoiceLimits, VoiceUsage } from "@jarvis/core";
+import { WAKE_THRESHOLD } from "@jarvis/voice";
+
+export function parseWakeThreshold(text: string): number | null {
+  if (!/^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(text)) {
+    return null;
+  }
+  const value = Number(text);
+  return Number.isFinite(value) && value >= WAKE_THRESHOLD.minimum && value <= WAKE_THRESHOLD.maximum ? value : null;
+}
 
 /** CLI integers reject signs, decimals, exponent notation, whitespace and unsafe values. */
 export function parseUsageInteger(text: string, limits: { readonly minimum: number; readonly maximum: number }): number | null {
