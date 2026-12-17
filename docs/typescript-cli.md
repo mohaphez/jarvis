@@ -66,9 +66,17 @@ model. Audio actions retain their own consent prompts, and calibration can chang
 volume for other applications. Key removal, forgetting input levels and revoking permissions
 require an explicit action review. Changes refuse while the profile is owned by a run or an
 audio check. After a successful action the menu refreshes the saved profile; you can adjust
-another setting without leaving. Wake setup shows the working direct commands because it
-requires your own approved model directory. Run limits also use direct flags rather than
-inventing a stored budget.
+another setting without leaving.
+
+In **Wake word**, enter the absolute path to your local model folder and, optionally, a
+threshold. The menu hides the path as you type. Check reads the files without recording.
+Test and Calibration ask for permission separately. To use standby, request it and review
+the run before starting. Saved permissions may apply, and false wakes can incur charges.
+
+In **Usage and limits**, set or clear the number of accepted starts, session and idle
+timeouts, and check-in for one run. Saved profile limits still apply. You can review and
+start the run from either section in Settings or choose Start from Home. Closing the menu
+discards these choices. Accepted starts and connected time do not measure charges.
 
 `doctor` only reads and validates the local profile. It reports whether the profile is
 missing or observed, the saved model's availability in this version, numeric diagnostics and
