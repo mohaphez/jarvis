@@ -3,9 +3,9 @@
 ## Status and scope
 
 M8, checked 17 December 2026. A trusted embedding host can select the installed English
-Coach for one explicitly approved practice conversation. Synthetic compiled journeys cover
-installation, the host lifecycle and the exact signaling request. The terminal does not
-offer this selection yet. Live tutoring, model adherence, pronunciation feedback, audio
+Coach for one explicitly approved practice conversation. Inside `jarvis run`, type the exact
+line `coach` to propose it. Synthetic compiled journeys cover installation, the owner terminal,
+the host lifecycle and the exact signaling request. Live tutoring, model adherence, pronunciation feedback, audio
 quality and actual provider support are NOT VERIFIED. This does not pass the
 [M8 tutor or M11 release gates](../DEFINITION_OF_DONE.md).
 
@@ -15,6 +15,27 @@ terminal remain English. Spoken explanations and language switches depend on the
 model's support, with no special language mode.
 
 ## Entry points and ownership
+
+The [`owner terminal`](../../apps/cli/src/owner.ts) accepts `coach` only from its existing
+local input receiver. It takes no arguments and has no socket or spoken equivalent. Enter,
+`start` and wake remain ordinary conversations. Quit Jarvis before using the
+[module manager](../typescript-cli.md#external-modules) to install and enable the exact
+reviewed artifact. `jarvis modules status english-coach` shows its installed identity.
+Installation and enablement alone never approve a practice conversation.
+
+Coach requires the current private terminal, an idle unmuted owner, remaining voice starts
+and the process's existing [verified desktop observation](desktop-lock.md). Lock and unlock
+the graphical desktop once while Jarvis remains open. Unsupported or stale observation
+refuses practice without changing ordinary conversation availability. There is no override.
+
+The owner shows the reviewed module, version and full artifact digest, the exact voice
+provider, environment and model, data sent, possible charges, the one-session scope and
+maximum lifetime. Approve with the exact positive word and fresh code shown in the terminal.
+Anything else declines. The prompt drains queued input and refuses marked paste and reused
+codes. Identical unmarked bytes cannot establish physical typing; the local terminal is
+the trusted input. Ordinary microphone and hosted connection permissions still apply
+independently, including their ordinary saved policies. Neither is Coach approval. Coach
+approval is never saved and grants no action, lesson or memory permission.
 
 The CLI's [`openReviewedCoach`](../../apps/cli/src/coach/source.ts) accepts the store already
 opened under the owner's profile lease, the exact voice destination, a trusted `isAllowed`
@@ -54,6 +75,25 @@ The selection moves from verified and available to claimed for one explicit star
 retired on refusal, end or withdrawal. A failed or interrupted start consumes it. There is
 no pending next-session option or silent downgrade to plain conversation. Claiming a
 selection does not authorize capture or signaling.
+
+The owner reserves one request before preparing its disclosure. It uses the existing
+single prompt, fresh-input barrier, profile lease, store path and desktop observer. The
+120-second ceiling starts at this request, so disclosure, verification and microphone
+approval use that same window. The existing startup deadline, quiet limit, shorter session
+ceiling and accepted-start accounting still apply. Read-only `usage` retains the pending
+question with its original timeout and drains queued responses before restoring it.
+
+Stop, mute, shutdown, closed input, loss of a safe terminal, lock, stale observation and
+withdrawal retire the request or end its selected session. The owner checks terminal
+availability every 250 ms while practice is pending or active, without disk or provider I/O.
+It rechecks authority after asynchronous preparation and immediately before the direct
+`startCoach` invocation. Competing ordinary starts cannot consume that selection. Later
+valid consent questions do not revoke an active practice merely by existing. Listeners and
+timers are removed on retirement. Shutdown waits up to ten seconds for Coach preparation.
+If opening the module store stalls, Jarvis closes desktop observation and returns a failure
+without waiting a second time. An embedded caller keeps the profile locked until preparation
+settles. If the CLI exits first, the kernel releases its lock at process exit. A late store
+result cannot start a conversation.
 
 The engine resolves its provider synchronously before awaiting connection consent. The host
 captures the claimed selection in that provider instance and binds revocation to the
@@ -109,11 +149,51 @@ model behavior, remote retention, live transport, audible delivery or physical-d
 New repository test cases were not added. Durable regression coverage remains DEFERRED to
 the integration test phase; independent review and the final full gate remain pending.
 
-## Next consumer
+For the terminal journey, install and enable the independently packed reviewed artifact in
+a disposable profile, then remove the disposable source artifact. Run the compiled owner
+through a PTY with controlled desktop-lock protocol data, synthetic capture and peer,
+fake credentials and intercepted signaling. Establish observation, type `coach`, approve
+its word and fresh code, then separately approve ordinary voice permissions. Observe one
+accepted start and one request containing exactly the reviewed guidance. Stop, press Enter
+for a plain successor and restart the owner. Both ordinary requests must omit the guidance.
+Check help at narrow and normal widths under a non-English locale. These terminal journeys
+passed without devices, network or accounts. The evidence is synthetic and makes no live
+teaching, retention, pronunciation, billing or physical lock claim.
 
-The next consumer is the owner terminal. It must show a trusted disclosure and fresh
-practice approval, use the existing profile lease and current destination, close abandoned
-selections, and call `startCoach` directly once. It must not save a default Coach choice or
-route it through untrusted control clients. Check this caller, the source, host and provider
+Terminal refusal checks also covered missing, disabled, wrong-pin and modified installed
+files, an invalid route, unsafe output, unavailable or unverified desktop observation,
+mute, exhaustion, default decline, bare `yes`, old and wrong codes, queued input and
+fragmented marked paste. Saved ordinary voice permissions still required a fresh Coach
+decision. Socket requests and spoken transcripts could not select Coach.
+
+Held input, store verification, credentials, peer offers and signaling were interrupted
+by stop and lock. Releasing late work caused no fallback or second request. The original
+15-second startup deadline was exercised with a held credential read. Active practice
+closed on lock, stale observation and unsafe terminal output; a later ordinary conversation
+survived retirement of an older request. The absolute request expiry was checked by advancing
+only the owner's clock in the private runner. It was simulated, not a 120-second wall-clock
+endurance run. A pending Timer approval kept one prompt, and an independently approved
+Timer could finish during practice. Delayed successful terminal writes were drained before
+private disclosure or prompt restoration; output timeout and partial output refused safely.
+
+With the store open held past shutdown, the compiled terminal previously announced exit
+but was still running after 12 seconds. The repaired terminal exited with status 1 after
+10.03 seconds without releasing the hold. A second owner could not take the profile while
+the first process still had pending work. A separate run released the hold after the
+command returned and reacquired the same profile in that process. Neither run read a key,
+opened capture or sent a request. Both allowed a new owner after process exit. These checks
+held a promise, not a kernel I/O operation.
+
+Durable cases for prompt freshness, permission separation, lifecycle races, limits and
+Timer coexistence remain DEFERRED to the integration test phase. The private checks do not
+replace independent review or the final full gate.
+
+## Extension point
+
+The owner terminal is the current consumer. Its request state keeps fresh practice
+approval separate from pending microphone and connection prompts, uses the current
+destination and closes abandoned selections. Keep the direct one-use `startCoach` call;
+do not save a default Coach choice or route it through untrusted control clients.
+Check this caller, the source, host and provider
 together when changing the session contract or reviewed artifact. A different Coach artifact
 or persistent learning state requires a separate product and security decision.

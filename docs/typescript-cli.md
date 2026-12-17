@@ -7,6 +7,7 @@
 ## What it does and does not do
 
 - Jarvis talks. It answers questions, keeps track of the current conversation for follow-ups and helps with language questions.
+- The optional [English Coach](#english-coach) adds reviewed practice instructions to one voice conversation. It neither reads nor saves lesson history.
 - The [installed Timer](#installed-timer-in-the-owner-terminal) can run once with exact local permission and verified desktop observation, then retain a private result after voice closes. It is the only production module tool. Jarvis cannot browse the web, sign in to or read any account, or remember earlier conversations. The [module manager](#external-modules) installs and configures local artifacts and launches nothing itself.
 - Local microphone use, wake standby and each exact hosted destination have separate permission questions. Choose `once`, `process` (until Jarvis stops), `always` for that one scope, or `deny`. Legacy `yes` remains temporary. Only `always` is saved, and saved choices can be inspected and revoked.
 - Conversation text is shown in the terminal only when standard output is a terminal. It is never written to a file, pipe or log, and Jarvis keeps no recording.
@@ -19,7 +20,7 @@
 - A Secret Service keyring (GNOME Keyring, KWallet or compatible) and libsecret's `secret-tool` at `/usr/bin/secret-tool`, in a session with `DBUS_SESSION_BUS_ADDRESS`. Without them Jarvis cannot store or read a key. There is no plaintext fallback.
 - An API key for the provider you select: OpenCode for the `opencode / hosted` routes, or OpenAI for the `openai / direct` routes. Conversations may be billed by that provider. Jarvis shows no confirmed cost. Optional start and duration limits are local controls, not a monetary budget.
 - Optional, for "Hey Jarvis" standby: the three approved openWakeWord model files in one directory you own. See [Wake model files](../packages/voice/README.md#wake-model-files) for names, digests and licenses. Jarvis does not download them.
-- Optional, for the installed Timer and private job history: Linux `gjs` at `/usr/bin/gjs`, a supported local graphical session, the Linux module sandbox, and one observed lock/unlock cycle in the owner process. Conversation needs none of these local-action permissions.
+- Timer, private job history and English Coach require Linux `gjs` at `/usr/bin/gjs`, a supported local graphical session and one observed lock/unlock cycle in the owner process. Timer execution also needs the Linux module sandbox. Ordinary conversation needs none of these local-action permissions.
 
 ## Build
 
@@ -130,7 +131,7 @@ the installed id, version and full artifact digest. Requested network origins ar
 review. Every capability's execution support is unavailable in this command. An enabled
 skill, approved capability or store status of `active` is not permission to run a tool or
 contact a provider. No module executable or script is loaded by the manager. Voice module
-wiring, runtime grants and desktop lock enforcement remain separate host work.
+wiring, runtime grants and desktop lock enforcement belong to the running owner, not the manager.
 
 Direct commands use the same validation, review and store transitions as the menu:
 
@@ -347,6 +348,36 @@ further starts or standby requests refuse before permission prompts or provider 
 Unmute cannot restore the spent allowance. Saved choices remain unchanged. These counts
 are not charged calls, and no confirmed monetary totals or zero-cost claim are available.
 Reasoning and job budgets are separate. See [voice usage](milestones/voice-usage.md).
+
+### English Coach
+
+Quit the running owner before changing modules. Obtain `english-coach-0.1.0.jmod`
+separately. Check the source and compare its digest with the [reviewed artifact](milestones/english-coach.md).
+Replace the example path and `ARTIFACT_SHA256` with the actual path and trusted digest:
+
+```sh
+jarvis modules inspect /absolute/english-coach-0.1.0.jmod --sha256 ARTIFACT_SHA256
+jarvis modules install /absolute/english-coach-0.1.0.jmod --sha256 ARTIFACT_SHA256
+jarvis modules enable english-coach 0.1.0 --sha256 ARTIFACT_SHA256
+jarvis modules status english-coach
+```
+
+Coach is a skill, not an executable tool. It needs no capability grant.
+
+1. Select a voice model, then run `jarvis run` in a private terminal. Lock and unlock
+   the desktop once while Jarvis stays open. Wait until the owner is idle and unmuted.
+2. Type exactly `coach`. Review the version, digest and voice destination. To proceed,
+   type the requested word and fresh code. Press Enter at the prompt to decline.
+3. Ordinary microphone and hosted connection permissions still apply, including saved
+   choices. Your provider receives the reviewed teaching instructions and normal voice
+   session data and may charge you. Try asking for feedback on a short introduction.
+4. Type `stop` to end practice. Muting or locking also cancels it. Data already sent
+   cannot be recalled. The limit is 120 seconds including approval and setup, or less
+   if your ordinary limits end the conversation sooner.
+
+Each practice session needs fresh approval. Enter at idle, `start` and wake always start
+ordinary conversation. No spoken or remote command selects Coach. Nothing automatically
+retries a failed request. Live teaching quality and language support remain unverified.
 
 ### Installed Timer in the owner terminal
 

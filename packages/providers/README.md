@@ -1,6 +1,6 @@
 # Voice providers
 
-`createVoiceProviderResolver` connects the engine to the existing closed voice routes over WebRTC. Plain conversation uses no tools. Without `VoiceProviderOptions.clientAction` or an explicit Coach selection, instructions and the fixed no-action reply are unchanged. The production CLI does not supply an action host yet.
+`createVoiceProviderResolver` connects the engine to the existing closed voice routes over WebRTC. Plain conversation uses no tools. Without `VoiceProviderOptions.clientAction` or an explicit Coach selection, instructions and the fixed no-action reply are unchanged. The CLI handles [Timer proposals](../../docs/typescript-cli.md#installed-timer-in-the-owner-terminal) separately from [one-session English Coach selection](../../docs/typescript-cli.md#english-coach).
 
 Both session modes share language guidance in `instructions.ts`: follow the speaker and explicit
 language switches where the selected model supports them, explain unsupported languages and
