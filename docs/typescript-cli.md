@@ -1,6 +1,6 @@
 # Jarvis on the Linux terminal
 
-`jarvis` is the command-line client of the TypeScript engine (`apps/cli`). It sets up a voice model and runs plain voice conversation in English and Persian, with no modules. It also controls a running Jarvis from another terminal.
+`jarvis` is the command-line client of the TypeScript engine (`apps/cli`). It sets up a voice model and runs plain voice conversation in the languages that model supports, with no modules. The terminal interface is English in every locale. It also controls a running Jarvis from another terminal.
 
 **Status: early development.** Users have reported live English conversation on `opencode / hosted / gpt-live-1.1` and local microphone playback. Automated checks used synthetic audio, a fake provider and a stub keyring. Live wake accuracy, billing and reliable recovery on physical speakers remain unverified. See the [feature records](milestones/README.md) and [live transport decision](providers/typescript-live.md).
 
@@ -35,12 +35,71 @@ The build compiles the CLI and every workspace package it depends on. Lifecycle 
 ## First use
 
 ```sh
+jarvis
+```
+
+In a terminal, the bare command opens [Home and settings](milestones/terminal-menu.md). First
+setup offers a supported voice model without asking for a key or opening a device. Once a
+model is saved, the primary action opens the owner terminal through `jarvis run`. A saved
+selection does not establish a working key, provider entitlement or device. Home also offers
+settings, local diagnostics and help. In a pipe, the bare command prints help and
+does not read input or inspect configuration.
+
+Use Up/Down and Enter, or the displayed number shortcuts from `1` to `9`.
+`?` explains the focused action, Esc or `b` goes back, and `q`, Ctrl-C or
+Ctrl-D exits. Actions show their command and effects before continuing. Back is selected
+first at every action review; Enter alone never confirms it. Terminal paste is rejected
+during navigation when the terminal supplies bracketed-paste markers. Older terminals cannot
+distinguish a pasted single key from a typed one; action reviews and fresh input boundaries
+still apply. No menu navigation grants microphone or hosted permission.
+
+```sh
+jarvis settings
+jarvis doctor
+```
+
+Settings lets you choose models, manage hidden key entry, change numeric diagnostics, run
+audio checks, inspect or revoke access and read current usage from a running owner. Each
+action calls the same implementation as its direct command. Model selection saves only the
+model. Audio actions retain their own consent prompts, and calibration can change the input
+volume for other applications. Key removal, forgetting input levels and revoking permissions
+require an explicit action review. Changes refuse while the profile is owned by a run or an
+audio check. After a successful action the menu refreshes the saved profile; you can adjust
+another setting without leaving. Wake setup shows the working direct commands because it
+requires your own approved model directory. Run limits also use direct flags rather than
+inventing a stored budget.
+
+`doctor` only reads and validates the local profile. It reports whether the profile is
+missing or observed, the saved model's availability in this version, numeric diagnostics and
+session limits in seconds. Keyring, key validity, network, provider access and charges,
+devices, wake accuracy and running-owner state are explicitly unchecked. It does not create
+the runtime directory, acquire ownership, recover permission files or contact a service.
+Unsafe or malformed profiles are refused without substituting defaults. A missing profile
+uses the standard first-use state and gives a setup remedy. Exit 0 means the read completed,
+not that voice is ready.
+
+Home, settings, help, setup, consent and diagnostics are English, independent of `LANG`,
+`LC_MESSAGES` and `LC_ALL`. There is no language selector or interface language option.
+Menus use text and a `>` focus marker, with no color requirement. Copy wraps at the terminal
+width, including 40-column terminals. Unicode conversation text remains supported and is
+made safe for terminal output by the existing transcript renderer.
+
+Spoken language is separate. Your selected model may support conversation in other
+languages; verify its actual behavior before relying on it. Model language support does
+not expand Jarvis's exact local spoken controls or authorize an action. Supported whole
+control phrases are matched locally; unsupported or partial phrases are not a translated
+control intent. Microphone and hosted-access decisions still require the English trusted
+terminal prompt. No paid translation service is added.
+
+The original guided setup remains available:
+
+```sh
 jarvis setup
 ```
 
 Setup introduces Jarvis and lists the voice models with how well each is established. You choose one by number. Then it asks whether to store an API key now. The key is typed hidden, goes straight to the system keyring and is never checked with the provider: your first conversation shows whether it works. Setup makes no network request.
 
-Answering anything but `y` skips the key, and setup still succeeds. If you asked to store a key and the keyring refused it or you cancelled the entry, setup keeps the selected model, says that no key was stored and exits with status 1. Run `jarvis key set` to try again.
+Answering anything but `y` or `yes` skips the key, and setup still succeeds. If you asked to store a key and the keyring refused it or you cancelled the entry, setup keeps the selected model, says that no key was stored and exits with status 1. Run `jarvis key set` to try again.
 
 Without a terminal, select a model with `jarvis select` and add the key later from a terminal with `jarvis key set`. Keys are never accepted as arguments, files or environment variables.
 
@@ -107,16 +166,22 @@ These changes are system-wide and can race another mixer or application. Jarvis 
 jarvis run
 ```
 
+Home's Start Jarvis action uses `run` to open the owner application. Bare `jarvis start`
+retains its existing meaning of asking an already running owner to start a conversation.
+It never launches a new owner after a failed remote request. With an explicit run option,
+such as `jarvis start --max-starts 2`, `start` is a `run` alias with the same strict parsing,
+validation and consent. Use `run` when you want to open the application without options.
+
 Press Enter to talk. First Jarvis asks for local conversation microphone permission. If approved, it shows the exact destination (role, provider, endpoint environment and model) and asks separately for connection permission. For either question choose `once`, `process`, `always` or `deny`; local `yes` means once, while hosted `yes` preserves the old process lifetime. `always` for the microphone never approves an upload, and `always` for a connection never approves local capture, wake, another role or a changed provider, environment or model. Anything else, no answer, cancellation or a failed save sends nothing. A once choice ends with that conversation, including a failed start. Input queued with a command, including a partial line, is not an answer; each question requires fresh terminal input. `mute`, `stop`, `quit`, `exit` and `shutdown` remain commands during a question or pending save and cancel the requested action. Then:
 
 - Speak normally, including pauses to think. If no reply arrives within 5 seconds after Jarvis detects the end of your speech, it shows a waiting notice. Speaking again or receiving a reply clears it. When Jarvis relies on text instead of speech detection, new user transcript fragments can clear the notice and restart the timer.
-- Say "stop talking" («حرف نزن», «ساکت شو») to stop the reply that is playing. The conversation continues.
-- Say "sleep" («بخواب», «برو بخواب») to end the conversation.
+- Say "stop talking" to stop the reply that is playing. The conversation continues.
+- Say "sleep" to end the conversation. These are exact local controls, separate from model conversation.
 - By default the CLI disconnects after 20 seconds of quiet. `jarvis run --idle-seconds 10` changes the idle limit for this run only. Choose a whole number from 10 to 60. A shorter profile limit always wins. The maximum session length is 15 minutes or the shorter limit in your profile.
 
 Specify each `run` or `wake` option only once. Speaking and audible playback keep the conversation open. Silent media, status checks and pending work do not. When local speech timing is unavailable, complete user phrases count instead. Closing cancels session work. Jarvis never reconnects on a timer.
 
-`jarvis run --check-in` asks “Do you want to keep talking?” once per session, five seconds before idle expiry (after 15 seconds of quiet by default). The terminal shows the question. Linux hands-free mode plays a local prompt or tones instead of the terminal bell. The first fresh answer can continue the conversation with “yes” or a new request, or end it with a complete “no” in English or Persian. The question makes no model request, grants no permission and adds no time. Say nothing and Jarvis disconnects at the deadline.
+`jarvis run --check-in` asks “Do you want to keep talking?” once per session, five seconds before idle expiry (after 15 seconds of quiet by default). The terminal shows the question. Linux hands-free mode plays a local prompt or tones instead of the terminal bell. The first fresh answer can continue the conversation with “yes” or a new request, or end it with a complete supported “no” phrase. Only the local control matcher defines accepted phrases; multilingual model support alone does not extend them. The question makes no model request, grants no permission and adds no time. Say nothing and Jarvis disconnects at the deadline.
 
 At the end, Jarvis shows connected time, excluding setup and teardown, and whether closure was confirmed, unconfirmed or never connected. Unconfirmed means Jarvis stopped locally without confirmation from the provider. Elapsed time does not establish what the provider charged.
 
@@ -415,6 +480,8 @@ The microphone line comes from Jarvis's state, not from measuring the device:
 
 | Command | Effect |
 | --- | --- |
+| `jarvis settings` | Open the English interactive preferences menu. |
+| `jarvis doctor` | Read-only local configuration observations and next steps, with explicit unchecked capabilities. |
 | `jarvis models` | List voice models; the selected one is marked. |
 | `jarvis select <number or provider/environment/model>` | Select a voice model. |
 | `jarvis key set` / `jarvis key remove` | Store or remove the key for the selected provider and endpoint. |
@@ -424,7 +491,29 @@ The microphone line comes from Jarvis's state, not from measuring the device:
 | `jarvis permissions revoke connections` | Revoke every saved hosted voice destination without changing local microphone choices. |
 | `jarvis permissions revoke all` | Revoke all saved local and hosted choices. |
 
-Settings commands are refused while Jarvis is running for the same profile: stop it first. The profile is `$XDG_CONFIG_HOME/jarvis/profile.json` (or `~/.config/jarvis/profile.json`), owner-only. It holds the selection, session limits and the diagnostics switch, never a key, approval or conversation text.
+Settings writes are refused while Jarvis is running for the same profile: stop it first. The profile is `$XDG_CONFIG_HOME/jarvis/profile.json` (or `~/.config/jarvis/profile.json`), owner-only. It holds the selection, session limits and the diagnostics switch, never a key, approval or conversation text.
+
+The settings menu itself can inspect the profile during a run. Its write actions still use
+the existing ownership rule. Local doctor observations do not claim that a process is running.
+
+### Adding a menu action
+
+Keep shared English menu copy in
+[`menu-copy.ts`](../apps/cli/src/menu-copy.ts). Use action IDs for behavior, never display
+labels. Add an action's command arguments and guidance key in
+[`menu.ts`](../apps/cli/src/menu.ts); the same description supplies contextual help and the
+action review. Delegate to `runCli` so direct and menu routes retain one validation and
+permission path. Add no placeholder action for an unavailable feature. Refresh persisted
+state only after a command completes, and keep file reads outside key navigation.
+
+Input remains owned by `TerminalInput`, including arrows, paste rejection, quiet input
+barriers and hidden entry. Use its menu reader between actions and release raw mode before
+calling a command. Output goes through nonblocking `TerminalOutput`; never use a synchronous
+terminal writer for prompts. Check a real disposable terminal at wide and narrow widths, in
+English and non-English locales with identical English controls. Check Back, cancellation,
+EOF, interruption and typed-ahead input. Update the
+[terminal menu record](milestones/terminal-menu.md) with the observed result and remaining
+limits.
 
 Saved permissions live separately in `permissions.json` beside the profile, also owner-only and bounded. They contain only the three local booleans and exact voice provider/environment/model destinations: no prompt text, transcript, audio, credential or device serial. Per-input levels live independently in `input-profiles.json`: a bounded owner-only list of opaque identities and safe linear levels plus the separate automation boolean. Saving a level does not grant microphone use or hosted access. Missing preferences mean no profiles and automation off; invalid or unsafe preferences disable automation and are not replaced automatically. Missing permissions mean ask. Malformed, oversized, unsafe or unwritable storage fails closed: Jarvis can ask for temporary use but does not claim an always choice was saved. Both permissions and input preferences use private pending markers to preserve the prior complete decisions through interrupted or uncertain writes; the next load restores them before any grant or automation choice can be used. Revoking existing permissions does not depend on readable volume preferences. Ordinary profile writes are unchanged. Settings commands use the same exclusive profile lock as `run`. Stop Jarvis before editing or revoking settings. The read-only `wake check` does not take this lock or recover pending saves. Capture stops immediately on shutdown, while profile ownership is retained for a bounded permission-finalization period.
 
@@ -465,5 +554,5 @@ Each try connects to the provider once and may be billed. Jarvis never retries b
 - Users have reported live conversation and local playback. Synthetic checks do not establish physical wake accuracy, microphone calibration, provider behavior or billing.
 - The approval question shows provider, endpoint environment and model, not the endpoint URL.
 - Device selection is the desktop default; there is no option to choose a microphone or speaker.
-- The terminal text is English. Conversation itself follows the language you speak, English or Persian.
+- The terminal is English in every locale. Conversation languages depend on the selected model and verified provider behavior; exact local spoken controls have their own bounded coverage.
 - Linux only. Other platforms need their own voice and keyring adapters.

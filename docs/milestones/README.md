@@ -6,6 +6,7 @@ Start here to change Jarvis. [CLI commands](../typescript-cli.md) describe the u
 
 | Feature | Status | Where to start |
 | --- | --- | --- |
+| Terminal home and settings | Home and Settings stay in English in every locale. The read-only `doctor` command checks configuration without accessing devices or credentials. Verified in disposable terminals, not on physical hardware. | [Terminal menu](terminal-menu.md) |
 | Microphone checks and saved input levels | Implemented on Linux. Local playback and saving a level reported on one setup. | [Input levels](input-levels.md) |
 | Echo control and speech detection | Implemented. Synthetic checks only for room and delay coverage. | [Echo control](echo-control.md) |
 | Interruptions, playback recovery and diagnostics | Implemented. Recovery verified at a synthetic output pipe, not a physical speaker. | [Playback](playback.md) |
