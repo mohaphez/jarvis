@@ -221,6 +221,12 @@ importers:
       '@jarvis/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@jarvis/mcp':
+        specifier: workspace:*
+        version: link:../../packages/mcp
+      '@jarvis/modules':
+        specifier: workspace:*
+        version: link:../../packages/modules
       '@jarvis/providers':
         specifier: workspace:*
         version: link:../../packages/providers

@@ -2,6 +2,7 @@ import type { ModuleLimits, ModuleManifest } from "@jarvis/sdk";
 import type { LaunchRefusal, ModuleLauncher, ToolExecutor, ToolReference } from "@jarvis/security";
 
 import type { OfflineDiscoveryError } from "./offline.js";
+import type { ResultAcceptance } from "./discovery.js";
 import { currentAuthority, discoverSingleTool, SingleMcpTool, type ToolStarted } from "./single-tool.js";
 
 /** A trusted host owns the verified installation and keeps it immutable until close settles. */
@@ -27,6 +28,8 @@ export interface IndependentProcessDiscovery {
   readonly limits?: ModuleLimits;
   /** Optional start evidence. Check the trusted operation's exact approved duration yourself. */
   readonly onStarted?: (event: IndependentToolStarted) => void | Promise<void>;
+  /** Pure synchronous receipt check. Only literal true accepts; rejection after send is uncertain. */
+  readonly acceptResult?: ResultAcceptance;
 }
 
 export type IndependentToolStarted = ToolStarted;
@@ -42,7 +45,7 @@ export type IndependentProcessResult =
 /** One sandboxed tool, reviewed once and dispatched only through an independent job runner. */
 export class IndependentMcpTool extends SingleMcpTool {
   static async discover(request: IndependentProcessDiscovery): Promise<IndependentProcessResult> {
-    const { installation, executor, launcher, approvedCapability, isCurrent, signal, lifetimeMs, limits, onStarted } = request;
+    const { installation, executor, launcher, approvedCapability, isCurrent, signal, lifetimeMs, limits, onStarted, acceptResult } = request;
     const moduleDirectory = installation.moduleDirectory;
     return discoverSingleTool<IndependentMcpTool, IndependentProcessError>({
       manifest: installation.manifest,
@@ -65,6 +68,6 @@ export class IndependentMcpTool extends SingleMcpTool {
         });
         return launched.ok ? launched : { ok: false, error: { code: "launch_refused", refusal: launched.refusal } };
       },
-    }, (state) => new IndependentMcpTool(state));
+    }, (state) => new IndependentMcpTool(state), acceptResult);
   }
 }

@@ -46,6 +46,12 @@ export interface ToolEntry {
 
 export type StdioTransport = Extract<McpServerDeclaration["transport"], { type: "stdio" }>;
 
+export type ResultAcceptance = (receipt: {
+  readonly arguments: unknown;
+  readonly isError: unknown;
+  readonly structuredContent: unknown;
+}) => boolean;
+
 /**
  * Validate the manifest again, check engine compatibility and find the server, which must be a
  * `stdio` server: an `http` server's egress cannot be confined to the declared origin.
@@ -205,6 +211,7 @@ export function describeTools(
 export async function callTool(
   connection: McpConnection, name: string, args: unknown, signal: AbortSignal,
   onStarted?: (total: number) => void | Promise<void>,
+  acceptResult?: ResultAcceptance,
 ): Promise<DispatchResult> {
   const response = await connection.request("tools/call", { name, arguments: args }, signal, onStarted);
   switch (response.kind) {
@@ -222,6 +229,22 @@ export async function callTool(
       if (output === null) {
         connection.terminate("protocol_violation");
         throw new Error("malformed result");
+      }
+      if (acceptResult !== undefined) {
+        let accepted: unknown = false;
+        if (response.result["isError"] === false) {
+          try {
+            accepted = acceptResult(Object.freeze({
+              arguments: args,
+              isError: response.result["isError"],
+              structuredContent: response.result["structuredContent"],
+            }));
+          } catch {
+            // A rejected receipt cannot prove that a sent operation had no effect.
+          }
+        }
+        if (accepted instanceof Promise) void accepted.catch(() => undefined);
+        if (accepted !== true) throw new Error("unaccepted result");
       }
       return { applied: true, result: output };
     }
