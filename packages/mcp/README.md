@@ -268,9 +268,27 @@ does not dispatch another call, settle a result, extend a deadline or prove comp
 `isError` remains part of terminal `McpToolOutput`; a sent call without a valid final answer
 remains uncertain and is never retransmitted.
 
+### Optional terminal receipt acceptance
+
+`IndependentMcpTool.discover` alone accepts an optional synchronous `acceptResult` predicate.
+It receives a frozen container with the actual immutable invocation's `arguments`, raw
+`isError` and raw `structuredContent`. It receives no result text, authority or transport.
+Keep it pure. When configured, the raw reply must explicitly contain `isError: false` and
+the predicate must return literal `true` before the call can succeed. Missing or true
+`isError`, a throw, a nonboolean return or a rejected receipt leaves the sent effect
+uncertain, never reported as not applied. The ordinary output parser and size limits still
+apply. Omitting the predicate preserves existing independent, offline and session behavior,
+including inert `isError: true` output.
+
+An installed host can use this to require an exact structured receipt for the approved
+invocation. Tool-specific policies belong in that host. Progress does not satisfy this
+predicate and cannot complete a job. The runner still owns terminal claims, retention and
+one-time generic notices; result text never supplies automatic notice instructions.
+
 This is a trusted-host library interface. Installation, pinning, permission UI, lock
 monitoring, CLI composition, voice and notification delivery need their own host. It does
-not implement a Timer parser. See the [feature record](../../docs/milestones/independent-process.md)
+not implement a Timer parser. The internal [installed Timer contract](../../apps/cli/src/timer/README.md)
+composes this library without CLI wiring. See the [feature record](../../docs/milestones/independent-process.md)
 for the synthetic process verification and release limits.
 
 ### Offline example

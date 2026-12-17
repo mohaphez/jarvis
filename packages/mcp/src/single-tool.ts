@@ -4,7 +4,7 @@ import type { ModuleManifest, RequestedCapability } from "@jarvis/sdk";
 import type { DispatchResult, IndependentToolBinding, Invocation, ModuleProcess, ToolExecutor, ToolRegistration } from "@jarvis/security";
 
 import { type EndReason, McpConnection } from "./connection.js";
-import { callTool, describeTools, DISCOVERY_TIMEOUT_MS, effectiveLimits, handshake, listTools, stdioServer, type StdioTransport } from "./discovery.js";
+import { callTool, describeTools, DISCOVERY_TIMEOUT_MS, effectiveLimits, handshake, listTools, stdioServer, type ResultAcceptance, type StdioTransport } from "./discovery.js";
 import type { OfflineDiscovery, OfflineDiscoveryError, OfflineEnableRefusal, OfflineEnableResult, OfflineToolReview, OfflineToolStatus } from "./offline.js";
 
 export interface ToolStarted {
@@ -17,6 +17,7 @@ export interface SingleToolOwner {
   readonly signal: AbortSignal;
   readonly isCurrent?: () => boolean;
   readonly onStarted?: (event: ToolStarted) => void | Promise<void>;
+  readonly acceptResult?: ResultAcceptance;
 }
 
 export interface SingleToolState {
@@ -27,7 +28,7 @@ export interface SingleToolState {
   readonly connection: McpConnection;
 }
 
-interface SingleDiscovery<E> extends Omit<OfflineDiscovery, "peer">, SingleToolOwner {
+interface SingleDiscovery<E> extends Omit<OfflineDiscovery, "peer">, Omit<SingleToolOwner, "acceptResult"> {
   readonly open: (validated: { readonly manifest: ModuleManifest; readonly transport: StdioTransport; readonly capability: RequestedCapability }) =>
     Promise<{ readonly ok: true; readonly process: ModuleProcess } | { readonly ok: false; readonly error: E }>;
 }
@@ -52,11 +53,13 @@ type SingleToolResult<T, E> =
 
 export async function discoverSingleTool<T extends SingleMcpTool, E>(
   request: SingleDiscovery<E>, create: (state: SingleToolState) => T,
+  acceptResult?: ResultAcceptance,
 ): Promise<SingleToolResult<T, E>> {
   const { module, server, tool: name } = request.tool;
   const owner = { executor: request.executor, signal: request.signal,
     ...(request.isCurrent === undefined ? {} : { isCurrent: request.isCurrent }),
-    ...(request.onStarted === undefined ? {} : { onStarted: request.onStarted }) };
+    ...(request.onStarted === undefined ? {} : { onStarted: request.onStarted }),
+    ...(acceptResult === undefined ? {} : { acceptResult }) };
   const resolved = stdioServer(request.manifest, server);
   if (typeof resolved === "string") {
     return failure({ code: resolved });
@@ -232,7 +235,7 @@ export class SingleMcpTool {
         return;
       }
       return onStarted(Object.freeze({ operationId, total }));
-    });
+    }, this.#owner.acceptResult);
   }
 
   #retire(): void {

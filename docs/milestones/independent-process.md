@@ -82,6 +82,62 @@ package README. Independent review and the integration full gate are required be
 | Session host and both current offline MCP examples | Session discovery, approval, grant and call succeeded; session shutdown stopped its process. Both offline examples passed, including explicit read and restart without replay. | PASS, synthetic |
 | Cleanup and scoped checks | All 28 tracked sandbox processes exited; disposable profiles were removed; the three input fixture hashes were unchanged. MCP, security and agents checks and typechecks passed. | PASS, local software |
 
+## Reviewed installed Timer source
+
+The internal [Timer library](../../apps/cli/src/timer/README.md) composes the installed module
+store, real sandbox and existing independent runner. Its English whole-proposal parser
+produces only frozen canonical seconds for 1 through 45 seconds. The shared duration parser
+also supports a later typed command. Unsupported languages and partial or ambiguous forms
+are refused. No transcript is forwarded, stored or treated as authority.
+
+Opening is explicit and requires the caller's store, live owner permission and withdrawal
+signal. It verifies the installed Timer 0.1.0 artifact and approved active snapshot, detects
+the sandbox, verifies again and enables only the reviewed schema fingerprint on a fresh
+dedicated executor. `reverify()` lets the owner await the same installation immediately
+before accepting an exact job approval. `status` reflects process and authority liveness;
+finite lifetime, invalidation and awaited idempotent close retire the source. A later
+operation needs explicit reopening, with no replay of prior work.
+
+An optional pure independent-MCP receipt predicate receives only immutable invocation
+arguments and the raw error and structured-content fields. The Timer requires explicit
+`isError: false` and exactly the matching canonical seconds with `status: "elapsed"`.
+Rejected post-send receipts remain uncertain. Other MCP paths retain their existing result
+semantics. The owner still matches operation and total before confirming start, and uses
+only current-process success plus the runner's one-time generic notice before a local cue.
+
+Reproduce the installed journey with the reviewed external Timer artifact already available
+locally. Copy it into a disposable private root, install it with `ModuleStore`, explicitly
+enable and approve only its `timer` capability, then remove the copied artifact and reopen
+the store. Build the CLI, MCP, modules and agents packages. Import `openReviewedTimer` and
+the proposal parser from the internal CLI library. Supply synthetic owner permission and
+an independent withdrawal signal, open the real sandboxed source, and pass `source.tool`
+to the existing runner with a disposable profile lease. Decline one 30-second intent and
+approve the next only after re-verification. Close a synthetic conversation after its
+correlated start, await the terminal record, offer its generic notice once and explicitly
+read its result. Close both owners, reopen and inspect the saved job without starting it.
+Finally await sandbox exits and remove the disposable profile and artifact copies.
+
+Checked on 17 December 2026 on Linux x64 and Node 22.22.3:
+
+| Installed source journey | Observed result | Status |
+| --- | --- | --- |
+| Approved reviewed artifact, exact 30-second input, conversation ends first | Denial made zero calls; approval made one correlated call. Conversation ended at 23 ms; exact elapsed result arrived at 30,048 ms. One generic notice, explicit untrusted read, no replay after reopening. | PASS, synthetic software |
+| Disabled, enabled without capability approval, absent or stale owner, unavailable sandbox | Refused before launch. Setup withdrawal and expiry also launched nothing. | PASS, synthetic software |
+| Replaced snapshot, revoked approval, different artifact, changed installed bytes or changed schema | Old handles ended; re-verification or opening refused. Failed discovery awaited peer exit. | PASS, synthetic software |
+| Cancel, owner withdrawal, lock during approval and process expiry | No elapsed result; dispatched effects remained unresolved when appropriate. Lock during approval made no call. | PASS, synthetic software |
+| Missing or true error flag, wrong duration or status, extra structured fields, malformed, oversized or missing receipt | No successful job or elapsed notice; sent outcomes remained unknown. Throwing and nonliteral acceptance also failed closed. | PASS, synthetic peers |
+| Wrong token, malformed, duplicate or late progress | No false start; only the first matching valid pending event reached the owner. Its operation and total still required exact owner comparison. | PASS, synthetic peers |
+| Existing offline lookup and supplied public-page examples | Both retained their prior approval, result and no-replay behavior. | PASS, synthetic software |
+
+These checks added no repository test cases. Parser, authority-race and receipt-contract
+coverage remains available for the integration test-phase decision. The independent review
+and full integration gate are still required.
+
+This remains a library candidate. CLI/menu composition, trusted terminal approval, lock
+monitoring, multilingual model/control integration and physical audio acceptance require
+their own host verification. No scheduling, account, provider or delivery capability is
+added. The independent reviewer and final integration gate remain required.
+
 ## Extension point
 
 The next caller is the trusted installed-module CLI host. It supplies installation ownership,
