@@ -2,9 +2,10 @@
 
 Plain voice conversation for Jarvis with zero modules. The package composes the session engine
 (`@jarvis/core`), local voice (`@jarvis/voice`), voice provider routes (`@jarvis/providers`) and
-consent with consent-bound credentials (`@jarvis/security`). No reasoning model, catalog, tool,
-job or tutor takes part. The provider adapter's `CONVERSATION_INSTRUCTIONS` is the single
-conversation identity. It covers a brief introduction on first use or on request, the speaker's
+consent with consent-bound credentials (`@jarvis/security`). A trusted owner can opt into exact
+completed-turn proposals through `clientAction`. No reasoning model, catalog, tool,
+job or tutor takes part. The provider adapter owns the shared conversation instructions.
+They cover a brief introduction on first use or on request, the speaker's
 language and explicit switches where the model supports them, patience through pauses and self-corrections, no spoken filler or backchannels, follow-ups
 and plain refusals for browsing, accounts and actions.
 
@@ -50,6 +51,9 @@ const host = new ConversationHost({
 - `checkIn`: emit one `check-in` event five seconds before idle expiry. It is off by default,
   uses no provider generation and never moves the deadline. The client owns its visible cue. A
   Linux hey-jarvis source also plays the host's brief local cue; manual and injected sources do not.
+- `clientAction`: an optional trusted `ConversationActionHandler`, used only with live providers.
+  See [completed local-turn proposals](#completed-local-turn-proposals). Omit it to preserve
+  plain conversation instructions and zero action behavior. Injected resolvers do not use it.
 - `clock`: an optional `MonotonicClock`. All timers use it.
 - `maxStarts` and `maxSessionSeconds`: the [engine's run-local limits](../core/README.md).
   Invalid options or an effective idle/maximum conflict reject before creating voice or
@@ -58,6 +62,67 @@ const host = new ConversationHost({
 
 The constructor throws a `TypeError` for an invalid profile and lets `VoiceError` from
 `createLinuxVoice` propagate.
+
+## Completed local-turn proposals
+
+`ConversationHostOptions.clientAction` is an in-process trusted owner callback. The host
+forwards it to the live resolver through the existing provider `ClientActionHandler` contract,
+bound to the specific local connection. A provider delegation alone does not call the owner.
+The host first requires a fresh, completed local-speech turn from the same active session.
+Transcript text alone never opens an action prompt.
+
+[`PhraseControls`](src/controls.ts) is the sole phrase assembler. A phrase completes after
+local speech ends and 400 ms of quiet. Actions inherit its 96 UTF-16 code-unit and 32-fragment
+bounds; overflow clears the entire phrase. The provider also applies its own stricter
+16-fragment snapshot bound. The raw phrase must equal the provider snapshot exactly. No
+normalization, clipped suffix, translation, Timer parsing or model call supplies a match.
+The turn must be younger than 15,000 ms from its first activity.
+
+The host holds at most one candidate and one outstanding delegation. Either the completed
+turn or the delegation may arrive first, but the other must arrive within 2,000 ms
+(`ACTION_TURN_MATCH_MS`). A delegation can wait only for the already open turn, never for a
+future one. Once claimed, that turn cannot serve another delegation. The provider remains
+the sole owner of delegation IDs and replay protection.
+
+New user text or speech withdraws a waiting or invoked proposal immediately. A continuation
+during the quiet gap cannot salvage its earlier snapshot. Assistant text, audible playback,
+an active check-in reply, controls, invalidation and expiry also refuse or withdraw. Text
+that arrived before local speech, empty or over-limit phrases, mismatches and stale turns
+cannot call the owner. An assistant reply overlapping a turn makes that turn ineligible.
+After a rejected turn, a fresh turn may become eligible; the provider's conservative snapshot
+rules still apply, including its refusal of late input following untimed assistant output.
+
+The frozen `ConversationActionRequest` contains the exact single `input`, `delegationId`,
+provider string `sessionId`, separate numeric local engine `session`, and revocable `signal`.
+Never convert the provider ID to a local session number. The callback must return promptly,
+normally with a promise for trusted UI. Capture and playback never wait for that promise.
+The existing provider work ticket bounds the whole proposal to at most 60,000 ms from
+delegation, shortened by session deadlines. Settlement, timeout, new activity and session
+end revoke the callback signal and release the matcher timer and abort listener. Late
+results cannot reach another session. Input stays in bounded session memory and never enters
+diagnostics or persistent storage.
+
+The owner must validate the supported operation, freeze its exact fields, display canonical
+English confirmation in trusted local UI, obtain explicit owner approval and an independent
+grant, recheck lock and revocation immediately before dispatch, and use the existing executor
+once. Neither a transcript nor spoken agreement grants permission. Never pass raw input to
+a module. Abort must withdraw unanswered UI immediately. After a separately authorized
+independent job starts, give that job its own lifetime; ending voice withdraws this proposal,
+not the job's independent grant.
+
+Return only the provider's fixed result shape, `{ status }`. `confirmed` acknowledges
+successful completion of the exact approved action, not approval or dispatch. `denied` and
+`unavailable` promise no execution. A throw, rejection, malformed result, lost acknowledgement
+or withdrawal after invocation is `indeterminate`, with no retry. If execution may have
+happened, reconcile the independent operation outside this conversation before reporting it.
+Only the provider's fixed commentary reaches speech, never custom callback text.
+
+This verifies local turn matching, not semantic intent or provider transcription accuracy.
+The protocol has no documented final-transcript or delegation turn ID. Incomplete, differently
+timed or ambiguous snapshots therefore refuse rather than guessing. The 400 ms quiet gap
+cannot prove that a person will not continue after a longer pause. Real provider timing,
+speech quality, owner approval, grants, module execution and audible results still need
+separate verification. The production CLI does not supply this callback yet.
 
 ## Commands
 
@@ -198,7 +263,7 @@ at-most-once claims. No production caller is connected yet.
     marks. Persian zero-width non-joiners separate words; other format and control characters refuse.
   - Negated, longer or partial phrases never match. A phrase over 96 UTF-16 code units or
     32 fragments is never a control, so a burst cannot leave a control-shaped suffix.
-  - Controls only reduce activity. No other action is ever taken from a transcript.
+  - Controls only reduce activity. A transcript alone never proposes or authorizes another action.
 - **Faults:**
   - A capture or playback fault ends the session as `device_failed`.
   - A wake fault leaves standby, so status never shows a wake that cannot fire.

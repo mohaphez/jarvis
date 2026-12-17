@@ -25,3 +25,8 @@ export {
   type VoiceSource,
 } from "./host.js";
 export { REPLY_NOTICE_MS, type WaitOutcome } from "./reply-wait.js";
+export {
+  ACTION_TURN_MATCH_MS,
+  type ConversationActionHandler,
+  type ConversationActionRequest,
+} from "./action-turn.js";
