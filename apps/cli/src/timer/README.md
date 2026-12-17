@@ -15,15 +15,20 @@ question mark is optional.
 - `Start a thirty-second timer`
 - `Set a forty-five-second timer`
 
-The verbs are `set` and `start`. The first form accepts `second` or `seconds`; the second
-requires `-second timer`. `parseTimerSeconds` is the shared duration parser for these
-proposals and the typed owner command. It accepts ASCII integers 1 through 45 without
-leading zeroes, English words `one` through `nineteen`, and `twenty`, `thirty` or `forty`
-with a permitted unit, separated by a space or hyphen. It returns a canonical decimal string.
+Natural whole requests also include `Great, could you set up the timer for one minute`,
+`Okay, timer for 55 second`, `Jarvis, set a timer for one minute`, `timer 2 minutes` and
+`set a timer for two hours`. The parser accepts optional listed courtesy prefixes and a
+single duration; it does not search arbitrary conversation text for a timer substring.
+
+`parseTimerSeconds` is the shared duration parser for proposals and the typed owner command.
+It accepts ASCII integers without leading zeroes, English number words through thousands,
+and an optional `second`, `minute` or `hour` unit, singular or plural. Without a unit the
+quantity is seconds. The result must be between 1 and 86,400 seconds inclusive. Compound
+number words may use hyphens; hundreds may include `and`. It returns a canonical decimal string.
 The proposal returns only a frozen `{ seconds: "30" }`, or `null` on refusal.
 
 Both parsers bound input to 256 ASCII characters. Negations, quotations, multiple requests,
-fractions, other units, controls, mixed tokens, unsupported languages and incomplete forms
+fractions, mixed duration units, controls, mixed tokens, unsupported languages and incomplete forms
 fail. No translation or language mode exists here. Provider action text remains untrusted
 partial context even when its current text matches a complete form. Parsing cannot determine
 whether the provider has finished a turn. The [owner terminal](../../../../docs/typescript-cli.md#installed-timer-in-the-owner-terminal) requires
@@ -36,16 +41,34 @@ grant nothing, make no request identity, retain no transcript and log nothing.
 and opens the reviewed Timer. The owner supplies its own profile's `ModuleStore`, a live
 literal-true permission check, and a withdrawal signal independent of voice. Abort it on
 lock, permission withdrawal or shutdown. The lifetime includes setup and is an integral
-1 through 120,000 milliseconds. Use enough time for discovery and the approved duration.
+1 through 86,460,000 milliseconds. Use enough time for discovery and the approved duration.
 
-The source requires Timer 0.1.0 from reviewed catalog revision `ff2c9fe`, artifact SHA-256
-`d7342a1f4cf579d16aba419f1accb3515288c8a45c40b449acb926ace53dce17`, the active approved
+The authoritative `REVIEWED_TIMER` export requires Timer 0.2.0, artifact SHA-256
+`5ce3c21b0a7c0e3e40b3442c05d5c738569981ac0eb8ba6049b36b249c95743c`, the active approved
 local `timer` capability, server `timer` and tool `start_timer`. It re-verifies installed
 files before and after detecting the real `ModuleLauncher`. The verified manifest and the
 same store's active directory supply the launch inputs. The normalized tool fingerprint
-must be the reviewed `c2c5f91a0ee59d63011af3cc114746f26e39fec0a978fcadcb2317de9238b4df`.
+must be the reviewed `a40847833809f034df25618d9fc388c28ce6221336fa6e6f994b74f8e178d410`.
 Missing isolation, changed files, revoked snapshots and different schemas fail closed.
 There is no native process fallback or automatic retry.
+
+The module advertises a bounded one-to-five-character string schema. Its Python executable
+strictly validates canonical ASCII seconds in range before casting and starting. The schema
+change requires the new fingerprint; Timer 0.1.0 cannot satisfy the new pin. Voice support
+checks the exact artifact identity and approved local capability before advertising availability.
+
+The owner reserves the exact duration plus a 60-second setup, claim and delivery margin.
+That deadline bounds the runner and sandbox; an explicit local MCP limit is narrowed to the
+remaining source lifetime. Pending approval still expires after 60 seconds. Session work
+and default MCP calls remain capped at 60 seconds. A manifest's larger ceiling grants no
+authority and does not extend an existing session ticket.
+The independent content-retention ceiling includes that same minute, so a 24-hour timer's
+receipt can remain available when it finishes. The exact retention is shown for approval.
+
+`TimerOwner.localProposal(seconds, signal)` synchronously reserves a validated canonical
+local proposal through the same request path. It creates no delegation or grant. Withdrawal
+cancels a pending question; after the exact grant the independent operation keeps its own
+lifetime. Lock, revocation and shutdown still abort it.
 
 On success, pass `source.tool` directly to `IndependentJobRunner.open({ tool, ... })`.
 It fixes adapter `timer`, version `v1`, input field `seconds` and one opaque binding on a

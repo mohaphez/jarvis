@@ -1,10 +1,10 @@
 import { parseTimerProposal, type TimerProposal } from "./timer/proposal.js";
 
 const LOCAL_TIMER_FORMS: readonly RegExp[] = [
-  /^(?:pon|inicia) un temporizador de ([1-9][0-9]?) segundos?$/u,
-  /^(?:règle|démarre) un minuteur de ([1-9][0-9]?) secondes?$/u,
-  /^stelle einen timer auf ([1-9][0-9]?) sekunden?$/u,
-  /^starte einen timer für ([1-9][0-9]?) sekunden?$/u,
+  /^(?:pon|inicia) un temporizador de ([1-9][0-9]{0,4}) segundos?$/u,
+  /^(?:règle|démarre) un minuteur de ([1-9][0-9]{0,4}) secondes?$/u,
+  /^stelle einen timer auf ([1-9][0-9]{0,4}) sekunden?$/u,
+  /^starte einen timer für ([1-9][0-9]{0,4}) sekunden?$/u,
 ];
 
 /** Untrusted whole-phrase proposal data only; the trusted host still owns intent and approval. */

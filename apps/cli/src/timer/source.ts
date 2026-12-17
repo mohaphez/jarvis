@@ -1,16 +1,16 @@
-import type { IndependentToolSource } from "@jarvis/agents";
+import { INDEPENDENT_JOB_LIMITS, type IndependentToolSource } from "@jarvis/agents";
 import { IndependentMcpTool, type IndependentProcessDiscovery, type IndependentToolStarted } from "@jarvis/mcp";
 import type { ActiveModule, InstalledModule, ModuleStore } from "@jarvis/modules";
 import { ModuleLauncher, ToolExecutor } from "@jarvis/security";
 
 import { parseTimerSeconds } from "./proposal.js";
 
-const TIMER = Object.freeze({
+export const REVIEWED_TIMER = Object.freeze({
   id: "timer",
-  version: "0.1.0",
+  version: "0.2.0",
   tool: "start_timer",
-  sha256: "d7342a1f4cf579d16aba419f1accb3515288c8a45c40b449acb926ace53dce17",
-  fingerprint: "c2c5f91a0ee59d63011af3cc114746f26e39fec0a978fcadcb2317de9238b4df",
+  sha256: "5ce3c21b0a7c0e3e40b3442c05d5c738569981ac0eb8ba6049b36b249c95743c",
+  fingerprint: "a40847833809f034df25618d9fc388c28ce6221336fa6e6f994b74f8e178d410",
 });
 
 export interface TimerSourceRequest {
@@ -19,7 +19,7 @@ export interface TimerSourceRequest {
   readonly isAllowed: () => boolean;
   /** The owner aborts on lock, withdrawal or shutdown. */
   readonly signal: AbortSignal;
-  /** Includes verification and discovery. Positive integral milliseconds, at most 120 seconds. */
+  /** Includes verification and discovery, bounded by the independent job ceiling. */
   readonly lifetimeMs: number;
   readonly onStarted?: (event: IndependentToolStarted) => void | Promise<void>;
 }
@@ -47,13 +47,13 @@ function allowed(request: TimerSourceRequest, signal: AbortSignal): boolean {
 }
 
 function reviewed(store: ModuleStore, record: InstalledModule): ActiveModule | null {
-  if (record.id !== TIMER.id || record.version !== TIMER.version || record.sha256 !== TIMER.sha256 || record.status !== "active" || record.manifest === null) return null;
-  const active = store.snapshot().modules.find((entry) => entry.id === TIMER.id);
-  if (active?.version !== TIMER.version || active.sha256 !== TIMER.sha256 || !store.isCurrent(active)) return null;
-  const capability = active.approvedCapabilities.find((entry) => entry.id === TIMER.id);
-  const server = active.mcpServers.find((entry) => entry.id === TIMER.id);
+  if (record.id !== REVIEWED_TIMER.id || record.version !== REVIEWED_TIMER.version || record.sha256 !== REVIEWED_TIMER.sha256 || record.status !== "active" || record.manifest === null) return null;
+  const active = store.snapshot().modules.find((entry) => entry.id === REVIEWED_TIMER.id);
+  if (active?.version !== REVIEWED_TIMER.version || active.sha256 !== REVIEWED_TIMER.sha256 || !store.isCurrent(active)) return null;
+  const capability = active.approvedCapabilities.find((entry) => entry.id === REVIEWED_TIMER.id);
+  const server = active.mcpServers.find((entry) => entry.id === REVIEWED_TIMER.id);
   return capability?.kind === "local" && server?.transport.type === "stdio"
-    && server.tools.length === 1 && server.tools[0]?.name === TIMER.tool && server.tools[0].capability === TIMER.id
+    && server.tools.length === 1 && server.tools[0]?.name === REVIEWED_TIMER.tool && server.tools[0].capability === REVIEWED_TIMER.id
     ? active : null;
 }
 
@@ -74,7 +74,7 @@ const acceptElapsed: NonNullable<IndependentProcessDiscovery["acceptResult"]> = 
 /** Explicit discovery only. Every returned binding belongs to a fresh, dedicated executor. */
 export async function openReviewedTimer(request: TimerSourceRequest): Promise<TimerSourceResult> {
   request = Object.freeze({ ...request });
-  if (!Number.isSafeInteger(request.lifetimeMs) || request.lifetimeMs <= 0 || request.lifetimeMs > 120_000) return { ok: false, code: "invalid_lifetime" };
+  if (!Number.isSafeInteger(request.lifetimeMs) || request.lifetimeMs <= 0 || request.lifetimeMs > INDEPENDENT_JOB_LIMITS.maxTimeoutMs) return { ok: false, code: "invalid_lifetime" };
   const retirement = new AbortController();
   const signal = AbortSignal.any([request.signal, retirement.signal]);
   if (!allowed(request, signal)) return { ok: false, code: "authority_unavailable" };
@@ -97,7 +97,7 @@ export async function openReviewedTimer(request: TimerSourceRequest): Promise<Ti
   const onAbort = (): void => { void close(); };
   const current = (): boolean => allowed(request, signal) && active !== null && request.store.isCurrent(active) && !active.signal.aborted;
   try {
-    const verified = await request.store.verify(TIMER.id);
+    const verified = await request.store.verify(REVIEWED_TIMER.id);
     if (!allowed(request, signal)) return { ok: false, code: "authority_unavailable" };
     active = verified.ok ? reviewed(request.store, verified.value) : null;
     if (active === null || !verified.ok || verified.value.manifest === null) return { ok: false, code: "installation_unavailable" };
@@ -106,27 +106,28 @@ export async function openReviewedTimer(request: TimerSourceRequest): Promise<Ti
     const launcher = await ModuleLauncher.detect({ signal: liveSignal });
     if (!current()) return { ok: false, code: "authority_unavailable" };
     if (launcher === null) return { ok: false, code: "isolation_unavailable" };
-    const repeated = await request.store.verify(TIMER.id);
+    const repeated = await request.store.verify(REVIEWED_TIMER.id);
     if (!current()) return { ok: false, code: "authority_unavailable" };
     if (!repeated.ok || reviewed(request.store, repeated.value)?.signal !== active.signal) return { ok: false, code: "installation_unavailable" };
     const discovered = await IndependentMcpTool.discover({
       installation, executor: new ToolExecutor(), launcher,
-      tool: { module: TIMER.id, server: TIMER.id, tool: TIMER.tool },
-      approvedCapability: TIMER.id, isCurrent: current, signal: liveSignal,
+      tool: { module: REVIEWED_TIMER.id, server: REVIEWED_TIMER.id, tool: REVIEWED_TIMER.tool },
+      approvedCapability: REVIEWED_TIMER.id, isCurrent: current, signal: liveSignal,
+      limits: { callTimeoutSeconds: Math.ceil(request.lifetimeMs / 1000), maxConcurrentCalls: 1, maxResultBytes: 1024 },
       lifetimeMs: request.lifetimeMs, acceptResult: acceptElapsed,
       ...(request.onStarted === undefined ? {} : { onStarted: request.onStarted }),
     });
     if (!discovered.ok) return { ok: false, code: "discovery_refused" };
     processTool = discovered.tool;
     if (!current()) return { ok: false, code: "authority_unavailable" };
-    if (processTool.review.fingerprint !== TIMER.fingerprint) return { ok: false, code: "fingerprint_mismatch" };
-    const enabled = processTool.enable(TIMER.fingerprint);
+    if (processTool.review.fingerprint !== REVIEWED_TIMER.fingerprint) return { ok: false, code: "fingerprint_mismatch" };
+    const enabled = processTool.enable(REVIEWED_TIMER.fingerprint);
     if (!enabled.ok) return { ok: false, code: "binding_refused" };
     const liveTool = processTool;
     const liveActive = active;
     const usable = (): boolean => current() && liveTool.status === "enabled";
     const source: ReviewedTimerSource = Object.freeze({
-      tool: Object.freeze({ id: TIMER.id, version: "v1", inputFields: Object.freeze(["seconds"]), binding: enabled.binding }),
+      tool: Object.freeze({ id: REVIEWED_TIMER.id, version: "v1", inputFields: Object.freeze(["seconds"]), binding: enabled.binding }),
       get status(): "ready" | "ended" {
         if (usable()) return "ready";
         void close();
@@ -135,7 +136,7 @@ export async function openReviewedTimer(request: TimerSourceRequest): Promise<Ti
       async reverify(): Promise<boolean> {
         if (!usable()) { await close(); return false; }
         try {
-          const checked = await request.store.verify(TIMER.id);
+          const checked = await request.store.verify(REVIEWED_TIMER.id);
           if (usable() && checked.ok && reviewed(request.store, checked.value)?.signal === liveActive.signal) return true;
         } catch {
           // Failed integrity checks withdraw the source, without exposing filesystem details.
