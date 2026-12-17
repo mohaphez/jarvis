@@ -39,6 +39,8 @@ const HELP = [
   "Both require a verified unlocked desktop. Typed Timer needs no provider key.",
   "Install and enable the reviewed Timer, then approve its local capability. Choose 1 to 45 seconds.",
   "Confirm each operation locally with a fresh code. Alerts are optional for that countdown only.",
+  "For English practice, install and enable English Coach. Inside jarvis run, type coach.",
+  "Each session needs a verified desktop, fresh Coach approval and ordinary voice permissions.",
   "",
   "Usage: jarvis <command>",
   "  (no arguments)            Open Home in a terminal; show this help in a pipe.",

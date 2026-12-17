@@ -9,9 +9,10 @@ import {
   SESSION_LIMITS,
 } from "@jarvis/configuration";
 import { ConversationHost, type ConversationActionRequest, type ConversationStatus } from "@jarvis/conversation";
-import type { ClientActionResult } from "@jarvis/providers";
+import type { ClientActionResult, CoachSession } from "@jarvis/providers";
+import { ModuleStore } from "@jarvis/modules";
 import { effectiveVoiceLimits, type EndReason, validateVoiceUsageOptions, type VoiceUsageOptions } from "@jarvis/core";
-import { voiceCapabilitiesFor } from "@jarvis/providers";
+import { REVIEWED_COACH, voiceCapabilitiesFor } from "@jarvis/providers";
 import { acquireProfileOwnership, type ConnectionConsent, type ConsentPrompt, serveControl } from "@jarvis/security";
 import { loadInputPreferences } from "@jarvis/configuration/files";
 import { VoiceError, WAKE_THRESHOLD, type InputVolumeErrorCode, type InputVolumeStatus, type WakeOption } from "@jarvis/voice";
@@ -37,6 +38,7 @@ import { Screen, type CheckInCue } from "./screen.js";
 import { limitLine } from "./usage.js";
 import { DesktopJobs } from "./desktop-jobs.js";
 import { moduleStorePath } from "./modules/store.js";
+import { openReviewedCoach } from "./coach/source.js";
 
 export interface RunOptions extends VoiceUsageOptions {
   /** Arm local wake detection at start. Needs `wakeModels`. */
@@ -69,6 +71,16 @@ type LocalAuthorization =
 interface PendingUsageRead {
   readonly answer: (event: LineEvent) => void;
   draining: boolean;
+}
+
+interface CoachRequest {
+  readonly abort: AbortController;
+  readonly expiresAt: number;
+  approved: boolean;
+  claiming: boolean;
+  session: number | undefined;
+  selection: CoachSession | undefined;
+  dispose: () => void;
 }
 
 /** Exit status: 0 after a requested stop, 1 when shutdown overran, 70 after an internal fault. */
@@ -115,6 +127,7 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
     ports.stderr.line(PATH_ERROR_TEXT[owned.error.code]);
     return 1;
   }
+  let pendingCoach: Promise<void> | undefined;
   try {
     const loaded = await readProfile(location.file);
     if (!loaded.ok) {
@@ -246,11 +259,14 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
     }
     try { return await owner.serve(host, owned.ownership.controlPath, options.standby); }
     finally {
+      pendingCoach = owner.pendingCoach;
       await owner.closeJobs();
       await desktop?.close();
     }
   } finally {
-    await owned.ownership.release();
+    const release = (): Promise<void> => owned.ownership.release();
+    if (pendingCoach === undefined) await release();
+    else void pendingCoach.then(release, release).catch(() => undefined);
   }
 }
 
@@ -300,6 +316,9 @@ class Owner {
   readonly #permissions: PermissionStore;
   readonly #jobs: OwnerJobs;
   readonly #protectedJobs: boolean;
+  readonly #desktop: OwnerJobsOptions["desktop"];
+  #coach: CoachRequest | undefined;
+  #coachWork: Promise<void> | undefined;
   #pastedInput = false;
   #pasteTail = "";
   readonly #stopped: Promise<StopCause>;
@@ -336,6 +355,7 @@ class Owner {
     this.#wakeAvailable = options.wakeAvailable;
     this.#permissions = options.permissions;
     this.#protectedJobs = options.jobs.desktop !== undefined && options.jobs.host === undefined;
+    this.#desktop = options.jobs.desktop;
     this.#screen = new Screen(ports.stdout, options.voice, options.checkInCue);
     this.#jobs = new OwnerJobs(options.jobs, {
       disclosable: () => this.#jobsDisclosable(),
@@ -354,6 +374,7 @@ class Owner {
         if (!requested) {
           requested = true;
           this.#stopping = true;
+          this.#retireCoach();
           this.#jobs.close();
           this.#localAbort?.abort();
           resolve(cause);
@@ -385,6 +406,7 @@ class Owner {
     this.#screen.line(limitLine(host.usage()));
     this.#screen.line("Press Enter to talk. Type help for commands, or quit to stop. Spoken: “sleep”, “stop talking”.");
     this.#screen.lines(this.#jobs.guidance());
+    this.#screen.line("Type coach to propose one English Coach practice session. Enter keeps ordinary conversation.");
     if (standby) {
       const result = await this.#enableStandby(host);
       if (result.kind === "refused") {
@@ -395,14 +417,18 @@ class Owner {
     const cause = await this.#stopped;
     this.#screen.line("Shutting down…");
     // Independent jobs stop before the profile lease is released; voice sleep never stops them.
-    const [closed, jobsClosed] = await Promise.all([withDeadline(host.shutdown(), SHUTDOWN_MS), withDeadline(this.#jobs.closed, SHUTDOWN_MS)]);
+    const [closed, jobsClosed, coachClosed] = await Promise.all([
+      withDeadline(host.shutdown(), SHUTDOWN_MS),
+      withDeadline(this.#jobs.closed, SHUTDOWN_MS),
+      this.#coachWork === undefined || withDeadline(this.#coachWork, SHUTDOWN_MS),
+    ]);
     const permissionsSettled = await withDeadline(this.#permissions.settled(), PERMISSION_SETTLE_MS);
     await withDeadline(display, DISPLAY_DRAIN_MS);
     await served.server.close();
     stopListening();
     this.#input.close();
     removeSignals();
-    if (!closed || !jobsClosed) {
+    if (!closed || !jobsClosed || !coachClosed) {
       this.#screen.line("Shutdown did not finish in time. Jarvis is exiting anyway.");
       return 1;
     }
@@ -453,7 +479,7 @@ class Owner {
   /** Engine-initiated wake start crosses the same local rule as manual and control start. */
   async authorizeWakeConversation(): Promise<boolean> {
     const host = this.#host;
-    if (host === undefined || host.startsExhausted) {
+    if (host === undefined || host.startsExhausted || this.#coach !== undefined) {
       return false;
     }
     const standby = this.#standbyGeneration;
@@ -505,12 +531,18 @@ class Owner {
 
   voiceStateChanged(): void {
     this.#jobs.invalidate();
+    if (this.#coach !== undefined && !this.#coachCurrent(this.#coach)) this.#retireCoach();
   }
 
   clientAction(request: ConversationActionRequest): Promise<ClientActionResult> { return this.#jobs.clientAction(request); }
   supportsVoiceActions(): Promise<boolean> { return this.#jobs.supportsVoiceActions(); }
 
+  get pendingCoach(): Promise<void> | undefined {
+    return this.#coachWork;
+  }
+
   async closeJobs(): Promise<void> {
+    this.#retireCoach();
     this.#jobs.close();
     await this.#jobs.closed;
   }
@@ -549,29 +581,11 @@ class Owner {
     const done: CommandResult = { kind: "done" };
     switch (command) {
       case "start": {
-        const status = host.status();
-        if (status.shutDown || status.muted || (status.state !== "disarmed" && status.state !== "standby")) {
-          return {
-            kind: "refused",
-            reason: status.shutDown ? "shut_down" : status.muted ? "muted" : "busy",
-          };
-        }
-        if (host.startsExhausted) {
-          return { kind: "refused", reason: "usage_exhausted" };
-        }
-        const permission = await this.#localPermission("conversation");
-        if (!permission.allowed) {
-          return { kind: "refused", reason: permission.cancelled ? "interrupted" : "permission_denied" };
-        }
-        const started = host.start();
-        if (permission.newOnce || started.accepted) {
-          // A local once belongs to this accepted attempt only. A refused new attempt spends
-          // only its own grant; an existing session's grant is never cleared here.
-          this.#permissions.finish("conversation");
-        }
-        return started.accepted ? { kind: "started", session: started.session } : { kind: "refused", reason: started.reason };
+        if (this.#coach !== undefined) return { kind: "refused", reason: "busy" };
+        return this.#startConversation(host, () => host.start());
       }
       case "stop":
+        this.#retireCoach();
         this.#jobs.withdrawQuestion();
         this.#localAbort?.abort();
         await host.stop();
@@ -580,6 +594,7 @@ class Owner {
         this.#jobs.turnChanged();
         return host.stopTalking() ? done : { kind: "refused", reason: "no_conversation" };
       case "mute":
+        this.#retireCoach();
         this.#jobs.invalidate();
         this.#jobs.withdrawQuestion();
         this.#localAbort?.abort();
@@ -606,6 +621,7 @@ class Owner {
       case "diagnostics":
         return { kind: "diagnostics", diagnostics: diagnosticsView(host.diagnostics()) };
       case "shutdown":
+        this.#retireCoach();
         this.#jobs.withdrawQuestion();
         this.#localAbort?.abort();
         // After this answer is sent: the socket closes only once the host has shut down.
@@ -617,6 +633,7 @@ class Owner {
   }
 
   async #enableStandby(host: ConversationHost): Promise<CommandResult> {
+    if (this.#coach !== undefined) return { kind: "refused", reason: "busy" };
     if (host.startsExhausted) {
       return { kind: "refused", reason: "usage_exhausted" };
     }
@@ -644,14 +661,117 @@ class Owner {
     return { kind: "refused", reason: status.shutDown ? "shut_down" : status.muted ? "muted" : "busy" };
   }
 
-  async #localPermission(use: MicrophoneUse): Promise<LocalAuthorization> {
+  async #startConversation(host: ConversationHost, start: () => ReturnType<ConversationHost["startCoach"]>, signal?: AbortSignal): Promise<CommandResult> {
+    const status = host.status();
+    if (status.shutDown || status.muted || (status.state !== "disarmed" && status.state !== "standby")) {
+      return { kind: "refused", reason: status.shutDown ? "shut_down" : status.muted ? "muted" : "busy" };
+    }
+    if (host.startsExhausted) return { kind: "refused", reason: "usage_exhausted" };
+    if (signal?.aborted === true) return { kind: "refused", reason: "interrupted" };
+    const permission = await this.#localPermission("conversation", signal);
+    if (!permission.allowed) return { kind: "refused", reason: permission.cancelled ? "interrupted" : "permission_denied" };
+    const started = signal !== undefined && wasAborted(signal) ? { accepted: false, reason: "interrupted" } as const : start();
+    if (permission.newOnce || started.accepted) this.#permissions.finish("conversation");
+    return started.accepted ? { kind: "started", session: started.session } :
+      { kind: "refused", reason: started.reason === "coach_unavailable" ? "interrupted" : started.reason };
+  }
+
+  #coachCurrent(request: CoachRequest): boolean {
+    const status = this.#host?.status();
+    return this.#coach === request && !request.abort.signal.aborted && Date.now() < request.expiresAt &&
+      !this.#stopping && this.#input.interactive && !this.#input.closed && this.#ports.stdout.privateTerminal &&
+      this.#desktop?.authority.available() === true && status !== undefined && !status.shutDown && !status.muted &&
+      (request.claiming || (request.session === undefined
+        ? status.session === null && (status.state === "disarmed" || status.state === "standby")
+        : status.session === request.session));
+  }
+
+  #retireCoach(): void {
+    const request = this.#coach;
+    if (request === undefined) return;
+    this.#coach = undefined;
+    request.dispose();
+    request.abort.abort();
+    request.selection?.close();
+  }
+
+  #requestCoach(): void {
+    const host = this.#host;
+    const desktop = this.#desktop;
+    if (desktop?.authority.available() !== true) {
+      this.#screen.line(desktop?.authority.guidance() ?? "Coach needs a verified local graphical desktop and private terminal. Check the Linux gjs lock helper and restart Jarvis; there is no override.");
+      return;
+    }
+    if (host === undefined || this.#coach !== undefined || this.#coachWork !== undefined || !this.#jobsDisclosable() || host.status().session !== null ||
+        !["disarmed", "standby"].includes(host.status().state) || host.startsExhausted) {
+      this.#screen.line("Coach needs an idle, unmuted owner with remaining voice starts and no pending question. Review status and usage, then try again.");
+      return;
+    }
+    const request: CoachRequest = { abort: new AbortController(), expiresAt: Date.now() + 120_000,
+      approved: false, claiming: false, session: undefined, selection: undefined, dispose: () => undefined };
+    this.#coach = request;
+    const changed = (): void => { if (this.#coach === request && !this.#coachCurrent(request)) this.#retireCoach(); };
+    const unsubscribe = desktop.authority.subscribe(changed);
+    const expiry = setTimeout(() => { if (this.#coach === request) this.#retireCoach(); }, Math.max(0, request.expiresAt - Date.now()));
+    const terminal = setInterval(changed, 250);
+    request.dispose = () => { unsubscribe(); clearTimeout(expiry); clearInterval(terminal); };
+    this.#coachWork = this.#prepareCoach(host, request, desktop.storePath).catch(() => {
+      if (this.#coach !== request) return;
+      this.#retireCoach();
+      this.#screen.line("Coach could not start. Check the reviewed installation and selected voice route. Nothing is retried.");
+    }).finally(() => {
+      this.#coachWork = undefined;
+      if (this.#coach === request && request.session === undefined) this.#retireCoach();
+    });
+  }
+
+  async #prepareCoach(host: ConversationHost, request: CoachRequest, storePath: string): Promise<void> {
+    if (!this.#coachCurrent(request)) return;
+    const destination: ProviderDestination = Object.freeze({ role: "voice", ...this.#voice });
+    const approved = await this.#askJob({
+      lines: ["Start one English Coach practice conversation?",
+        `Module: ${REVIEWED_COACH.id}`, `Version: ${REVIEWED_COACH.version}`, `Artifact SHA-256: ${REVIEWED_COACH.sha256}`,
+        `Destination: ${destination.role} / ${routeLabel(destination)}`,
+        "The reviewed teaching instructions and normal voice session data will be sent to this exact destination. Provider charges may apply.",
+        "This choice covers one session, at most 120 seconds including preparation and approval. Ordinary shorter limits still apply.",
+        "Memory is not read or saved. This gives no action permission, lesson consent or future Coach default.",
+        "Microphone permission and hosted connection permission apply separately, including their ordinary saved policies. Neither approves Coach.",
+        "Stop, mute, quit, desktop lock or withdrawal cancels this practice. Data already sent cannot be recalled."],
+      prompt: "", word: "coach", accepted: "Coach selected once. Installation verification and ordinary voice permissions still apply.",
+      declined: "Coach declined. No conversation was started.", withdrawn: "Coach approval was withdrawn. No replacement conversation will start.",
+    }, request.abort.signal);
+    if (!approved || !this.#coachCurrent(request)) return;
+    request.approved = true;
+    const opened = await ModuleStore.open(storePath);
+    if (!this.#coachCurrent(request)) return;
+    const selected = opened.ok ? await openReviewedCoach({ store: opened.value, destination,
+      isAllowed: () => request.approved && this.#coachCurrent(request), signal: request.abort.signal, expiresAt: request.expiresAt }) : null;
+    if (selected?.ok !== true) {
+      this.#screen.line("English Coach is missing, disabled, changed or unavailable. Quit Jarvis, review jarvis modules status english-coach, install the independently reviewed pinned artifact and enable it. Nothing was started.");
+      return;
+    }
+    request.selection = selected.session;
+    if (!this.#coachCurrent(request)) { selected.session.close(); return; }
+    const result = await this.#startConversation(host, () => {
+      if (!this.#coachCurrent(request)) return { accepted: false, reason: "coach_unavailable" };
+      request.claiming = true;
+      try {
+        const started = host.startCoach(selected.session);
+        if (started.accepted) request.session = started.session;
+        return started;
+      } finally { request.claiming = false; }
+    }, request.abort.signal);
+    if (result.kind !== "started") this.#screen.line("Coach was not started. Review status, usage and ordinary voice permissions, then type coach for a fresh request. Nothing is retried.");
+  }
+
+  async #localPermission(use: MicrophoneUse, authority?: AbortSignal): Promise<LocalAuthorization> {
     if (this.#localAbort !== undefined || this.#readingUsage !== undefined) {
       return { allowed: false, cancelled: true };
     }
     const pending = new AbortController();
     this.#jobs.invalidate();
     this.#localAbort = pending;
-    const signal = AbortSignal.any([pending.signal, AbortSignal.timeout(LOCAL_ANSWER_MS)]);
+    const signal = AbortSignal.any([pending.signal, AbortSignal.timeout(LOCAL_ANSWER_MS), ...(authority === undefined ? [] : [authority])]);
     try {
       let selected: PermissionAnswer | undefined;
       const result = await this.#permissions.authorize(use, signal, async (answerSignal) => {
@@ -753,6 +873,10 @@ class Owner {
       return;
     }
     const word = event.text.trim().toLowerCase();
+    if (event.text === "coach") {
+      this.#requestCoach();
+      return;
+    }
     if (/^timer(?:\s|$)/u.test(word)) {
       this.#jobs.timerCommand(event.text);
       return;
@@ -761,6 +885,7 @@ class Owner {
       this.#screen.lines(Object.entries(SESSION_COMMANDS).map(([name, text]) => `  ${name.padEnd(13)} ${text}`));
       this.#screen.lines(this.#jobs.helpLines());
       this.#screen.lines(this.#jobs.guidance());
+      this.#screen.line("  coach         Propose one reviewed English Coach session with fresh local approval.");
       this.#screen.line("  Enter alone starts a conversation; quit stops Jarvis.");
       return;
     }
@@ -801,12 +926,13 @@ class Owner {
         return;
       }
       const resume = this.#screen.showReadOnly(lines);
-      const fresh = await this.#fresh();
+      const fresh = await this.#screen.drained(DISPLAY_DRAIN_MS) && await this.#fresh();
       if (this.#answer === answer) {
         if (fresh) {
           this.#readingUsage = undefined;
           if (!resume()) {
             this.#jobs.withdrawQuestion();
+            this.#retireCoach();
           }
         } else {
           this.#blockUsageRead(read);

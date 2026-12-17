@@ -25,6 +25,7 @@ export const MODULE_HELP = [
   "Catalog digests identify bytes, not a trusted publisher. Compare with an independent trusted digest.",
   "Enabled skills grant no tool or provider consent. Capability approval is separate from runtime authorization.",
   "Module execution is unavailable in this command. Inside jarvis run, timer <seconds> can propose the reviewed installed Timer with separate local permission and verified desktop lock state.",
+  "Inside jarvis run, the exact coach line proposes one reviewed English Coach practice session. Install and enable the pinned artifact first; fresh Coach approval, ordinary voice permissions and verified desktop observation remain separate.",
 ] as const;
 
 export const MODULE_NOTICE = "Configuration only. No module was launched. Enabled skills and approved capabilities grant no tool or provider consent; runtime authorization is still required.";
