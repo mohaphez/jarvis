@@ -10,6 +10,7 @@ export {
 export { FEED_CAPACITY } from "./feed.js";
 export {
   ConversationHost,
+  type CoachStartResult,
   type ConsentBoundCredentials,
   type ConversationDiagnostics,
   type ConversationEvent,

@@ -1,4 +1,4 @@
-import { parseProfile, type Profile, type ProviderDestination } from "@jarvis/configuration";
+import { destinationOf, parseProfile, type Profile, type ProviderDestination, sameDestination } from "@jarvis/configuration";
 import {
   type EndReason,
   type EngineState,
@@ -17,7 +17,7 @@ import {
   type VoiceUsage,
   type VoiceUsageOptions,
 } from "@jarvis/core";
-import { createVoiceProviderResolver, type Fetch, type LiveAttemptDiagnostics, type SecretReader } from "@jarvis/providers";
+import { CoachSession, type CoachConnection, createVoiceProviderResolver, type Fetch, type LiveAttemptDiagnostics, type SecretReader } from "@jarvis/providers";
 import { type ConsentPrompt, ConsentPolicy } from "@jarvis/security";
 import {
   armWakeObserved,
@@ -118,6 +118,8 @@ export type ConversationEvent =
 export type ConversationListener = (event: ConversationEvent) => void;
 
 export type HostStartResult = StartResult | { readonly accepted: false; readonly reason: "shut_down" };
+
+export type CoachStartResult = HostStartResult | { readonly accepted: false; readonly reason: "coach_unavailable" };
 
 /** Safe state for any client. No text, identifiers or credentials. */
 export interface ConversationStatus {
@@ -226,6 +228,7 @@ interface HostSession {
   readonly controls: PhraseControls;
   readonly wait: ReplyWait;
   readonly actions: ActionTurn | undefined;
+  coach?: { readonly connection: CoachConnection; readonly detach: () => void };
   /** This session reported a typed end of local speech. */
   speechBoundaries: boolean;
   /** When the engine's one local check-in began; only a later fresh turn may answer it. */
@@ -239,7 +242,8 @@ interface HostSession {
 /**
  * Voice conversation with zero modules: one profile, one voice route, local consent and
  * the session engine. An optional trusted owner callback reviews exact local-turn proposals.
- * No reasoning model, catalog, tool, job or tutor takes part.
+ * A separate explicit start may use one reviewed installed Coach selection. No reasoning
+ * model, catalog, tool or job takes part in that selection.
  *
  * Terminal, sockets, persistent configuration and key setup belong to the client (U1).
  */
@@ -249,6 +253,10 @@ export class ConversationHost {
   readonly #engine: SessionEngine;
   readonly #clock: MonotonicClock;
   readonly #clientAction: ConversationActionHandler | undefined;
+  readonly #liveProviders: boolean;
+  readonly #voiceDestination: ProviderDestination | null;
+  #startingCoach = false;
+  #pendingCoach: CoachConnection | undefined;
   readonly #diagnosticsEnabled: boolean;
   readonly #closeVoice: (() => Promise<void>) | undefined;
   readonly #voiceMetrics: (() => VoiceMetrics) | undefined;
@@ -281,6 +289,8 @@ export class ConversationHost {
       throw new TypeError("clientAction must be a trusted host callback");
     }
     this.#clientAction = options.providers.kind === "live" ? options.clientAction : undefined;
+    this.#liveProviders = options.providers.kind === "live";
+    this.#voiceDestination = destinationOf(profile.value, "voice");
     this.#diagnosticsEnabled = profile.value.diagnostics.enabled;
     this.consent = new ConsentPolicy({
       ...(options.consentPrompt === undefined ? {} : { prompt: options.consentPrompt }),
@@ -319,10 +329,13 @@ export class ConversationHost {
       };
       let nextAttempt = 0;
       providers = (destination) => {
+        const coach = this.#pendingCoach;
+        this.#pendingCoach = undefined;
         let owner: HostSession | undefined;
         let attemptId = 0;
         const resolver = createVoiceProviderResolver({
           ...settings,
+          ...(coach === undefined ? {} : { coach }),
           ...(this.#clientAction === undefined ? {} : {
             clientAction: (request) => {
               if (owner === undefined || !this.#isCurrent(owner) || this.#engine.state !== "active" ||
@@ -379,6 +392,41 @@ export class ConversationHost {
   start(): HostStartResult {
     this.#localVoice?.cancelCue();
     return this.#shutdown === undefined ? this.#engine.start() : { accepted: false, reason: "shut_down" };
+  }
+
+  /** Consume a fresh installed Coach selection for this start only, including any refusal. */
+  startCoach(selection: CoachSession): CoachStartResult {
+    if (!(selection instanceof CoachSession)) return { accepted: false, reason: "coach_unavailable" };
+    const coach = selection.claim();
+    if (coach === null) return { accepted: false, reason: "coach_unavailable" };
+    let retained = false;
+    if (this.#startingCoach || !this.#liveProviders || this.#voiceDestination === null ||
+        !sameDestination(coach.destination, this.#voiceDestination)) {
+      coach.close();
+      return { accepted: false, reason: "coach_unavailable" };
+    }
+    this.#startingCoach = true;
+    try {
+      this.#localVoice?.cancelCue();
+      if (this.#shutdown !== undefined) return { accepted: false, reason: "shut_down" };
+      this.#pendingCoach = coach;
+      const result = this.#engine.start();
+      const owner = this.#live;
+      if (result.accepted && owner?.id === result.session) {
+        const withdraw = (): void => {
+          if (this.#isCurrent(owner)) void this.#engine.stop();
+        };
+        owner.coach = { connection: coach, detach: () => { coach.signal.removeEventListener("abort", withdraw); } };
+        coach.signal.addEventListener("abort", withdraw, { once: true });
+        retained = true;
+        if (coach.signal.aborted || !coach.isCurrent()) withdraw();
+      }
+      return result;
+    } finally {
+      if (this.#pendingCoach === coach) this.#pendingCoach = undefined;
+      this.#startingCoach = false;
+      if (!retained) coach.close();
+    }
   }
 
   get startsExhausted(): boolean {
@@ -840,6 +888,8 @@ export class ConversationHost {
     this.#live = undefined;
     this.#feed.purge((queued) => queued.type === "transcript" && queued.session === session);
     if (owner !== undefined) {
+      owner.coach?.detach();
+      owner.coach?.connection.close();
       owner.actions?.close();
       owner.controls.clear();
       owner.wait.close(reason === "mute" ? "muted" : "ended");

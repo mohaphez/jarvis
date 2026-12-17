@@ -10,7 +10,8 @@ import {
 } from "@jarvis/core";
 
 import type { ClientActionHandler } from "./client-action.js";
-import { CLIENT_ACTION_INSTRUCTIONS, CONVERSATION_INSTRUCTIONS } from "./instructions.js";
+import { claimCoachConnection, type CoachConnection, currentCoach, reviewedCoachGuidance } from "./coach.js";
+import { CLIENT_ACTION_INSTRUCTIONS, coachInstructions, CONVERSATION_INSTRUCTIONS } from "./instructions.js";
 import { type DiagnosticsSink, LiveSession } from "./live-session.js";
 import { PeerProcess } from "./peer-process.js";
 import { type ResolvedRoute, resolveRoute } from "./routes.js";
@@ -36,6 +37,8 @@ export interface VoiceProviderOptions {
   readonly diagnostics?: DiagnosticsSink;
   /** Trusted local host only. Omit to keep plain conversation with no action proposals. */
   readonly clientAction?: ClientActionHandler;
+  /** One claimed explicit practice start. Never a saved or next-session default. */
+  readonly coach?: CoachConnection;
 }
 
 /**
@@ -57,6 +60,7 @@ export function createVoiceProviderResolver(options: VoiceProviderOptions): Voic
     clock: options.clock ?? systemClock,
     diagnostics: options.diagnostics,
     clientAction: options.clientAction,
+    coach: options.coach,
     nextAttempt: () => ++attempts,
   };
   return (destination) => {
@@ -71,6 +75,7 @@ interface LiveSettings {
   readonly clock: MonotonicClock;
   readonly diagnostics: DiagnosticsSink | undefined;
   readonly clientAction: ClientActionHandler | undefined;
+  readonly coach: CoachConnection | undefined;
   /** Numbers this resolver's attempts in call order, so a late report never replaces a newer one. */
   readonly nextAttempt: () => number;
 }
@@ -96,6 +101,7 @@ export class LiveVoiceProvider implements VoiceProvider {
    */
   async connect(request: VoiceConnectRequest): Promise<VoiceConnection> {
     const { clock } = this.#settings;
+    const coach = this.#settings.coach;
     const attempt = new AbortController();
     const abort = (): void => {
       attempt.abort();
@@ -103,6 +109,7 @@ export class LiveVoiceProvider implements VoiceProvider {
     // A function, not a narrowed property: callbacks may abort between any two steps.
     const aborted = (): boolean => attempt.signal.aborted;
     request.signal.addEventListener("abort", abort, { once: true });
+    coach?.signal.addEventListener("abort", abort, { once: true });
     const deadline = clock.setTimer(SESSION_BOUNDS.startMs, abort);
     if (request.signal.aborted) {
       abort();
@@ -111,8 +118,22 @@ export class LiveVoiceProvider implements VoiceProvider {
       request, clock, this.#settings.diagnostics, abort, this.#settings.nextAttempt(), this.#settings.clientAction,
     );
     let peer: PeerProcess | undefined;
+    const check = (): void => {
+      if (aborted() || (coach !== undefined && !currentCoach(coach, request.destination))) {
+        abort();
+        throw new Error("connection abandoned");
+      }
+    };
     try {
+      if (coach !== undefined && !claimCoachConnection(coach, request.destination)) throw new Error("Coach unavailable");
+      check();
+      const original = this.#settings.clientAction === undefined ? CONVERSATION_INSTRUCTIONS : CLIENT_ACTION_INSTRUCTIONS;
+      if (coach !== undefined) {
+        reviewedCoachGuidance(await guard(coach.readGuidance(attempt.signal), attempt.signal));
+        check();
+      }
       const secret = await guard(this.#readSecret(request.destination, attempt.signal, session), attempt.signal);
+      check();
       session.reached("credential");
       let offered: (sdp: string) => void = () => undefined;
       const offer = new Promise<string>((resolve) => {
@@ -137,23 +158,26 @@ export class LiveVoiceProvider implements VoiceProvider {
         },
       });
       const sdp = await guard(offer, attempt.signal);
+      check();
       session.reached("offer");
+      const guidance = coach === undefined ? undefined :
+        reviewedCoachGuidance(await guard(coach.readGuidance(attempt.signal), attempt.signal));
+      check();
+      const instructions = guidance === undefined ? original : coachInstructions(original, guidance);
+      check();
       // Fetch and the bounded body read both observe the attempt signal.
-      const result = await createSession(
+      const result = await guard(createSession(
         this.#settings.fetch,
         this.#resolved,
-        this.#settings.clientAction === undefined ? CONVERSATION_INSTRUCTIONS : CLIENT_ACTION_INSTRUCTIONS,
+        instructions,
         sdp,
         secret,
         attempt.signal,
         (status) => {
           session.signaled(status, null);
         },
-      );
-      if (aborted()) {
-        // Stopped, timed out or the peer failed meanwhile: that, not the request, ended it.
-        throw new Error("connection abandoned");
-      }
+      ), attempt.signal);
+      check();
       session.signaled(result.httpStatus, result.candidates);
       if (!result.ok) {
         session.settle(result.outcome);
@@ -169,10 +193,12 @@ export class LiveVoiceProvider implements VoiceProvider {
     } catch (error) {
       peer?.kill();
       session.abandon();
-      throw error instanceof Error ? error : new Error("connection failed");
+      throw coach !== undefined ? new Error("Coach session unavailable") :
+        error instanceof Error ? error : new Error("connection failed");
     } finally {
       deadline.cancel();
       request.signal.removeEventListener("abort", abort);
+      coach?.signal.removeEventListener("abort", abort);
     }
   }
 
@@ -197,6 +223,7 @@ export class LiveVoiceProvider implements VoiceProvider {
 function guard<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const onAbort = (): void => {
+      signal.removeEventListener("abort", onAbort);
       reject(new Error("aborted"));
     };
     signal.addEventListener("abort", onAbort, { once: true });
