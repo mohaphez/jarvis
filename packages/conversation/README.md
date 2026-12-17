@@ -4,8 +4,8 @@ Plain voice conversation for Jarvis with zero modules. The package composes the 
 (`@jarvis/core`), local voice (`@jarvis/voice`), voice provider routes (`@jarvis/providers`) and
 consent with consent-bound credentials (`@jarvis/security`). No reasoning model, catalog, tool,
 job or tutor takes part. The provider adapter's `CONVERSATION_INSTRUCTIONS` is the single
-conversation identity. It covers a brief introduction on first use or on request, English and
-Persian, patience through pauses and self-corrections, no spoken filler or backchannels, follow-ups
+conversation identity. It covers a brief introduction on first use or on request, the speaker's
+language and explicit switches where the model supports them, patience through pauses and self-corrections, no spoken filler or backchannels, follow-ups
 and plain refusals for browsing, accounts and actions.
 
 The client owns the terminal, control sockets, persistent configuration and key setup. In this
@@ -154,7 +154,7 @@ at-most-once claims. No production caller is connected yet.
     deadline. Only the first genuinely fresh user turn after that event may answer it; a phrase
     completing after the cue is not necessarily fresh. Every fresh turn outcome retires eligibility,
     including over-limit, unrecognized and non-ending-control turns. A complete "yes" or another
-    request continues. A complete unnegated "no" in English or Persian, "sleep", or silence at the
+    request continues. A complete supported [refusal](#supported-control-phrases), "sleep", or silence at the
     original deadline ends the session. Pre-cue or stale text, later unrelated "no", assistant text,
     negations and partial phrases never use this disconnect path. Text buffered before a later
     speech signal keeps its older origin: the new speech retires the cue but cannot make that prefix
@@ -192,13 +192,11 @@ at-most-once claims. No production caller is connected yet.
 - **Spoken controls:** user transcript text only, never assistant text.
   - A phrase completes 400 ms after its last fragment, once local speech has ended. Speech that
     resumes first extends the same phrase.
-  - The whole normalized phrase must equal one control phrase:
-    - sleep: "sleep", "go to sleep", "بخواب", "برو بخواب", "برو به خواب", "برو به حالت خواب";
-    - stop talking: "stop talking", "حرف نزن", "دیگه حرف نزن", "صحبت نکن", "دیگه صحبت نکن",
-      "ساکت شو".
+  - The whole normalized phrase must equal one [supported phrase](#supported-control-phrases).
   - A leading or trailing "Jarvis" or "please" (including "جارویس" and "لطفا") is ignored, as are
-    punctuation, case and Arabic letter variants.
-  - Negated, longer or partial phrases never match. A phrase over 96 characters or
+    punctuation, case and Arabic yeh/kaf variants. NFC normalization preserves script-significant
+    marks. Persian zero-width non-joiners separate words; other format and control characters refuse.
+  - Negated, longer or partial phrases never match. A phrase over 96 UTF-16 code units or
     32 fragments is never a control, so a burst cannot leave a control-shaped suffix.
   - Controls only reduce activity. No other action is ever taken from a transcript.
 - **Faults:**
@@ -218,6 +216,34 @@ at-most-once claims. No production caller is connected yet.
     reach anyone afterwards, or reach a replacement session.
 
 ## Limits
+
+### Supported control phrases
+
+These are local whole-phrase mappings, independent of the model's language abilities. They
+produce only English `sleep`, `stop-talking` or check-in refusal outcomes. Refusals disconnect
+only for the first fresh eligible answer to an active check-in. They grant no permission.
+
+| Language | Sleep | Stop talking | Check-in refusal |
+| --- | --- | --- | --- |
+| English | `sleep`, `go to sleep` | `stop talking` | `no`, `nope`, `nah`, `no thanks` |
+| Persian | `بخواب`, `برو بخواب`, `برو به خواب`, `برو به حالت خواب` | `حرف نزن`, `دیگه حرف نزن`, `صحبت نکن`, `دیگه صحبت نکن`, `ساکت شو` | `نه`, `نه ممنون`, `نه خیر`, `نه متشکرم` |
+| Spanish | `duerme` | `deja de hablar` | `no`, `no gracias` |
+| French | `va dormir` | `arrête de parler` | `non`, `non merci` |
+| German | `geh schlafen` | `hör auf zu sprechen` | `nein`, `nein danke` |
+| Italian | `vai a dormire` | `smetti di parlare` | `no`, `no grazie` |
+| Portuguese | `vá dormir` | `pare de falar` | `não`, `não obrigado` |
+| Arabic | `اذهب للنوم` | `توقف عن الكلام` | `لا`, `لا شكرا` |
+| Hindi | `सो जाओ` | `बोलना बंद करो` | `नहीं`, `नहीं धन्यवाद` |
+| Japanese | `寝て` | `話すのをやめて` | `いいえ` |
+| Mandarin Chinese | `进入睡眠` | `停止说话` | `不用了` |
+
+No fuzzy matching, substring search, translation call or language setting expands this table.
+Accents and vowel marks matter; unlisted synonyms, spellings and scripts refuse. Provider
+transcription and live language quality require separate verification. The CLI's pure
+[Timer proposal adapter](../../docs/milestones/voice-actions.md#spoken-timer-proposal-data)
+returns proposed data only and is not connected to production voice yet.
+
+### Runtime limitations
 
 An exhausted host cannot rearm wake, including after unmute. The last allowed conversation
 still runs until its normal end. Usage resets on a new host; no monetary total is available,

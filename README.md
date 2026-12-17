@@ -1,8 +1,8 @@
 # Jarvis
 
-Jarvis is a voice assistant for the Linux desktop that you talk to in English or Persian. Ask it something, follow up, interrupt it or tell it to stop, without reaching for the keyboard. Actions such as timers or lesson tools are meant to come later as modules you choose to install.
+Jarvis is a voice assistant for the Linux desktop. Conversation follows your language and explicit language switches where the selected model supports them. Local spoken controls use a [bounded list of exact phrases](packages/conversation/README.md#supported-control-phrases); model language support does not expand that list. The engine and terminal use English. Actions such as timers or lesson tools are meant to come later as modules you choose to install.
 
-**Early development.** The TypeScript terminal client supports plain voice conversation. Users have reported live calls and local microphone playback. Controlled checks use synthetic devices and providers. These observations do not establish wake accuracy, billing or reliability on other hardware. There is no installer or release yet.
+**Early development.** The TypeScript terminal client supports plain voice conversation. Users have reported live calls and local microphone playback. Controlled checks use synthetic devices and providers. These observations do not establish wake accuracy, billing or reliability on other hardware. A [local Linux x64 installer candidate](docs/milestones/linux-installation.md) exists; no release is published.
 
 ## A first conversation
 
