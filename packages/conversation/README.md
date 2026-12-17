@@ -3,8 +3,9 @@
 Plain voice conversation for Jarvis with zero modules. The package composes the session engine
 (`@jarvis/core`), local voice (`@jarvis/voice`), voice provider routes (`@jarvis/providers`) and
 consent with consent-bound credentials (`@jarvis/security`). A trusted owner can opt into exact
-completed-turn proposals through `clientAction`. No reasoning model, catalog, tool,
-job or tutor takes part. The provider adapter owns the shared conversation instructions.
+completed-turn proposals through `clientAction`. Plain starts use no reasoning model,
+catalog, tool, job or tutor. A separate explicit start can select one reviewed installed
+Coach. The provider adapter owns the shared conversation instructions.
 They cover a brief introduction on first use or on request, the speaker's
 language and explicit switches where the model supports them, patience through pauses and self-corrections, no spoken filler or backchannels, follow-ups
 and plain refusals for browsing, accounts and actions.
@@ -62,6 +63,33 @@ const host = new ConversationHost({
 
 The constructor throws a `TypeError` for an invalid profile and lets `VoiceError` from
 `createLinuxVoice` propagate.
+
+## One installed Coach session
+
+`host.startCoach(selection)` consumes one `CoachSession` returned by the CLI's
+[`openReviewedCoach`](../../apps/cli/src/coach/source.ts) adapter. The caller must own the
+profile lease, disclose the exact voice destination and installed Coach, and obtain fresh
+trusted owner approval for that practice session. Enabling the module, saved connection
+consent and spoken agreement cannot supply that approval. Abort the caller's authority on
+lock, withdrawal, loss of grant or shutdown, and close an unused selection.
+
+The installed source requires an absolute expiry in Unix milliseconds, at most 120 seconds
+away. That window includes preparation and the conversation. The returned capability can
+serve one explicit start only. It is consumed even if the host is busy, muted, exhausted,
+shut down, denied connection consent or interrupted before connecting. It cannot queue
+practice for a later ordinary, wake, concurrent or replacement start. Injected provider
+resolvers and mismatched destinations refuse it with `coach_unavailable`. The separate
+`CoachStartResult` also includes existing start refusal reasons; `start()` is unchanged.
+
+The live resolver captures the selection for that start before connection consent waits.
+The host attaches revocation to the resulting session and detaches it synchronously at
+invalidation. Disabling or changing the installed entry, tampering detected by verification,
+expiry and owner withdrawal end the selected session. A late callback cannot end its
+successor. Ordinary starts never read the module store and keep their original instructions.
+
+This is an embedding interface, not a terminal menu command. The owner terminal does not
+offer Coach selection yet. [The feature record](../../docs/milestones/english-coach.md)
+describes the pinned artifact, installation checks, caller contract and remaining evidence.
 
 ## Completed local-turn proposals
 

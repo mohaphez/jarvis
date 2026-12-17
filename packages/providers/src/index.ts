@@ -9,6 +9,7 @@ export {
   type CloseTermination,
 } from "./attempt.js";
 export { CONVERSATION_INSTRUCTIONS } from "./instructions.js";
+export { CoachSession, REVIEWED_COACH, type CoachConnection, type CoachSessionOptions } from "./coach.js";
 export {
   CLIENT_ACTION_LIMITS,
   type ClientActionHandler,

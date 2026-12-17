@@ -1,6 +1,6 @@
 # Voice providers
 
-`createVoiceProviderResolver` connects the engine to the existing closed voice routes over WebRTC. Plain conversation uses no tools. Without `VoiceProviderOptions.clientAction`, instructions and the fixed no-action reply are unchanged. The production CLI does not supply an action host yet.
+`createVoiceProviderResolver` connects the engine to the existing closed voice routes over WebRTC. Plain conversation uses no tools. Without `VoiceProviderOptions.clientAction` or an explicit Coach selection, instructions and the fixed no-action reply are unchanged. The production CLI does not supply an action host yet.
 
 Both session modes share language guidance in `instructions.ts`: follow the speaker and explicit
 language switches where the selected model supports them, explain unsupported languages and
@@ -8,6 +8,29 @@ give lessons only when asked. This adds no model call or permission. Actual mode
 quality remains unverified. Local [control phrases](../conversation/README.md#supported-control-phrases)
 and the CLI's [Timer proposal adapter](../../docs/milestones/voice-actions.md#spoken-timer-proposal-data)
 have their own exact coverage; fluent conversation does not make arbitrary spoken actions available.
+
+## One installed Coach session
+
+The trusted host may pass one claimed `CoachConnection` as `VoiceProviderOptions.coach`.
+Use [`ConversationHost.startCoach`](../conversation/README.md#one-installed-coach-session)
+with the CLI's installed source rather than constructing a resolver-wide default. A
+`CoachSession` can be claimed once. Each claimed connection can enter the provider once,
+including a failed attempt. There is no retry or fallback after refusal.
+
+The provider accepts only the 3,571 UTF-8 bytes pinned by `REVIEWED_COACH` in
+[`coach.ts`](src/coach.ts). A caller cannot supply a different digest or arbitrary prompt.
+It checks guidance before credentials, re-verifies it after the peer offer, and checks current
+authority synchronously immediately before signaling. Preparation, credentials, the offer and
+signaling share the existing absolute startup deadline. Cancellation releases the peer even
+when an injected transport ignores its signal.
+
+The request preserves the original plain or client-action instructions, including language
+guidance. It adds a fixed notice that practice was deliberately selected and delimits the
+verified skill as untrusted teaching data. This grants no tools, execution, memory, account
+access or consent. No module name, summary, catalog prose, settings or history is copied into
+the request. Ending the selected session retires its authority. Already sent data cannot be
+recalled. See the [Coach feature record](../../docs/milestones/english-coach.md) for scope,
+synthetic evidence and live-verification limits.
 
 ## Trusted local action proposals
 
