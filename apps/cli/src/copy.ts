@@ -11,7 +11,7 @@ import type { CheckFinding, VoiceErrorCode, VoiceFaultCode, VoiceFaultSource } f
  */
 
 export const INTRODUCTION =
-  "I'm Jarvis. I can answer questions and talk things through with you, in English or Persian. " +
+  "I'm Jarvis. I can answer questions and talk things through with you, in the languages your selected model supports. " +
   "I can't browse, sign in to accounts, set timers or take other actions in this version.";
 
 export const STATE_TEXT: Readonly<Record<EngineState, string>> = {

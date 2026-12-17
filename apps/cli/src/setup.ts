@@ -139,6 +139,9 @@ export async function setup(ports: CliPorts): Promise<number> {
         "Nothing is recorded on this computer.",
     );
     out.line();
+    if (!(await input.fresh())) {
+      return refused("Voice model saved. Key entry cancelled. Add one with: jarvis key set");
+    }
     out.write(`Store an API key for ${option.provider} / ${option.environment} in the system keyring now? [y/N] `);
     const answer = await input.next(AbortSignal.timeout(PROMPT_MS));
     if (answer.kind !== "line") {
@@ -181,6 +184,7 @@ async function chooseModel(ports: CliPorts, input: TerminalInput, profile: Profi
   const options = voiceRouteOptions();
   const current = profile.voice === null ? undefined : optionFor(routeId(profile.voice));
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    if (!(await input.fresh())) return undefined;
     ports.stdout.write(
       `Choose a voice model [1-${String(options.length)}]${current === undefined ? "" : " (Enter keeps the selected one)"}: `,
     );
@@ -215,6 +219,10 @@ async function saveVoice(
 
 /** Ask for the key without echo and store it. Never checks it with the provider. */
 async function storeKey(ports: CliPorts, input: TerminalInput, destination: ProviderDestination): Promise<boolean> {
+  if (!(await input.fresh())) {
+    ports.stdout.line("Cancelled. No key was stored.");
+    return false;
+  }
   // Hidden entry starts before the prompt is written: the prompt reaches the terminal on
   // another thread, so asking first would let keys typed right after it echo.
   const pending = input.secret(AbortSignal.timeout(PROMPT_MS), MAX_SECRET_BYTES);
