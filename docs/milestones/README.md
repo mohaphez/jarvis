@@ -6,6 +6,7 @@ Start here to change Jarvis. [CLI commands](../typescript-cli.md) describe the u
 
 | Feature | Status | Where to start |
 | --- | --- | --- |
+| Linux user installation | Local Linux x64 candidate with bundled Node, local update, rollback and profile-preserving uninstall. License clearance and clean-target release checks remain. | [Linux installation](linux-installation.md) |
 | Microphone checks and saved input levels | Implemented on Linux. Local playback and saving a level reported on one setup. | [Input levels](input-levels.md) |
 | External module management | Library only. Pinned local catalogs, private verified installation, explicit enablement and capability approval, update/rollback and synchronous active-handle invalidation. Synthetic evidence only; no production command, process launch or runtime grant. | [Module management](module-management.md) |
 | Echo control and speech detection | Implemented. Synthetic checks only for room and delay coverage. | [Echo control](echo-control.md) |
