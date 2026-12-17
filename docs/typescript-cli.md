@@ -11,6 +11,48 @@
 - Local microphone use, wake standby and each exact hosted destination have separate permission questions. Choose `once`, `process` (until Jarvis stops), `always` for that one scope, or `deny`. Legacy `yes` remains temporary. Only `always` is saved, and saved choices can be inspected and revoked.
 - Conversation text is shown in the terminal only when standard output is a terminal. It is never written to a file, pipe or log, and Jarvis keeps no recording.
 
+## Private reviewed memory
+
+Run `jarvis memory`, choose Memory in Home, or open Settings > Access and permissions > Memory.
+`jarvis memory help` explains access without opening a vault. Text, IDs, queries and options
+are refused as arguments. The interface stays English in every locale; note text can contain
+Unicode.
+
+Access starts off every visit. Choose Back to leave it off, or explicitly enable local access
+for this visit only. This grants no microphone, provider or module permission. Another owner
+of the same profile must close first. A private terminal and a supported local graphical
+session with Linux `gjs` are required. Lock then unlock the desktop once while the verification
+screen stays open, then choose Check again. Unsupported or stale observation has no override.
+After verification, a lock or observation failure ends the entire visit; unlocking does not
+resume it. Open a new visit and opt in again.
+
+Type a short summary privately, then review the exact action, ID, provenance, expiry and
+text. Summaries are at most 2,000 UTF-8 bytes. Entry is hidden and refuses controls or multiline
+paste. Ctrl-C/D ends access. Quoted JSON data preserves spaces and represents tabs, line breaks
+and directional controls with escapes. Terminal wrapping adds no stored line breaks. After
+the display, type the named action `SAVE`, `CORRECT` or `FORGET` at the fresh hidden prompt to
+approve; Enter goes back without changing anything. Questions expire after five minutes;
+an expired or interrupted review cannot approve a later change.
+
+Recent records and topic/source-day searches show a bounded list of IDs and source times,
+without every summary's text. Type a full exact ID deliberately to inspect it. Ambiguous
+matches are never selected automatically. More results means narrow the topic or source day;
+you can also inspect an older known ID directly. Source-day queries accept `today`, `yesterday`
+or `YYYY-MM-DD` in your system time zone; displayed source timestamps are UTC. Invalid or
+unreadable records are reported, never answered from cached text. A runtime without SQLite
+FTS5 cannot search topics but can still list, inspect and find by day. If an external edit
+conflicts with a review, inspect again before requesting a fresh change. An uncertain storage
+result is not retried automatically; close the visit and inspect the current Markdown first.
+
+Records are local plaintext Markdown in `<profile>.memory/` beside your private profile. The
+directory is owner-only and Jarvis does not encrypt it. Your OS account, backups, synced folders
+and external editors can retain readable copies. Terminal scrollback and screen capture can
+retain displayed notes. Forget removes the local record, not those copies. Closing access
+keeps stored records. Typed provenance identifies this local memory visit and its timestamp,
+not a recorded voice session or lesson. Nothing automatically saves, retrieves, exports,
+shares with a provider or remembers conversations or tutoring. See [Reviewed
+memory](milestones/reviewed-memory.md) for verified scope and remaining M4 release gates.
+
 ## Requirements
 
 - Linux on a little-endian computer, in a normal login session (`XDG_RUNTIME_DIR` set, owner-only).

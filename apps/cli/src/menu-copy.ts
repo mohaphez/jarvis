@@ -2,6 +2,8 @@ export const MENU_COPY = {
   home: "Jarvis | Home",
   settings: "Settings",
   modules: "Modules",
+  memory: "Memory",
+  memoryHelp: "Review your local notes in a separate private visit. Access starts off every time. Selecting Memory grants no access and never starts recording, a lesson, sharing or automatic recall.",
   modulesHelp: "Browse local catalogs and manage exact installed versions. Install, enable and capability approval are separate choices. No module is launched and no provider or tool permission is granted.",
   first: "First setup: choose a voice model. No key or permission is needed to choose.",
   saved: "Saved voice model",
