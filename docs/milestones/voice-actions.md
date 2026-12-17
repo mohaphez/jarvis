@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-M3/M5 capability, checked 17 December 2026 with synthetic data on Node 22.22.3 and Linux. An opt-in `ConversationHost` can propose one fresh, completed local-speech turn directly for owner review or match it to an explicit live client delegation. The production CLI's delegated path routes matched requests through the same reviewed installed Timer path as typed input; the direct callback requires trusted owner wiring. The pure proposal adapters still grant nothing. Exact local questions, desktop observation, independent grants and the runner remain separate authorities. Live provider delegation, physical speech and audible commentary remain NOT VERIFIED. Structured calls and Responses delegation remain unsupported.
+M3/M5 capability, checked 17 December 2026 with synthetic data on Node 22.22.3 and Linux. An opt-in `ConversationHost` can propose one fresh, completed local-speech turn directly for owner review or match it to an explicit live client delegation. The production CLI uses the direct callback for installed Timer and English Coach proposals. A spoken switch requires one separate terminal approval before the ordinary conversation ends. The pure proposal adapters still grant nothing. Exact local questions, desktop observation, independent grants and the runner remain separate authorities. Live provider delegation, physical speech and audible commentary remain NOT VERIFIED. Structured calls and Responses delegation remain unsupported.
 
 ## Entry points and ownership
 
@@ -81,12 +81,12 @@ the existing frozen `TimerProposal` shape, `{ seconds: string }`, or `null`. It 
 whole untrusted proposed phrase, at most 256 UTF-16 code units, with no control or format
 characters. It performs no I/O, dispatch, consent or transcript retention. The English
 [`parseTimerProposal`](../../apps/cli/src/timer/proposal.ts) remains authoritative for the
-canonical shape and duration of 1–45 seconds, including existing English number words.
+canonical shape and duration of 1–86,400 seconds, including English number words.
 Translated forms accept ASCII numeric durations only.
 
 | Language | Exact forms |
 | --- | --- |
-| English | Existing `set/start a timer for <duration> second(s)` and `set/start a <duration>-second timer` |
+| English | `Set a timer for one minute`, `Okay, timer for 55 second`, `Start a two-hour timer`, `Timer 30`. Seconds, minutes and hours are whole units. |
 | Spanish | `pon un temporizador de <number> segundo(s)`, `inicia un temporizador de <number> segundo(s)` |
 | French | `règle un minuteur de <number> seconde(s)`, `démarre un minuteur de <number> seconde(s)` |
 | German | `stelle einen timer auf <number> sekunde(n)`, `starte einen timer für <number> sekunde(n)` |
@@ -97,7 +97,7 @@ exists. Unsupported languages, mixed requests, quoted text, negation, signs, fra
 non-ASCII digits and other units refuse. A parser refusal means the host must offer trusted
 typed input or explain the supported form, never guess or dispatch.
 
-The trusted CLI host consumes the conversation host's matched-turn callback to
+The trusted CLI host consumes the conversation host's completed-turn callback to
 validate and freeze the exact operation, show the English canonical action in trusted terminal
 UI, obtain explicit owner approval and an independent grant, recheck lock and revocation,
 and use the existing executor once. Parsing a complete-looking fragment cannot prove intent.
@@ -108,8 +108,8 @@ nor sends transcript text to the installed module. Only the canonical duration r
 ### Production owner approval
 
 The [owner terminal](../typescript-cli.md#installed-timer-in-the-owner-terminal) supplies the
-matched callback only through its trusted in-process composition. It checks local session,
-provider session and delegation identities, refuses consumed or overlapping proposals, and
+local callback only through its trusted in-process composition. It checks the current session
+and cancellation signal, refuses consumed or overlapping proposals, and
 shares one operation path with typed Timer. Discovery needs its own fresh local permission.
 Exact execution approval and the separately chosen alert policy are bound to one new request
 and operation UUID. No transcript or spoken yes grants discovery or countdown permission.

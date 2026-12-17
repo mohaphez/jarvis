@@ -182,19 +182,19 @@ jarvis modules help
 jarvis modules catalog /absolute/catalog.json
 jarvis modules catalog /absolute/catalog.json --sha256 CATALOG_SHA256 --query timer
 jarvis modules browse /absolute/catalog.json --sha256 CATALOG_SHA256
-jarvis modules install-catalog /absolute/catalog.json timer 0.1.0 --sha256 CATALOG_SHA256
-jarvis modules inspect /absolute/timer-0.1.0.jmod
-jarvis modules inspect /absolute/timer-0.1.0.jmod --sha256 ARTIFACT_SHA256
-jarvis modules install /absolute/timer-0.1.0.jmod --sha256 ARTIFACT_SHA256
+jarvis modules install-catalog /absolute/catalog.json timer 0.2.0 --sha256 CATALOG_SHA256
+jarvis modules inspect /absolute/timer-0.2.0.jmod
+jarvis modules inspect /absolute/timer-0.2.0.jmod --sha256 ARTIFACT_SHA256
+jarvis modules install /absolute/timer-0.2.0.jmod --sha256 ARTIFACT_SHA256
 jarvis modules list
 jarvis modules status timer
-jarvis modules enable timer 0.1.0 --sha256 ARTIFACT_SHA256
-jarvis modules approve timer 0.1.0 timer --sha256 ARTIFACT_SHA256
-jarvis modules revoke timer 0.1.0 timer --sha256 ARTIFACT_SHA256
-jarvis modules disable timer 0.1.0 --sha256 ARTIFACT_SHA256
-jarvis modules update /absolute/timer-0.1.1.jmod --sha256 NEW_ARTIFACT_SHA256
-jarvis modules rollback /absolute/timer-0.1.0.jmod --sha256 ARTIFACT_SHA256
-jarvis modules remove timer 0.1.0 --sha256 ARTIFACT_SHA256
+jarvis modules enable timer 0.2.0 --sha256 ARTIFACT_SHA256
+jarvis modules approve timer 0.2.0 timer --sha256 ARTIFACT_SHA256
+jarvis modules revoke timer 0.2.0 timer --sha256 ARTIFACT_SHA256
+jarvis modules disable timer 0.2.0 --sha256 ARTIFACT_SHA256
+jarvis modules update /absolute/timer-0.2.1.jmod --sha256 NEW_ARTIFACT_SHA256
+jarvis modules rollback /absolute/timer-0.2.0.jmod --sha256 ARTIFACT_SHA256
+jarvis modules remove timer 0.2.0 --sha256 ARTIFACT_SHA256
 ```
 
 Replace the uppercase digest placeholders with the actual 64 lowercase hex characters.
@@ -393,7 +393,10 @@ Reasoning and job budgets are separate. See [voice usage](milestones/voice-usage
 
 ### English Coach
 
-Quit the running owner before changing modules. Obtain `english-coach-0.1.0.jmod`
+With staged starter files, `jarvis run` offers each missing package in the private terminal.
+Check its version, digest and requested access. Press `2` to configure it or Enter to skip.
+This never reinstates a disabled module or a revoked capability. To install manually,
+quit the running owner before changing modules. Obtain `english-coach-0.1.0.jmod`
 separately. Check the source and compare its digest with the [reviewed artifact](milestones/english-coach.md).
 Replace the example path and `ARTIFACT_SHA256` with the actual path and trusted digest:
 
@@ -407,8 +410,10 @@ jarvis modules status english-coach
 Coach is a skill, not an executable tool. It needs no capability grant.
 
 1. Select a voice model, then run `jarvis run` in a private terminal. Lock and unlock
-   the desktop once while Jarvis stays open. Wait until the owner is idle and unmuted.
-2. Type exactly `coach`. Review the version, digest and voice destination. To proceed,
+   the desktop once while Jarvis stays open.
+2. Type `coach` while idle or say “Start English Coach” in an ordinary conversation.
+   Approval of a spoken switch ends the current conversation and requests a new one.
+   Review the version, digest and voice destination. To proceed,
    type the requested word and fresh code. Press Enter at the prompt to decline.
 3. Ordinary microphone and hosted connection permissions still apply, including saved
    choices. Your provider receives the reviewed teaching instructions and normal voice
@@ -418,7 +423,7 @@ Coach is a skill, not an executable tool. It needs no capability grant.
    if your ordinary limits end the conversation sooner.
 
 Each practice session needs fresh approval. Enter at idle, `start` and wake always start
-ordinary conversation. No spoken or remote command selects Coach. Nothing automatically
+ordinary conversation. Speech can request review but cannot approve it. Nothing automatically
 retries a failed request. Live teaching quality and language support remain unverified.
 
 ### Installed Timer in the owner terminal
@@ -426,7 +431,7 @@ retries a failed request. Live teaching quality and language support remain unve
 After selecting a supported voice model, run `jarvis run`. A typed `timer 30` works without
 a provider key, microphone permission or an open conversation. Timer must first be installed
 from the independently reviewed pinned artifact, enabled and approved for its exact local
-`timer` capability using the [module commands](#external-modules). Configuration grants no permission
+`timer` capability using starter setup or the [module commands](#external-modules). Configuration grants no permission
 to execute it. Other modules are not execution choices here.
 
 Local actions and private job history start denied. Keep Jarvis open, lock and unlock your
@@ -434,7 +439,8 @@ local graphical desktop once to establish the observer. The Linux `gjs` helper a
 local session are required. Missing, stale, changed or failed observations deny access; there
 is no override. Plain conversation remains usable. Restart Jarvis after an observer failure.
 
-`timer <seconds>` accepts 1 through 45 seconds using the shared Timer duration parser. Jarvis
+Use `timer 55`, `timer 2 minutes` or `timer 1 hour`. Timer 0.2.0 accepts whole durations
+from 1 second to 24 hours. Jarvis
 first asks whether it may discover the installed reviewed Timer in the Linux sandbox. Discovery
 checks the exact artifact and tool fingerprint; it does not start a countdown. A separate
 question shows the exact canonical seconds, module, version, tool, capability, local destination,
@@ -455,8 +461,8 @@ The alert question defaults off. Explicitly choose `silent` with its code to con
 alerts, or `alerts` with its code to allow one generic notice and one nonverbal cue for this
 operation, including after voice closes. An unknown answer, timeout, withdrawal or failed
 display cancels the pending countdown permission. Nothing is saved as a persistent grant.
-Jarvis re-verifies the installation after these choices and refuses if the remaining 60-second
-absolute budget cannot fit the duration. Source setup and approval consume that same budget.
+Jarvis re-verifies the installation after these choices. Setup and approval share a short
+deadline separate from the requested countdown. Longer timers do not extend voice sessions.
 
 The countdown runs independently after its durable claim. Saying sleep or typing stop ends
 only voice. `jobs cancel <job-id>`, lock, lost authority and quit cancel the job. A start
@@ -465,8 +471,8 @@ the same job. An uncertain outcome is never retried and can block another Timer.
 Timer reconciliation service. Normal completion allows a new explicit request with a fresh
 source. Restart never resumes work or replays notices.
 
-For spoken Timer proposals, the live provider must supply a matched delegation for the fresh
-completed local-speech turn. Supported whole phrases are documented in [voice actions](milestones/voice-actions.md#spoken-timer-proposal-data).
+Say “Set a timer for one minute” or “Timer for 55 seconds”. Jarvis checks the completed
+local speech turn without waiting for a provider tool call. See [voice actions](milestones/voice-actions.md#spoken-timer-proposal-data).
 Partial phrases, unsupported languages, negation, overlapping requests and speech-only yes
 cannot grant permission. English terminal questions remain the same in every locale. Ordinary
 conversation does not launch a module. Ending voice during approval withdraws it; ending voice

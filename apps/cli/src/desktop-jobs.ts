@@ -31,9 +31,9 @@ export class DesktopJobs {
 
   guidance(): string {
     const reason = this.#observer.sample().reason;
-    if (reason === "unlocked" && this.available()) return "Local actions and private job history are available. Type timer 30 or jobs help.";
+    if (reason === "unlocked" && this.available()) return "Desktop verified. Type jobs help for private history.";
     if (reason === "starting" || reason === "verification_required" || reason === "locked" || reason === "changed") {
-      return "Local actions and job history are locked. Lock then unlock this graphical desktop once while Jarvis stays open to verify observation. Plain conversation remains available.";
+      return "To use local modules and job history, lock and unlock this desktop once with Jarvis open. You can talk without unlocking modules.";
     }
     return "Local actions and job history are unavailable. A verified local graphical session and the Linux gjs lock helper are required. Check your desktop setup, then restart Jarvis; there is no override. Plain conversation remains available.";
   }

@@ -25,8 +25,8 @@ withdraw pending questions and output authority synchronously. Sources and check
 writers drain before the profile owner releases. Plain voice does not depend on local execution.
 
 [`TimerOwner`](../../apps/cli/src/timer/owner.ts) owns the current operation and the exclusive
-writer handoff. Typed `timer <seconds>` and matched spoken proposals share it. The CLI's
-existing pure parsers supply only canonical durations from 1 through 45 seconds. The shared
+writer handoff. Typed `timer <duration>` and fresh completed speech proposals share it. The CLI's
+parsers convert seconds, minutes and hours to 1 through 86,400 canonical seconds. The shared
 module store locator resolves the private installed source under the existing owner lease.
 No operation is selected by shell arguments, the control socket, model-written commands,
 catalog descriptions or module text. Read [the command journey](../typescript-cli.md#installed-timer-in-the-owner-terminal)
@@ -39,7 +39,7 @@ pin and fingerprint in [source.ts](../../apps/cli/src/timer/source.ts), without 
 those rules here. The exact frozen intent shows module/tool version, local capability,
 canonical arguments, limits, retention and cancellation. Source re-verification runs after
 owner choices and before approval returns true; elapsed approval time must leave room for
-the countdown inside the same absolute 60-second budget. No per-frame verification or polling
+the countdown inside its duration plus a 60-second margin. No per-frame verification or polling
 is added. An uncertain claim is never retried or reset.
 
 The owner retains one line receiver, one question and the existing fresh-input barrier and
@@ -639,8 +639,9 @@ Corrupt/unsafe/oversized storage is an error, never an empty history. A running 
 deadline cannot extend on wall-clock rollback; reopening below persisted time is refused.
 
 Bounds: four active reservations, eight unsettled callbacks including abandoned approvals/work,
-32 retained records/reservations, one operation per job, 60 seconds maximum runtime, 16 input
-fields, 4 KiB input JSON, 4 KiB UTF-8 result text, 256 KiB checkpoint, 24-hour content retention,
+32 retained records/reservations, one operation per job, a 60-second default timeout (the approved
+Timer separately budgets the countdown plus bounded overhead), 16 input
+fields, 4 KiB input JSON, 4 KiB UTF-8 result text, 256 KiB checkpoint, up to 24 hours plus one minute of content retention,
 seven-day metadata retention and 64 queued writer operations plus one shared mandatory slot.
 That slot coalesces cancellation, expiry, settlement, retention sweeps and shutdown while public
 requests fill the queue. Each bounded live job holds at most one pending terminal transition.

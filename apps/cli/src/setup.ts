@@ -156,14 +156,14 @@ export async function setup(ports: CliPorts): Promise<number> {
       return refused("Voice model saved, but no key was stored. Try again with: jarvis key set");
     }
     out.line();
-    out.line("Next: run `jarvis run`, then press Enter to talk.");
+    out.line("Next: run `jarvis run`. Review any optional modules, then press Enter to talk.");
     return 0;
   });
 }
 
 function modelLines(profile: Profile): string[] {
   const selected = profile.voice;
-  const lines = ["Voice models (conversation only: no tools, browsing or account access):"];
+  const lines = ["Voice models (local modules are managed separately):"];
   voiceRouteOptions().forEach((option, index) => {
     const mark = selected !== null && routeId(selected) === routeId(option) ? "  (selected)" : "";
     lines.push(`  ${String(index + 1)}. ${routeLabel(option)}: ${EVIDENCE_TEXT[option.capabilities.conversation]}${mark}`);

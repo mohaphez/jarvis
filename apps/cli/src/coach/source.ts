@@ -31,6 +31,11 @@ function reviewed(store: ModuleStore, record: InstalledModule): ActiveModule | n
     ? active : null;
 }
 
+export async function coachAvailable(store: ModuleStore): Promise<boolean> {
+  const record = await store.verify(REVIEWED_COACH.id);
+  return record.ok && reviewed(store, record.value) !== null;
+}
+
 /** The store has no cancellation argument. Stop waiting without using any late result. */
 async function verifyInstallation(store: ModuleStore, signal: AbortSignal): Promise<Result<InstalledModule> | null> {
   if (signal.aborted) return null;

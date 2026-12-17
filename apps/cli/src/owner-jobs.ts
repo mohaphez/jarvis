@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import {
   INDEPENDENT_JOB_LIMITS,
+  JOB_LIMITS,
   IndependentJobError,
   IndependentJobRunner,
   isReconcilable,
@@ -34,8 +35,8 @@ import type { JobHostChange, TrustedJobHost, TrustedJobNotices } from "./ports.j
  */
 const LOOKUP = Object.freeze({
   label: "lookup",
-  runMs: INDEPENDENT_JOB_LIMITS.maxTimeoutMs,
-  contentMs: INDEPENDENT_JOB_LIMITS.maxContentMs,
+  runMs: JOB_LIMITS.maxTimeoutMs,
+  contentMs: 24 * 60 * 60 * 1000,
   metadataMs: INDEPENDENT_JOB_LIMITS.maxMetadataMs,
   resultBytes: 1024,
 });
@@ -266,9 +267,12 @@ export class OwnerJobs {
   }
 
   guidance(): readonly string[] {
-    return this.#timer === undefined ? [] : ["  timer <seconds>  Propose one installed, approved local Timer, 1 through 45 seconds.",
-      "  No provider key or conversation is needed for a typed Timer. Module installation, enablement and capability approval remain separate.",
-      (this.#host as DesktopJobs).guidance()];
+    return this.#timer === undefined ? [] : [(this.#host as DesktopJobs).guidance()];
+  }
+
+  localProposal(seconds: string, signal: AbortSignal): void {
+    if (this.#busy || !this.#terminal.disclosable()) { this.#terminal.line(JOB_TEXT.busy); return; }
+    this.#timer?.localProposal(seconds, signal);
   }
 
   timerCommand(text: string): void {
@@ -518,6 +522,9 @@ export class OwnerJobs {
     }
     if (change === "changed") {
       this.withdrawQuestion();
+      if (this.#timer !== undefined && this.#terminal.disclosable() && this.#available()) {
+        this.#terminal.line("Desktop verified. Local requests are ready for review.");
+      }
       this.noticeOpportunity();
       return;
     }
@@ -1073,6 +1080,8 @@ function resultLines(result: IndependentRetainedResult): string[] {
 
 function duration(ms: number): string {
   const hours = Math.floor(ms / HOUR_MS);
+  if (ms % HOUR_MS === 60_000) return `${String(hours)} hours and 1 minute`;
+  if (ms % HOUR_MS !== 0) return `${String(ms / 1000)} seconds`;
   return hours % 24 === 0 && hours >= 48 ? `${String(hours / 24)} days` : `${String(hours)} hours`;
 }
 

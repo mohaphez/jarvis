@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { dirname, resolve } from "node:path";
 import { observeDesktopLock, SecretServiceCredentials } from "@jarvis/security";
 
 import { runCli } from "./cli.js";
@@ -9,6 +10,7 @@ import { TerminalOutput } from "./output.js";
 const FLUSH_MS = 1_000;
 
 const stdout = new TerminalOutput(process.stdout);
+const runtime = dirname(process.execPath);
 const stderr = new TerminalOutput(process.stderr);
 let stdin: TerminalInput | undefined;
 const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -19,6 +21,8 @@ for (const signal of signals) process.on(signal, onSignal);
 // than the XDG/HOME locations and the D-Bus session the keyring uses.
 const code = await runCli(process.argv.slice(2), {
   environment: process.env,
+  ...(/\/share\/jarvis\/versions\/[a-zA-Z0-9._-]+\/runtime$/u.test(runtime)
+    ? { starterDirectory: resolve(runtime, "../../../../../beta-2") } : {}),
   stdout,
   stderr,
   stdin: () => {

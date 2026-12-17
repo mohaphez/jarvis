@@ -9,6 +9,10 @@ interface, setup, help, consent and diagnostics remain English in every locale. 
 language selector, interface language flag or locale detection. See the
 [CLI guide](../typescript-cli.md#first-use).
 
+Setup distinguishes the selected voice model from optional local modules. The installed
+owner offers staged packages before opening voice and reports when desktop verification
+allows review. This status grants no permission to run a tool or start a lesson.
+
 This is the terminal portion of [M6](../DEFINITION_OF_DONE.md#m6-desktop), not completion of
 that gate. There is no tray, device readiness guarantee, monetary estimate, new module,
 memory control or installer in this change. Settings can request wake options and limits

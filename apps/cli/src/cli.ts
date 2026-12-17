@@ -35,11 +35,12 @@ const RUN_OPTIONS = new Set(["standby", "wake-models", "wake-threshold", "idle-s
 
 const HELP = [
   "Jarvis: a voice assistant for the Linux terminal. Conversation languages depend on the selected model.",
-  "Inside jarvis run, type timer 30 for a 30-second countdown or jobs help for private history.",
+  "Run jarvis run and press 2 for each starter module you want. Enter skips it.",
+  "Say ‘Set a timer for one minute’ or type timer 55. Type jobs help for private history.",
   "Both require a verified unlocked desktop. Typed Timer needs no provider key.",
-  "Install and enable the reviewed Timer, then approve its local capability. Choose 1 to 45 seconds.",
+  "Timer accepts 1 second to 24 hours. Install, enable and approve its local capability first.",
   "Confirm each operation locally with a fresh code. Alerts are optional for that countdown only.",
-  "For English practice, install and enable English Coach. Inside jarvis run, type coach.",
+  "For English practice, enable English Coach. Say ‘Start English Coach’ or type coach while idle.",
   "Each session needs a verified desktop, fresh Coach approval and ordinary voice permissions.",
   "",
   "Usage: jarvis <command>",

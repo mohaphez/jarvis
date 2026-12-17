@@ -9,7 +9,6 @@ import { confirmChange, trustedTerminal } from "./actions.js";
 import { isSha256 } from "./input.js";
 import { identity, moduleFailure, say } from "./view.js";
 
-/** Caller holds the validated profile's ownership lock throughout this local setup. */
 export async function offerStarterModules(ports: CliPorts, storePath: string, directory: string, pins: readonly ArtifactPin[]): Promise<void> {
   if (!trustedTerminal(ports) || !safePath(directory) || !safePath(storePath) || pins.length > 32) return;
   const sidecar = await lstat(directory).catch(() => undefined);
@@ -53,11 +52,12 @@ export async function offerStarterModules(ports: CliPorts, storePath: string, di
     }
     const root = await lstat(storePath).catch(() => undefined);
     if (root === undefined || !root.isDirectory() || root.isSymbolicLink()) return;
-    const review = `Set up ${timer ? "Timer" : "English Coach"}?\n${identity(pin)}\nInstall this exact local package and enable its skills.${timer
-      ? "\nApprove only capability: timer [local]. It exposes the local countdown tool. Every later Timer job still needs its own owner review and runtime permission."
-      : "\nNo capabilities are requested. Coach practice still needs its separate session review."}\nNo provider, microphone, speaker, network or paid permission is granted. Nothing runs now.\nA digest identifies bytes, not publisher trust.\nPress Enter to skip this module.`;
+    const review = `Set up ${timer ? "Timer" : "English Coach"}?\n${identity(pin)}\n${timer
+      ? "Install and enable Timer. Approve only timer [local]. Each countdown still needs your approval."
+      : "Install and enable English Coach. No capabilities requested. Review each lesson separately."}\nOnly accept a package you trust. Press Enter to skip.`;
     if (!(await confirmChange(ports, review))) {
-      say(ports, "Skipped. No starter module change was requested.");
+      if (ports.stdin().closed) return;
+      say(ports, "Skipped.");
       continue;
     }
     const currentStore = store;
@@ -84,7 +84,7 @@ export async function offerStarterModules(ports: CliPorts, storePath: string, di
       const approved = await store.approve(pin.module, "timer", pin.sha256);
       if (!approved.ok) { moduleFailure(ports, approved.error.code); stopped(ports, pin); continue; }
     }
-    say(ports, `${timer ? "Timer" : "English Coach"} configured. No module was launched and no provider permission was granted.`);
+    say(ports, `${timer ? "Timer" : "English Coach"} configured.`);
   }
 }
 

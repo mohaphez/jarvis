@@ -142,7 +142,8 @@ Timer 0.2.0 was checked on 17 December 2026 on Linux x64 and Node 22.22.3:
 | New artifact and schema discovery in the real sandbox | Timer 0.2.0 matched the exported artifact digest and normalized schema fingerprint. Default discovery still bound a 60-second call; the explicit 61-second source limit remained separate. | PASS, synthetic software |
 | Exact approved one-second request | One correlated start and exact elapsed receipt; saved success was visible after roughly 1.5 seconds. Duplicate reservation and reopening history caused no additional call. | PASS, synthetic software |
 | Scoped builds, lint and typechecks | SDK, agents, MCP and CLI checks passed. No repository tests changed. Every disposable profile was removed and every launched sandbox exited. | PASS, local software |
-| One-minute integrated owner, full 24-hour countdown and physical speech or alerts | Not exercised by the short process journey. | NOT VERIFIED |
+| Installed owner, simulated desktop, real external Timer | `timer one minute` requested exactly 60 seconds. After fresh local approvals, the sandboxed Timer completed in 60.09 seconds and the owner saved the result. | PASS, silent software run |
+| Full 24-hour countdown and physical speech or alerts | Not exercised by the short process journey. | NOT VERIFIED |
 
 To reproduce the bounded process check, pack the external Timer 0.2.0 source with the
 current CLI and compare its digest with `REVIEWED_TIMER`. Install it into a disposable

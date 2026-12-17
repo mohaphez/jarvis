@@ -79,6 +79,7 @@ export type TrustedJobHost = TrustedJobSource & {
  * of them; offline journeys construct other ports in their own runner and call `runCli`.
  */
 export interface CliPorts {
+  readonly starterDirectory?: string;
   /** Read for HOME, XDG_CONFIG_HOME and XDG_RUNTIME_DIR. */
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly stdout: TerminalOutput;

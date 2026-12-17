@@ -88,7 +88,12 @@ export async function confirmChange(ports: CliPorts, review: string): Promise<bo
   const prompt = menuText(`${review}\n${MODULE_NOTICE}\nPress 2 to confirm this exact change. Any other key cancels. Expires in 30 seconds.`, ports.stdout.columns);
   if (ports.stdout.writeNow(prompt) !== "written") return false;
   ports.stdout.write("\u001b[?2004h");
-  try { return await ports.stdin().menuKey(signal) === 2 && !signal.aborted; }
+  try {
+    const input = ports.stdin();
+    const key = await input.menuKey(signal);
+    if (key === "end" && !signal.aborted) input.close();
+    return key === 2 && !signal.aborted;
+  }
   finally { ports.stdout.write("\u001b[?2004l"); }
 }
 

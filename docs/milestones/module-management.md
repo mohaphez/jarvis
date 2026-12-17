@@ -17,8 +17,9 @@ M7 and M8 support library and terminal manager, checked December 17, 2026 with s
 
 [`offerStarterModules`](../../apps/cli/src/modules/starter.ts) accepts the caller's validated,
 owned profile store path, an absolute staged directory and reviewed artifact pins. The owner
-terminal must call it while holding profile ownership. This helper is available for that
-integration; it does not itself add a command or change startup wiring.
+terminal calls it under the profile lease before voice startup. The installed Linux runtime
+looks for `beta-2/<module>-<version>.jmod` under its installation prefix. The engine pins
+Timer 0.2.0 and English Coach 0.1.0 independently of any catalog. No network lookup runs.
 
 For a missing Timer or English Coach, it offers one English review with the exact id, version
 and full digest. A fresh `2` installs and enables that package. Timer also approves only its
@@ -37,9 +38,10 @@ the sequence is not an atomic transaction and is never automatically retried.
 A disposable real-terminal journey with the supplied Timer and Coach 0.1.0 artifacts verified
 skip, explicit configuration, a quiet repeat and preservation of a revoked Timer approval.
 A separate non-TTY run and missing-sidecar check verified that no store was created. CLI
-build, lint and type checking passed on Node 22.22.3. Startup integration, changed-input
-refusals in this helper and physical use are NOT VERIFIED by this focused journey. No new
-repository tests were added.
+build, lint and type checking passed on Node 22.22.3. A separate disposable installation
+configured Timer 0.2.0 and Coach 0.1.0 at startup with simulated desktop events. The real
+sandboxed one-minute countdown completed in 60.09 seconds and saved its result. Live speech,
+physical desktop observation and audio remain unverified.
 
 The lifecycle is absent, installed disabled, enabled, and removed. An incompatible or damaged installation is never active. Installation, update and rollback leave the module disabled with no approvals. Enabling exposes bounded untrusted skills. Approving a capability against the exact artifact digest exposes only that capability's declared tools. It does not authorize an invocation. [Permission rules](../security/permission-model.md) still govern every call.
 

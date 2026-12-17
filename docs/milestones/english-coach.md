@@ -3,8 +3,8 @@
 ## Status and scope
 
 M8, checked 17 December 2026. A trusted embedding host can select the installed English
-Coach for one explicitly approved practice conversation. Inside `jarvis run`, type the exact
-line `coach` to propose it. Synthetic compiled journeys cover installation, the owner terminal,
+Coach for one explicitly approved practice conversation. Inside `jarvis run`, type `coach`
+while idle or say “Start English Coach” to propose it. Synthetic compiled journeys cover installation, the owner terminal,
 the host lifecycle and the exact signaling request. Live tutoring, model adherence, pronunciation feedback, audio
 quality and actual provider support are NOT VERIFIED. This does not pass the
 [M8 tutor or M11 release gates](../DEFINITION_OF_DONE.md).
@@ -17,13 +17,17 @@ model's support, with no special language mode.
 ## Entry points and ownership
 
 The [`owner terminal`](../../apps/cli/src/owner.ts) accepts `coach` only from its existing
-local input receiver. It takes no arguments and has no socket or spoken equivalent. Enter,
+local input receiver. It takes no arguments and has no socket equivalent. A fresh completed
+speech turn can instead propose a switch. The existing session stays open during review.
+New speech, session loss or withdrawal invalidates the pending proposal. After terminal
+approval and installation verification, the owner ends that session before requesting the
+new one. A question about English or ordinary practice does not request the switch. Enter,
 `start` and wake remain ordinary conversations. Quit Jarvis before using the
 [module manager](../typescript-cli.md#external-modules) to install and enable the exact
 reviewed artifact. `jarvis modules status english-coach` shows its installed identity.
 Installation and enablement alone never approve a practice conversation.
 
-Coach requires the current private terminal, an idle unmuted owner, remaining voice starts
+Coach requires the current private terminal, an unmuted owner, remaining voice starts
 and the process's existing [verified desktop observation](desktop-lock.md). Lock and unlock
 the graphical desktop once while Jarvis remains open. Unsupported or stale observation
 refuses practice without changing ordinary conversation availability. There is no override.

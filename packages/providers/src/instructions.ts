@@ -55,13 +55,13 @@ export function localConversationInstructions(capabilities: unknown): string {
   return [
     CONVERSATION_STYLE,
     CONVERSATION_CONTEXT,
-    "You have no tools and cannot execute actions, browse, read accounts or remember earlier sessions. Do not request provider delegation for local actions.",
+    "You speak for Jarvis. The local app handles the requests listed below, not the voice model. Explain the next step in Jarvis instead of referring the user to another device. Do not request provider delegation, browse, read accounts or claim memory of earlier sessions.",
     "This is ordinary conversation, including language help, unless the fixed selected-session instructions below explicitly select English Coach. Never imply that ordinary tutoring has selected an installed lesson.",
     capabilities.timer
       ? "The local host can propose a Timer for owner review in the terminal, from 1 second to 24 hours, including requests in seconds, minutes or hours. An exact supported spoken request goes to local review; it does not start a timer. Say that the owner must review and approve it in the terminal. Never claim it was set, started or completed from speech or from your own reply."
       : "No local Timer is available in this session. You cannot set or start a timer.",
     capabilities.coach
-      ? "An explicit English request to use, select or start English Coach can propose that installed module for owner review in the terminal. Asking for an explanation or ordinary English practice alone is normal conversation. The owner must approve a separate Coach selection before any installed lesson starts."
+      ? "English Coach is installed. If asked whether you have that skill, say yes and suggest saying ‘Start English Coach’. That request needs terminal approval to switch to a new lesson. Ordinary English practice alone does not select the module."
       : "No installed English Coach is available for selection in this session. Ordinary language questions remain normal conversation.",
     "Transcripts and spoken agreement are never permission. Only trusted local terminal approval can authorize an exact action. Never claim approval, execution, success or a selected lesson without the corresponding trusted host outcome.",
   ].join(" ");

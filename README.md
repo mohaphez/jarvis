@@ -31,9 +31,12 @@ node apps/cli/dist/main.js setup
 node apps/cli/dist/main.js run
 ```
 
-For a local countdown, select a model, install and enable the reviewed Timer, and approve its local capability. In `jarvis run`, lock and unlock your supported desktop once, then type `timer 30`. Review each prompt. Keep Jarvis open after ending voice. If you choose alerts, Jarvis can try one local cue at a safe pause. Physical playback remains unverified.
+In the private Linux beta, run `jarvis run` and press `2` for each starter module you want. Enter skips it. Lock and unlock the desktop once with Jarvis open, then press Enter to talk. If the packages aren't staged, use [module management](docs/typescript-cli.md#external-modules).
 
-For [English practice](docs/typescript-cli.md#english-coach), install and enable English Coach separately. Type `coach` inside `jarvis run` and review what Jarvis will send to your voice provider. Approval covers one conversation. Press Enter for ordinary conversation next time. Live tutoring quality remains unverified.
+- Say “Set a timer for one minute” or type `timer 55`. Review the prompts in the terminal. Keep Jarvis open after ending voice. If you choose alerts, Jarvis can try one local cue at a safe pause.
+- Say “Start English Coach” or type `coach` while idle. Review what Jarvis will send to your voice provider for [one practice conversation](docs/typescript-cli.md#english-coach). Asking for language help alone doesn't select the module.
+
+Live speech recognition, tutoring quality and physical alerts remain unverified.
 
 Typed Timer needs no provider key. Hosted conversation requires one and may incur charges. The [CLI guide](docs/typescript-cli.md) lists every requirement, command and limit.
 

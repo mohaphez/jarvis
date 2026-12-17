@@ -8,8 +8,8 @@ import {
   type ProviderSelection,
   SESSION_LIMITS,
 } from "@jarvis/configuration";
-import { ConversationHost, type ConversationActionRequest, type ConversationStatus } from "@jarvis/conversation";
-import type { ClientActionResult, CoachSession } from "@jarvis/providers";
+import { ConversationHost, type ConversationStatus, type LocalProposalHandler } from "@jarvis/conversation";
+import type { CoachSession, LocalCapabilities } from "@jarvis/providers";
 import { ModuleStore } from "@jarvis/modules";
 import { effectiveVoiceLimits, type EndReason, validateVoiceUsageOptions, type VoiceUsageOptions } from "@jarvis/core";
 import { REVIEWED_COACH, voiceCapabilitiesFor } from "@jarvis/providers";
@@ -38,7 +38,10 @@ import { Screen, type CheckInCue } from "./screen.js";
 import { limitLine } from "./usage.js";
 import { DesktopJobs } from "./desktop-jobs.js";
 import { moduleStorePath } from "./modules/store.js";
-import { openReviewedCoach } from "./coach/source.js";
+import { coachAvailable, openReviewedCoach } from "./coach/source.js";
+import { offerStarterModules } from "./modules/starter.js";
+import { parseSpokenTimerProposal } from "./spoken-action.js";
+import { REVIEWED_TIMER } from "./timer/source.js";
 
 export interface RunOptions extends VoiceUsageOptions {
   /** Arm local wake detection at start. Needs `wakeModels`. */
@@ -73,7 +76,10 @@ interface PendingUsageRead {
   draining: boolean;
 }
 
+type SpokenOrigin = Pick<Parameters<LocalProposalHandler>[0], "session" | "signal">;
+
 interface CoachRequest {
+  origin: SpokenOrigin | undefined;
   readonly abort: AbortController;
   readonly expiresAt: number;
   approved: boolean;
@@ -154,6 +160,11 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
       ports.stderr.line(REFUSAL_TEXT.provider_unavailable);
       return 1;
     }
+    if (ports.starterDirectory !== undefined && ports.jobs === undefined && ports.stdout.privateTerminal && ports.stderr.privateTerminal) {
+      const pins = [REVIEWED_TIMER, REVIEWED_COACH].map(({ id, version, sha256 }) => ({ module: id, version, sha256 }));
+      await offerStarterModules({ ...ports, stdin: () => input }, moduleStorePath(location), ports.starterDirectory, pins);
+      if (input.closed || !(await input.fresh())) return 1;
+    }
     const permissions = await PermissionStore.open(location.permissions);
     if (!permissions.readable) {
       ports.stderr.line("Saved permissions are unsafe or invalid. Jarvis will ask, but cannot save an always choice.");
@@ -217,7 +228,7 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
         : readySource;
     let host: ConversationHost;
     try {
-      const actionsAvailable = await owner.supportsVoiceActions();
+      const capabilities = await owner.localCapabilities();
       host = new ConversationHost({
         profile: effectiveProfile,
         voice: voiceSource,
@@ -226,7 +237,7 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
         savedConnections: permissions.connections,
         authorizeWakeConversation: () => owner.authorizeWakeConversation(),
         checkIn: options.checkIn ?? false,
-        ...(actionsAvailable ? { clientAction: (request: ConversationActionRequest) => owner.clientAction(request) } : {}),
+        ...(desktop === undefined ? {} : { localCapabilities: capabilities, localProposal: owner.localProposal }),
         ...(options.maxStarts === undefined ? {} : { maxStarts: options.maxStarts }),
         ...(options.maxSessionSeconds === undefined ? {} : { maxSessionSeconds: options.maxSessionSeconds }),
       });
@@ -317,6 +328,7 @@ class Owner {
   readonly #jobs: OwnerJobs;
   readonly #protectedJobs: boolean;
   readonly #desktop: OwnerJobsOptions["desktop"];
+  #capabilities: LocalCapabilities = { timer: false, coach: false };
   #coach: CoachRequest | undefined;
   #coachWork: Promise<void> | undefined;
   #pastedInput = false;
@@ -406,7 +418,7 @@ class Owner {
     this.#screen.line(limitLine(host.usage()));
     this.#screen.line("Press Enter to talk. Type help for commands, or quit to stop. Spoken: “sleep”, “stop talking”.");
     this.#screen.lines(this.#jobs.guidance());
-    this.#screen.line("Type coach to propose one English Coach practice session. Enter keeps ordinary conversation.");
+    this.#moduleGuidance();
     if (standby) {
       const result = await this.#enableStandby(host);
       if (result.kind === "refused") {
@@ -534,8 +546,41 @@ class Owner {
     if (this.#coach !== undefined && !this.#coachCurrent(this.#coach)) this.#retireCoach();
   }
 
-  clientAction(request: ConversationActionRequest): Promise<ClientActionResult> { return this.#jobs.clientAction(request); }
-  supportsVoiceActions(): Promise<boolean> { return this.#jobs.supportsVoiceActions(); }
+  async localCapabilities(): Promise<LocalCapabilities> {
+    if (this.#desktop !== undefined) {
+      const timer = await this.#jobs.supportsVoiceActions();
+      const opened = await ModuleStore.open(this.#desktop.storePath);
+      const coach = opened.ok && await coachAvailable(opened.value);
+      this.#capabilities = Object.freeze({ timer, coach });
+    }
+    return this.#capabilities;
+  }
+
+  #moduleGuidance(): void {
+    if (this.#desktop === undefined) return;
+    if (this.#capabilities.timer) this.#screen.line('Timer: say “Set a timer for one minute” or type timer 55. Range: 1 second to 24 hours.');
+    if (this.#capabilities.coach) this.#screen.line('English Coach: say “Start English Coach” or type coach while idle.');
+    if (this.#capabilities.timer || this.#capabilities.coach) this.#screen.line("Review requests here in the terminal. Speaking never approves them.");
+    if (!this.#capabilities.timer || !this.#capabilities.coach) {
+      const missing = [!this.#capabilities.timer && "Timer", !this.#capabilities.coach && "English Coach"].filter(Boolean).join(" and ");
+      this.#screen.line(`${missing} unavailable. Quit and run jarvis modules help to review setup.`);
+    }
+  }
+
+  readonly localProposal: LocalProposalHandler = ({ session, input, signal }) => {
+    const status = this.#host?.status();
+    if (signal.aborted || status?.session !== session || status.state !== "active" || !this.#jobsDisclosable()) return false;
+    const timer = parseSpokenTimerProposal(input);
+    if (timer !== null && this.#capabilities.timer) {
+      this.#jobs.localProposal(timer.seconds, signal);
+      return true;
+    }
+    if (!this.#capabilities.coach || input.length > 160 || /[\p{Cc}\p{Cf}]/u.test(input)) return false;
+    const phrase = input.trim().toLowerCase().replace(/ +/gu, " ");
+    if (!/^(?:jarvis,? )?(?:(?:can|could|would) you )?(?:please )?(?:start|use|select|switch to|open) (?:the )?english coach(?: (?:mode|session))?(?:,? please)?[.!?]?$/u.test(phrase)) return false;
+    this.#requestCoach({ session, signal });
+    return true;
+  };
 
   get pendingCoach(): Promise<void> | undefined {
     return this.#coachWork;
@@ -681,7 +726,9 @@ class Owner {
     return this.#coach === request && !request.abort.signal.aborted && Date.now() < request.expiresAt &&
       !this.#stopping && this.#input.interactive && !this.#input.closed && this.#ports.stdout.privateTerminal &&
       this.#desktop?.authority.available() === true && status !== undefined && !status.shutDown && !status.muted &&
-      (request.claiming || (request.session === undefined
+      (request.claiming || (request.origin !== undefined
+        ? !request.origin.signal.aborted && status.state === "active" && status.session === request.origin.session
+        : request.session === undefined
         ? status.session === null && (status.state === "disarmed" || status.state === "standby")
         : status.session === request.session));
   }
@@ -695,26 +742,29 @@ class Owner {
     request.selection?.close();
   }
 
-  #requestCoach(): void {
+  #requestCoach(origin?: SpokenOrigin): void {
     const host = this.#host;
     const desktop = this.#desktop;
     if (desktop?.authority.available() !== true) {
       this.#screen.line(desktop?.authority.guidance() ?? "Coach needs a verified local graphical desktop and private terminal. Check the Linux gjs lock helper and restart Jarvis; there is no override.");
       return;
     }
-    if (host === undefined || this.#coach !== undefined || this.#coachWork !== undefined || !this.#jobsDisclosable() || host.status().session !== null ||
-        !["disarmed", "standby"].includes(host.status().state) || host.startsExhausted) {
+    const status = host?.status();
+    if (host === undefined || status === undefined || this.#coach !== undefined || this.#coachWork !== undefined || !this.#jobsDisclosable() ||
+        (origin === undefined ? status.session !== null || !["disarmed", "standby"].includes(status.state)
+          : origin.signal.aborted || status.session !== origin.session || status.state !== "active") || host.startsExhausted) {
       this.#screen.line("Coach needs an idle, unmuted owner with remaining voice starts and no pending question. Review status and usage, then try again.");
       return;
     }
-    const request: CoachRequest = { abort: new AbortController(), expiresAt: Date.now() + 120_000,
+    const request: CoachRequest = { origin, abort: new AbortController(), expiresAt: Date.now() + 120_000,
       approved: false, claiming: false, session: undefined, selection: undefined, dispose: () => undefined };
     this.#coach = request;
     const changed = (): void => { if (this.#coach === request && !this.#coachCurrent(request)) this.#retireCoach(); };
     const unsubscribe = desktop.authority.subscribe(changed);
+    origin?.signal.addEventListener("abort", changed, { once: true });
     const expiry = setTimeout(() => { if (this.#coach === request) this.#retireCoach(); }, Math.max(0, request.expiresAt - Date.now()));
     const terminal = setInterval(changed, 250);
-    request.dispose = () => { unsubscribe(); clearTimeout(expiry); clearInterval(terminal); };
+    request.dispose = () => { origin?.signal.removeEventListener("abort", changed); unsubscribe(); clearTimeout(expiry); clearInterval(terminal); };
     this.#coachWork = this.#prepareCoach(host, request, desktop.storePath).catch(() => {
       if (this.#coach !== request) return;
       this.#retireCoach();
@@ -729,7 +779,7 @@ class Owner {
     if (!this.#coachCurrent(request)) return;
     const destination: ProviderDestination = Object.freeze({ role: "voice", ...this.#voice });
     const approved = await this.#askJob({
-      lines: ["Start one English Coach practice conversation?",
+      lines: [request.origin === undefined ? "Start one English Coach practice conversation?" : "End this conversation and start one English Coach practice conversation?",
         `Module: ${REVIEWED_COACH.id}`, `Version: ${REVIEWED_COACH.version}`, `Artifact SHA-256: ${REVIEWED_COACH.sha256}`,
         `Destination: ${destination.role} / ${routeLabel(destination)}`,
         "The reviewed teaching instructions and normal voice session data will be sent to this exact destination. Provider charges may apply.",
@@ -752,6 +802,13 @@ class Owner {
     }
     request.selection = selected.session;
     if (!this.#coachCurrent(request)) { selected.session.close(); return; }
+    if (request.origin !== undefined) {
+      request.origin = undefined;
+      request.claiming = true;
+      try { await host.stop(); }
+      finally { request.claiming = false; }
+      if (!this.#coachCurrent(request)) return;
+    }
     const result = await this.#startConversation(host, () => {
       if (!this.#coachCurrent(request)) return { accepted: false, reason: "coach_unavailable" };
       request.claiming = true;
@@ -885,7 +942,7 @@ class Owner {
       this.#screen.lines(Object.entries(SESSION_COMMANDS).map(([name, text]) => `  ${name.padEnd(13)} ${text}`));
       this.#screen.lines(this.#jobs.helpLines());
       this.#screen.lines(this.#jobs.guidance());
-      this.#screen.line("  coach         Propose one reviewed English Coach session with fresh local approval.");
+      this.#moduleGuidance();
       this.#screen.line("  Enter alone starts a conversation; quit stops Jarvis.");
       return;
     }
