@@ -2,6 +2,7 @@
   "files": [],
   "references": [
     { "path": "packages/sdk" },
+    { "path": "packages/modules" },
     { "path": "packages/configuration" },
     { "path": "packages/core" },
     { "path": "packages/voice" },

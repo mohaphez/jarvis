@@ -1,0 +1,34 @@
+{
+  "name": "@jarvis/modules",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Offline module management for Jarvis: developer scaffolding and packing, pinned local catalogs, verified installation into a private store, explicit enablement and capability approval, and invalidated snapshots of active modules.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "dist/**/*.map"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src",
+    "check": "tsc -b && eslint src"
+  },
+  "dependencies": {
+    "@jarvis/sdk": "workspace:*",
+    "zod": "catalog:"
+  }
+}

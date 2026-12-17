@@ -7,6 +7,7 @@ Start here to change Jarvis. [CLI commands](../typescript-cli.md) describe the u
 | Feature | Status | Where to start |
 | --- | --- | --- |
 | Microphone checks and saved input levels | Implemented on Linux. Local playback and saving a level reported on one setup. | [Input levels](input-levels.md) |
+| External module management | Library only. Pinned local catalogs, private verified installation, explicit enablement and capability approval, update/rollback and synchronous active-handle invalidation. Synthetic evidence only; no production command, process launch or runtime grant. | [Module management](module-management.md) |
 | Echo control and speech detection | Implemented. Synthetic checks only for room and delay coverage. | [Echo control](echo-control.md) |
 | Interruptions, playback recovery and diagnostics | Implemented. Recovery verified at a synthetic output pipe, not a physical speaker. | [Playback](playback.md) |
 | Local wake setup | Check files, try the detector and measure sensitivity offline. Real detector accuracy not verified. | [Wake readiness](wake-readiness.md) |
