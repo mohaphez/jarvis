@@ -2,13 +2,46 @@
 
 ## Status and scope
 
-M3/M5 library capability, checked 17 December 2026 with synthetic data on Node 22.22.3 and Linux. A trusted host can receive one recent-input proposal for an explicit client delegation and acknowledge a fixed outcome. The production CLI has no such host yet. A separate pure CLI Timer proposal adapter now accepts bounded, exact local language forms. It is not connected to production voice. Consent UI, independent grants, module execution and lock monitoring remain outside both adapters. Live delegation and audible commentary are NOT VERIFIED. Structured calls and Responses delegation remain unsupported.
+M3/M5 library capability, checked 17 December 2026 with synthetic data on Node 22.22.3 and Linux. An opt-in `ConversationHost` now matches an explicit live client delegation to one fresh, completed local-speech turn before invoking trusted owner code. The production CLI has no such callback yet. A separate pure CLI Timer proposal adapter accepts bounded, exact local language forms. It is not connected to production voice. Consent UI, independent grants, module execution and lock monitoring remain outside these adapters. Live delegation and audible commentary are NOT VERIFIED. Structured calls and Responses delegation remain unsupported.
 
 ## Entry points and ownership
 
 [`VoiceProviderOptions.clientAction`](../../packages/providers/src/provider.ts) accepts the exported [`ClientActionHandler`](../../packages/providers/src/client-action.ts). The frozen request holds a provider `sessionId`, distinct `delegationId`, untrusted `input` and a per-call abort signal. [`LiveSession`](../../packages/providers/src/live-session.ts) owns the existing non-evicting 64-ID ledger and checks active-session delivery. The optional `ClientActionSession` owns the bounded input candidate and one pending host call. [`instructions.ts`](../../packages/providers/src/instructions.ts) owns fixed guidance and outcome commentary. The [package guide](../../packages/providers/README.md) defines the host contract.
 
 `CLIENT_ACTION_LIMITS` permits at most 4,096 UTF-16 code units and 16 nonempty fragments, aged less than 15,000 ms from the first fragment. The pending proposal uses an engine work ticket with an absolute maximum of 60,000 ms. No callback preserves the previous zero-module instructions and decline exactly.
+
+### Completed local-turn matching
+
+[`ConversationHostOptions.clientAction`](../../packages/conversation/src/host.ts) accepts the
+exported `ConversationActionHandler` only for the live provider path. Each connection binds
+the provider handler to its own numeric local engine session. The frozen owner request adds
+that `session` to the provider's separate string `sessionId`, `delegationId`, exact `input`
+and revocable `signal`. Injected resolvers do not use this option. Without the option, plain
+conversation guidance and action refusal remain unchanged.
+
+[`ActionTurn`](../../packages/conversation/src/action-turn.ts) consumes the existing
+[`PhraseControls`](../../packages/conversation/src/controls.ts) completion and local-speech
+provenance. There is no second phrase assembler or action grammar. A local turn completes
+after speech ends and 400 ms of quiet. Actions inherit the 96 UTF-16 code-unit and
+32-fragment phrase limits, plus the provider's 16-fragment limit. Overflow discards the whole
+phrase. Both the local turn and provider snapshot must be younger than 15,000 ms.
+
+The exact raw phrase must equal the snapshot. Either may arrive first, but the other must
+arrive within 2,000 ms, `ACTION_TURN_MATCH_MS`. At most one candidate and one pending
+delegation exist. A delegation waits only for the already open turn, never for a later one.
+It consumes that turn once. The existing provider ledger remains authoritative for IDs.
+Missing speech, pre-speech text, interleaved assistant output, audible overlap, control or
+check-in replies, mismatches, old input and prior use refuse. New text or speech, timeout,
+stop-talking or session invalidation promptly forget unmatched input and withdraw pending UI.
+A continuation or negation during the gap cannot rescue an earlier snapshot.
+
+The callback owns exact local owner approval, lock checks, the independent grant and the
+executor. This matcher starts no job. Its signal revokes the proposal, including on normal
+settlement; an independently authorized job must use its own grant and lifetime. Withdrawal
+before invocation reports unavailable. After invocation it reports indeterminate because a
+dispatch may have happened. Throws, rejections and malformed results also stay indeterminate.
+Late resolution cannot replace a terminal result or affect another session. Capture and
+playback never await owner UI. See the [complete caller contract](../../packages/conversation/README.md#completed-local-turn-proposals).
 
 ### Spoken Timer proposal data
 
@@ -33,8 +66,7 @@ exists. Unsupported languages, mixed requests, quoted text, negation, signs, fra
 non-ASCII digits and other units refuse. A parser refusal means the host must offer trusted
 typed input or explain the supported form, never guess or dispatch.
 
-The next trusted CLI host must verify that input is the complete matching user turn, not an
-assistant echo, partial snapshot, stale turn or replay. It must bind one live delegation,
+The next trusted CLI host must consume the conversation host's matched-turn callback,
 validate and freeze the exact operation, show the English canonical action in trusted terminal
 UI, obtain explicit owner approval and an independent grant, recheck lock and revocation,
 and use the existing executor once. Parsing a complete-looking fragment cannot prove intent.
@@ -49,6 +81,43 @@ The trusted host must follow the [permission model](../security/permission-model
 Only fixed commentary reaches the provider. A losing identity cannot replace a pending call. Late completion cannot speak into a closed or later session. Abort, failure and either close path release the pending timer and ticket, clear input and revoke the call signal. Settlement also aborts that signal. Input is session memory only under the [retention rules](../security/privacy-and-retention.md); numeric diagnostics hold no transcript or host text. Capture and playback never wait for the host promise. Trusted host code must return promptly because JavaScript timers cannot interrupt synchronous code.
 
 ## Verification
+
+PASS, synthetic completed-turn matching, 17 December 2026: a disposable Node driver loaded
+the compiled `ConversationHost`, real live resolver, signaling validation and `LiveSession`.
+Only the peer process and fetch transport were replaced with controlled in-memory substitutes.
+Split exact input in English, Spanish, French, German and Persian matched once for delegations
+before and after the quiet gap. No callback ran before completion. The provider and numeric
+local session IDs stayed separate. Outbound and inbound 960-sample frames progressed while
+the owner promise was held. Omission of the callback kept the exact plain instructions and
+the original decline. Speech without a delegation did nothing.
+
+The same journey refused missing speech, pre-speech text, assistant echoes, stale and
+over-limit input, suffix salvage, continuations, negation, superseding turns, check-in replies,
+sleep, stop-talking, replay and competing IDs. A fresh eligible turn recovered after a timed
+assistant boundary. Pending callbacks were revoked on new activity, session replacement,
+stop, mute, shutdown, provider failure, remote close and the work deadline. Throwing,
+rejecting, malformed and late results never produced a false success or retry. Reentry and
+immediate rejection ran with strict unhandled-rejection handling. Controlled-clock checks also
+refused raw-text mismatches and normalized subsets, enforced expiry even with delayed timers,
+and verified that a cancelled old candidate timer could not revoke a replacement. Final
+cleanup left no matcher timers or abort listeners. Numeric diagnostics contained no input.
+
+To reproduce without live access, build the conversation, providers and CLI packages, then
+construct `ConversationHost` with a synthetic `LocalVoice`, monotonic clock, injected live
+fetch and controlled peer. Start one session, emit local speech, split `set a timer for 30
+seconds`, end speech and submit a unique client delegation. At 399 ms expect no owner call;
+at 400 ms expect exactly one frozen request. Repeat with delegation after completion, then
+resume speech before completion and expect no call for the old snapshot. Hold an owner
+promise, move media in both directions, end the session and resolve late. Expect synchronous
+signal revocation, no late commentary in a replacement session and zero remaining timers.
+Run `pnpm --filter @jarvis/conversation check`, `pnpm --filter @jarvis/providers check` and
+`pnpm --filter @jarvis/cli check`, then each package's `typecheck`, serially. All passed for
+this change. No repository test cases were added.
+
+Semantic completion, provider timing and transcription,
+trusted terminal confirmation, real independent jobs, lock state and physical audio remain
+NOT VERIFIED. The trusted owner composition is still required; software matching does not
+establish an M1, M5, M6 or M11 release pass.
 
 PASS, synthetic only, spoken proposal data, 17 December 2026: a disposable Node driver loaded
 the compiled CLI adapter and observed 24 accepted frozen proposals, including 1, 30 and 45
@@ -65,7 +134,7 @@ To replay, run the three affected packages' serial `check` and `typecheck` comma
 30 segundos`, `règle un minuteur de 30 secondes`, `starte einen timer für 30 sekunden` and
 `start a timer for thirty seconds`. Expect a frozen `{ seconds: "30" }` in each case. Prefix
 negation, append a second action or replace 30 with 46 and expect `null`, with no side effect.
-Then replay the complete-turn and delegation scenarios below at the future host integration.
+Then replay the complete-turn and delegation scenarios below through the opt-in conversation host.
 Actual speech recognition, language switching, permission UI, module dispatch, lock handling
 and audible delivery through that future composition are NOT VERIFIED by parsing.
 
@@ -84,4 +153,10 @@ The next physical check needs separate authorization. After a trusted CLI host i
 
 ## Extension point
 
-The next consumer is the production CLI's trusted local approval and module host. Integrate it through `clientAction` and leave provider guidance generic. Check that CLI and SDK/executor policies remain authoritative, and run their affected checks with providers. If the provider later supplies documented turn identity and completion fields, revise snapshot association explicitly rather than silently relaxing the current refusals. Such fields are not supported by this change.
+The next consumer is the production CLI's trusted local approval and module host. Integrate it
+through `ConversationHostOptions.clientAction` and leave provider guidance generic. Keep the
+CLI's pure Timer parser and SDK/executor policies authoritative. Check conversation, providers
+and CLI together when composing the caller. The current quiet gap is a bounded local completion
+rule, not proof of semantic intent or a final provider transcript. If the provider later supplies
+documented turn identity and completion fields, revise association explicitly rather than
+relaxing exact matching. Such fields are not supported by this change.

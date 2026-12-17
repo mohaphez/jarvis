@@ -30,6 +30,7 @@ import {
   type VoiceMetrics,
 } from "@jarvis/voice";
 
+import { ActionTurn, type ConversationActionHandler } from "./action-turn.js";
 import {
   type ControlCounters,
   emptyControlCounters,
@@ -91,6 +92,8 @@ export interface ConversationHostOptions extends VoiceUsageOptions {
   readonly authorizeWakeConversation?: () => Promise<boolean>;
   /** One local terminal check-in before idle expiry. Never generates provider content. */
   readonly checkIn?: boolean;
+  /** Trusted owner approval/execution callback. Only the live provider path can propose a match. */
+  readonly clientAction?: ConversationActionHandler;
   readonly clock?: MonotonicClock;
 }
 
@@ -222,6 +225,7 @@ interface HostSession {
   readonly origin: symbol;
   readonly controls: PhraseControls;
   readonly wait: ReplyWait;
+  readonly actions: ActionTurn | undefined;
   /** This session reported a typed end of local speech. */
   speechBoundaries: boolean;
   /** When the engine's one local check-in began; only a later fresh turn may answer it. */
@@ -233,9 +237,9 @@ interface HostSession {
 }
 
 /**
- * Plain voice conversation with zero modules: one profile, one voice route, local consent and
- * the session engine. No reasoning model, catalog, tool, job or tutor takes part. The
- * provider adapter supplies the single conversation identity (`CONVERSATION_INSTRUCTIONS`).
+ * Voice conversation with zero modules: one profile, one voice route, local consent and
+ * the session engine. An optional trusted owner callback reviews exact local-turn proposals.
+ * No reasoning model, catalog, tool, job or tutor takes part.
  *
  * Terminal, sockets, persistent configuration and key setup belong to the client (U1).
  */
@@ -244,6 +248,7 @@ export class ConversationHost {
   readonly consent: ConsentPolicy;
   readonly #engine: SessionEngine;
   readonly #clock: MonotonicClock;
+  readonly #clientAction: ConversationActionHandler | undefined;
   readonly #diagnosticsEnabled: boolean;
   readonly #closeVoice: (() => Promise<void>) | undefined;
   readonly #voiceMetrics: (() => VoiceMetrics) | undefined;
@@ -272,6 +277,10 @@ export class ConversationHost {
     effectiveVoiceLimits(profile.value, options);
     const clock = options.clock ?? systemClock;
     this.#clock = clock;
+    if (options.clientAction !== undefined && typeof options.clientAction !== "function") {
+      throw new TypeError("clientAction must be a trusted host callback");
+    }
+    this.#clientAction = options.providers.kind === "live" ? options.clientAction : undefined;
     this.#diagnosticsEnabled = profile.value.diagnostics.enabled;
     this.consent = new ConsentPolicy({
       ...(options.consentPrompt === undefined ? {} : { prompt: options.consentPrompt }),
@@ -303,20 +312,41 @@ export class ConversationHost {
 
     let providers: VoiceProviderResolver;
     if (options.providers.kind === "live") {
-      providers = createVoiceProviderResolver({
+      const settings = {
         readSecret: options.providers.credentials.reader(this.consent),
         clock,
         ...(options.providers.fetch === undefined ? {} : { fetch: options.providers.fetch }),
-        ...(this.#diagnosticsEnabled
-          ? {
-              diagnostics: (attempt: Readonly<LiveAttemptDiagnostics>) => {
-                if (attempt.attempt > (this.#providerAttempt?.attempt ?? 0)) {
-                  this.#providerAttempt = attempt;
-                }
-              },
-            }
-          : {}),
-      });
+      };
+      let nextAttempt = 0;
+      providers = (destination) => {
+        let owner: HostSession | undefined;
+        let attemptId = 0;
+        const resolver = createVoiceProviderResolver({
+          ...settings,
+          ...(this.#clientAction === undefined ? {} : {
+            clientAction: (request) => {
+              if (owner === undefined || !this.#isCurrent(owner) || this.#engine.state !== "active" ||
+                  owner.checkInAt !== undefined || request.signal.aborted) return { status: "unavailable" };
+              return owner.actions?.propose(request) ?? { status: "unavailable" };
+            },
+          }),
+          ...(this.#diagnosticsEnabled ? {
+            diagnostics: (attempt: Readonly<LiveAttemptDiagnostics>) => {
+              if (attemptId > (this.#providerAttempt?.attempt ?? 0)) {
+                this.#providerAttempt = Object.freeze({ ...attempt, attempt: attemptId });
+              }
+            },
+          } : {}),
+        });
+        const provider = resolver(destination);
+        return provider === undefined ? undefined : {
+          connect: (request) => {
+            owner = this.#live;
+            attemptId = ++nextAttempt;
+            return provider.connect(request);
+          },
+        };
+      };
     } else {
       providers = options.providers.resolver;
     }
@@ -626,9 +656,11 @@ export class ConversationHost {
         // Session state first, publication last: a listener may end this session, and nothing
         // of it may run after that.
         if (event.speaker === "assistant") {
+          owner.actions?.invalidate();
           this.#localVoice?.cancelCue();
           owner.wait.assistantOutput();
         } else {
+          if (event.text.length > 0) owner.actions?.userActivity();
           owner.controls.userText(event.text);
           this.#userTextTurn(owner);
         }
@@ -652,6 +684,7 @@ export class ConversationHost {
         const owner = this.#owner(event.session);
         if (owner !== undefined) {
           owner.checkInAt = this.#clock.now();
+          owner.actions?.invalidate();
           this.#localVoice?.cancelCue();
           this.#voiceCues?.cue("check-in");
           this.#emit({ type: "check-in", session: owner.id }, owner);
@@ -680,6 +713,7 @@ export class ConversationHost {
       checkInAt: undefined,
       replyAudio: "none",
       applyingControl: false,
+      actions: this.#clientAction === undefined ? undefined : new ActionTurn(this.#clock, id, this.#clientAction),
       controls: new PhraseControls(
         this.#clock,
         this.#controlCounters,
@@ -743,6 +777,12 @@ export class ConversationHost {
     }
     const freshText = !owner.speechBoundaries || turn.localSpeech;
     const checkInAt = owner.checkInAt;
+    if (owner.actions !== undefined) {
+      const snapshot = this.#engine.snapshot();
+      if (checkInAt !== undefined || snapshot.state !== "active" || snapshot.playbackPending) owner.actions.invalidate();
+      owner.actions.complete(turn);
+    }
+    if (!this.#isCurrent(owner)) return;
     const freshAnswer = checkInAt !== undefined && freshText && turn.startedAt >= checkInAt;
     const freshSpeech =
       checkInAt !== undefined && turn.speechStartedAt !== undefined && turn.speechStartedAt >= checkInAt;
@@ -765,6 +805,7 @@ export class ConversationHost {
   #onActivity(owner: HostSession, activity: SessionActivity): void {
     switch (activity) {
       case "user-speech-started":
+        owner.actions?.userActivity();
         this.#localVoice?.cancelCue();
         owner.controls.speechStarted();
         owner.replyAudio = "none";
@@ -776,6 +817,7 @@ export class ConversationHost {
         owner.wait.userTurnEnded();
         return;
       case "assistant-audible":
+        owner.actions?.invalidate();
         this.#localVoice?.cancelCue();
         owner.replyAudio = "playing";
         owner.wait.assistantOutput();
@@ -798,6 +840,7 @@ export class ConversationHost {
     this.#live = undefined;
     this.#feed.purge((queued) => queued.type === "transcript" && queued.session === session);
     if (owner !== undefined) {
+      owner.actions?.close();
       owner.controls.clear();
       owner.wait.close(reason === "mute" ? "muted" : "ended");
     }
@@ -831,6 +874,7 @@ export class ConversationHost {
   }
 
   #stopTalking(owner: HostSession): boolean {
+    owner.actions?.invalidate();
     this.#localVoice?.cancelCue();
     owner.wait.cancel();
     return this.#isCurrent(owner) && this.#engine.silenceReply();
