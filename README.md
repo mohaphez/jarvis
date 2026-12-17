@@ -1,6 +1,6 @@
 # Jarvis
 
-Jarvis is a voice assistant for the Linux desktop. Conversation follows your language and explicit language switches where the selected model supports them. Local spoken controls use a [bounded list of exact phrases](packages/conversation/README.md#supported-control-phrases); model language support does not expand that list. The engine and terminal use English. Actions such as timers or lesson tools are meant to come later as modules you choose to install.
+Jarvis is a voice assistant for the Linux desktop. Conversation follows your language and explicit language switches where the selected model supports them. Local spoken controls use a [bounded list of exact phrases](packages/conversation/README.md#supported-control-phrases); model language support does not expand that list. The engine and terminal use English. You can install the [Timer module](docs/typescript-cli.md#installed-timer-in-the-owner-terminal) separately and approve a countdown in the terminal.
 
 **Early development.** The TypeScript terminal client supports plain voice conversation. Users have reported live calls and local microphone playback. Controlled checks use synthetic devices and providers. These observations do not establish wake accuracy, billing or reliability on other hardware. A [local Linux x64 installer candidate](docs/milestones/linux-installation.md) exists; no release is published.
 
@@ -12,7 +12,7 @@ Jarvis is a voice assistant for the Linux desktop. Conversation follows your lan
 >
 > **You:** What causes tides? … What about on the Moon?
 
-Jarvis keeps track of the current conversation for follow-ups. It cannot browse, sign in to accounts, remember earlier conversations or take actions, and it says so when asked.
+Jarvis keeps track of the current conversation for follow-ups. It cannot browse, sign in to accounts or remember earlier conversations. A spoken Timer request is a proposal, not permission to run it.
 
 Press Enter to talk, or [try and tune “Hey Jarvis” offline](docs/typescript-cli.md#standby) before enabling standby. Choose `process` for repeated wakes during this run. Standby audio stays on your computer. Wait for “I'm here”, the rising connection tones or the terminal's “Connected” before speaking your request. The CLI disconnects after 20 seconds of quiet by default. `--check-in` adds a local prompt five seconds before that deadline. Connected time is not a bill or a spending limit.
 
@@ -20,7 +20,7 @@ Wake listening, conversation capture and connecting to a specific hosted voice m
 
 ## Try it
 
-On Linux with Node.js 22.13+, pnpm, PipeWire and a Secret Service keyring:
+See the [Linux installation guide](docs/linux-installation.md) for the bundled build. To run from source on Linux with Node.js 22.13+, pnpm, PipeWire and a Secret Service keyring:
 
 ```sh
 pnpm install --frozen-lockfile --ignore-scripts
@@ -29,7 +29,9 @@ node apps/cli/dist/main.js setup
 node apps/cli/dist/main.js run
 ```
 
-You need a key for the provider you select, which may bill for usage. The [CLI guide](docs/typescript-cli.md) lists every requirement, command and limit.
+For a local countdown, select a model, install and enable the reviewed Timer, and approve its local capability. In `jarvis run`, lock and unlock your supported desktop once, then type `timer 30`. Review each prompt. Keep Jarvis open after ending voice. If you choose alerts, Jarvis can try one local cue at a safe pause. Physical playback remains unverified.
+
+Typed Timer needs no provider key. Hosted conversation requires one and may incur charges. The [CLI guide](docs/typescript-cli.md) lists every requirement, command and limit.
 
 ## Start here
 

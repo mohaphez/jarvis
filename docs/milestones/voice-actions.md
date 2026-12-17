@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-M3/M5 library capability, checked 17 December 2026 with synthetic data on Node 22.22.3 and Linux. An opt-in `ConversationHost` now matches an explicit live client delegation to one fresh, completed local-speech turn before invoking trusted owner code. The production CLI has no such callback yet. A separate pure CLI Timer proposal adapter accepts bounded, exact local language forms. It is not connected to production voice. Consent UI, independent grants, module execution and lock monitoring remain outside these adapters. Live delegation and audible commentary are NOT VERIFIED. Structured calls and Responses delegation remain unsupported.
+M3/M5 capability, checked 17 December 2026 with synthetic data on Node 22.22.3 and Linux. An opt-in `ConversationHost` matches an explicit live client delegation to one fresh, completed local-speech turn before invoking trusted owner code. The production CLI now routes these matched requests through the same reviewed installed Timer path as typed input. The pure proposal adapters still grant nothing. Exact local questions, desktop observation, independent grants and the runner remain separate authorities. Live provider delegation, physical speech and audible commentary remain NOT VERIFIED. Structured calls and Responses delegation remain unsupported.
 
 ## Entry points and ownership
 
@@ -66,11 +66,37 @@ exists. Unsupported languages, mixed requests, quoted text, negation, signs, fra
 non-ASCII digits and other units refuse. A parser refusal means the host must offer trusted
 typed input or explain the supported form, never guess or dispatch.
 
-The next trusted CLI host must consume the conversation host's matched-turn callback,
+The trusted CLI host consumes the conversation host's matched-turn callback to
 validate and freeze the exact operation, show the English canonical action in trusted terminal
 UI, obtain explicit owner approval and an independent grant, recheck lock and revocation,
 and use the existing executor once. Parsing a complete-looking fragment cannot prove intent.
-Speech, including a spoken yes, supplies no permission. No production caller uses this function yet.
+Speech, including a spoken yes, supplies no permission. The [production owner](../../apps/cli/src/timer/owner.ts)
+uses this function only after completed-turn matching. It neither listens to transcript deltas
+nor sends transcript text to the installed module. Only the canonical duration reaches the tool.
+
+### Production owner approval
+
+The [owner terminal](../typescript-cli.md#installed-timer-in-the-owner-terminal) supplies the
+matched callback only through its trusted in-process composition. It checks local session,
+provider session and delegation identities, refuses consumed or overlapping proposals, and
+shares one operation path with typed Timer. Discovery needs its own fresh local permission.
+Exact execution approval and the separately chosen alert policy are bound to one new request
+and operation UUID. No transcript or spoken yes grants discovery or countdown permission.
+
+Each positive question requires the exact word plus a fresh prompt-local numeric code, shown
+separately. Marked paste, controls, stale queued answers, wrong codes and fixed bare words
+cannot accept. Bracketed paste is restored when the question ends. Identical unmarked input
+cannot establish physical typing; the local terminal remains the trusted boundary. Failed or
+expired optional alert questions cannot preserve countdown permission. Explicit silent mode
+is distinct from a missing answer.
+
+Before granting the runner approval, the host re-verifies the same source and rechecks the
+same operation, current owner authority, proposal signal and remaining absolute budget. A
+withdrawal while waiting denies dispatch. After independent permission, voice withdrawal
+resolves the provider response as indeterminate promptly, but does not transfer its signal
+to the job. A confirmed provider response requires the same successful saved job after its
+exact elapsed receipt, never reservation, consent or start progress. Late outcomes cannot
+change a withdrawn response or replay work. Generic notices and cues carry no module text.
 
 ## Invariants and decisions
 
@@ -81,6 +107,24 @@ The trusted host must follow the [permission model](../security/permission-model
 Only fixed commentary reaches the provider. A losing identity cannot replace a pending call. Late completion cannot speak into a closed or later session. Abort, failure and either close path release the pending timer and ticket, clear input and revoke the call signal. Settlement also aborts that signal. Input is session memory only under the [retention rules](../security/privacy-and-retention.md); numeric diagnostics hold no transcript or host text. Capture and playback never wait for the host promise. Trusted host code must return promptly because JavaScript timers cannot interrupt synchronous code.
 
 ## Verification
+
+PASS, synthetic production-owner composition, December 17, 2026. A compiled CLI owner in a
+real PTY used the installed approved Timer, actual Linux sandbox and independent runner,
+with controlled remote transport, lock observation and media pipes. A split completed
+30-second request with a distinct matched delegation asked no premature question. Exact
+discovery and operation choices with fresh codes, followed by explicit alert permission,
+dispatched once. Ending voice after correlated start left the independent job running.
+The exact elapsed receipt produced one saved result and one eligible generic notice/cue
+attempt. No module text or late success commentary reached the closed provider session.
+
+A supported Spanish one-second request used the same English questions and produced fixed
+completion commentary only after durable success. Negation and speech-only yes dispatched
+nothing. New speech, stop, mute, quit, lock and signal withdrew pending consent. Bare words,
+wrong or stale codes, queued answers and fragmented marked multiline paste could not accept.
+The [background-work record](background-work.md#production-owner-synthetic-journey) describes
+reproduction, package checks, failure paths and limits. Real speech recognition, provider
+timing, physical desktop compatibility, audibility and billing remain NOT VERIFIED. Earlier
+adapter evidence below does not establish those physical properties.
 
 PASS, synthetic completed-turn matching, 17 December 2026: a disposable Node driver loaded
 the compiled `ConversationHost`, real live resolver, signaling validation and `LiveSession`.
@@ -153,8 +197,8 @@ The next physical check needs separate authorization. After a trusted CLI host i
 
 ## Extension point
 
-The next consumer is the production CLI's trusted local approval and module host. Integrate it
-through `ConversationHostOptions.clientAction` and leave provider guidance generic. Keep the
+The production CLI's trusted local approval and module host now consumes
+`ConversationHostOptions.clientAction`; provider guidance stays generic. Keep the
 CLI's pure Timer parser and SDK/executor policies authoritative. Check conversation, providers
 and CLI together when composing the caller. The current quiet gap is a bounded local completion
 rule, not proof of semantic intent or a final provider transcript. If the provider later supplies

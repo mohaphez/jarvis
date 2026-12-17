@@ -24,7 +24,7 @@ export const MODULE_HELP = [
   "Every owner change needs fresh terminal input and output after exact identity review; no --yes option.",
   "Catalog digests identify bytes, not a trusted publisher. Compare with an independent trusted digest.",
   "Enabled skills grant no tool or provider consent. Capability approval is separate from runtime authorization.",
-  "Module execution is unavailable in this command. A future host must enforce runtime grants and desktop lock state.",
+  "Module execution is unavailable in this command. Inside jarvis run, timer <seconds> can propose the reviewed installed Timer with separate local permission and verified desktop lock state.",
 ] as const;
 
 export const MODULE_NOTICE = "Configuration only. No module was launched. Enabled skills and approved capabilities grant no tool or provider consent; runtime authorization is still required.";

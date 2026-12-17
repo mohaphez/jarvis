@@ -1,6 +1,6 @@
 # Hands-free local voice cues
 
-**M1 and M3 · implemented · checked 2026-12-17 with synthetic inputs.** Linux hey-jarvis standby gives local audible state feedback without a hosted greeting or extra model request. A trusted in-process host can request a fixed revocable Timer alert, including in manual mode after a conversation ends. No installed Timer or CLI caller is connected. Physical speaker audibility, room echo, wake accuracy and provider behavior remain unverified. Ordinary transition cues remain absent in manual and injected sources.
+**M1 and M3 · implemented · checked 2026-12-17 with synthetic inputs.** Linux hey-jarvis standby gives local audible state feedback without a hosted greeting or extra model request. A trusted in-process host can request a fixed revocable Timer alert, including in manual mode after a conversation ends. The [owner terminal](background-work.md#production-owner-timer) can request this cue once per completed Timer when the owner chose alerts. Physical speaker audibility, room echo, wake accuracy and provider behavior remain unverified. Ordinary transition cues remain absent in manual and injected sources.
 
 ## Entry points and ownership
 

@@ -87,7 +87,7 @@ package README. Independent review and the integration full gate are required be
 The internal [Timer library](../../apps/cli/src/timer/README.md) composes the installed module
 store, real sandbox and existing independent runner. Its English whole-proposal parser
 produces only frozen canonical seconds for 1 through 45 seconds. The shared duration parser
-also supports a later typed command. Unsupported languages and partial or ambiguous forms
+also supports the typed `timer` command. Unsupported languages and partial or ambiguous forms
 are refused. No transcript is forwarded, stored or treated as authority.
 
 Opening is explicit and requires the caller's store, live owner permission and withdrawal
@@ -133,14 +133,13 @@ These checks added no repository test cases. Parser, authority-race and receipt-
 coverage remains available for the integration test-phase decision. The independent review
 and full integration gate are still required.
 
-This remains a library candidate. CLI/menu composition, trusted terminal approval, lock
-monitoring, multilingual model/control integration and physical audio acceptance require
-their own host verification. No scheduling, account, provider or delivery capability is
-added. The independent reviewer and final integration gate remain required.
+See the [owner Timer](background-work.md#production-owner-timer) for terminal approval,
+desktop observation, spoken proposals and notification rules. These library checks do not
+establish physical audio delivery, live speech recognition or release readiness.
 
 ## Extension point
 
-The next caller is the trusted installed-module CLI host. It supplies installation ownership,
+The trusted installed-module CLI host calls this library. It supplies installation ownership,
 approval, lock withdrawal and operation-specific evidence checks through this interface.
 Extend the shared lifecycle when both process and offline behavior change; extend connection
 correlation when the pinned protocol changes. Broader capabilities require a separate

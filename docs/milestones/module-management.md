@@ -1,15 +1,15 @@
 # External module management
 
-M7 and M8 support library and terminal manager, checked December 17, 2026 with synthetic local modules on Linux and Node 22.22.3. The engine can author, pin, install and manage external module content through `@jarvis/modules` and `jarvis modules`. Home and Settings expose the same English manager in every locale. Installing a module starts no process and grants no runtime permission. Production module execution, spoken Timer wiring, a module sandbox and a marketplace remain separate work.
+M7 and M8 support library and terminal manager, checked December 17, 2026 with synthetic local modules on Linux and Node 22.22.3. The engine can author, pin, install and manage external module content through `@jarvis/modules` and `jarvis modules`. Home and Settings expose the same English manager in every locale. Installing a module starts no process and grants no runtime permission. The [owner terminal](background-work.md#production-owner-timer) separately checks permission to run the reviewed Timer in the local sandbox. There is no marketplace.
 
 ## Entry points and ownership
 
 - [`@jarvis/modules`](../../packages/modules/README.md) documents the public interface, `.jmod` artifact, pinned local catalog, content limits and executable authoring contract.
 - [`@jarvis/sdk` manifest](../../packages/sdk/src/manifest.ts) remains the sole manifest authority. It declares skills, MCP transports, requested capabilities, settings and limits.
 - [`content.ts`](../../packages/modules/src/content.ts) applies one content rule to author directories, artifacts and installed bytes. [`artifact.ts`](../../packages/modules/src/artifact.ts) owns the canonical encoding. [`store.ts`](../../packages/modules/src/store.ts) owns private state, installation and active snapshots.
-- The next consumer is the runtime host. It must resolve commands inside `ActiveModule.moduleDirectory`, stop users on its abort signal and obtain actual grants through the existing executor. This package never imports module code into the engine.
+- The runtime host must resolve commands inside `ActiveModule.moduleDirectory`, stop users on its abort signal and obtain actual grants through the existing executor. This package never imports module code into the engine.
 - [`modules/commands.ts`](../../apps/cli/src/modules/commands.ts) parses the terminal namespace and delegates authoring to the package. [`modules/actions.ts`](../../apps/cli/src/modules/actions.ts) owns the shared direct/menu confirmation and transition path. [`modules/menu.ts`](../../apps/cli/src/modules/menu.ts) reuses the Home/Settings key picker and wrapping. The full command syntax and authoring examples are in the [CLI guide](../typescript-cli.md#external-modules).
-- [`moduleStorePath`](../../apps/cli/src/modules/store.ts) derives `modules` beside the current validated local profile file. Every CLI store use holds that profile's ownership lock, including opening, recovery, review and mutation. A future host must reuse this helper and enforce runtime permissions and lock state. `doctor` stays read-only and does not inspect module storage.
+- [`moduleStorePath`](../../apps/cli/src/modules/store.ts) derives `modules` beside the current validated local profile file. Every CLI store use holds that profile's ownership lock, including opening, recovery, review and mutation. The owner terminal reuses this helper and checks runtime permissions and lock state. `doctor` stays read-only and does not inspect module storage.
 
 ## Invariants and decisions
 
