@@ -30,4 +30,5 @@ export {
   ACTION_TURN_MATCH_MS,
   type ConversationActionHandler,
   type ConversationActionRequest,
+  type LocalProposalHandler,
 } from "./action-turn.js";

@@ -1,5 +1,25 @@
 # Voice providers
 
+## Fixed local capability guidance
+
+Trusted hosts may pass `VoiceProviderOptions.localCapabilities` as
+`{ timer: boolean, coach: boolean }`. Both values must be actual booleans. This selects
+fixed local-only instructions without module descriptions or delegated-tool advertising.
+An available Timer accepts proposals for terminal review from 1 second to 24 hours,
+including minutes and hours. Explicit English Coach requests require separate terminal
+selection; ordinary tutoring remains conversation. Absent modules are not offered.
+These flags install no tools, create no proposal callback and grant no permission.
+The conversation host owns the completed-turn `localProposal` callback. Existing hosts
+that omit the flags retain their plain or delegated instruction selection.
+
+The fixed style guidance asks the model to stay silent through English word searches,
+hesitations and corrections rather than offer backchannels. The supported GPT-Live contract
+has no turn-completion or patience control; no speculative session field is sent. Live
+patience and filler reduction remain unverified. Local stop controls keep their existing
+timing and replies are not suppressed.
+
+## Voice connections
+
 `createVoiceProviderResolver` connects the engine to the existing closed voice routes over WebRTC. Plain conversation uses no tools. Without `VoiceProviderOptions.clientAction` or an explicit Coach selection, instructions and the fixed no-action reply are unchanged. The CLI handles [Timer proposals](../../docs/typescript-cli.md#installed-timer-in-the-owner-terminal) separately from [one-session English Coach selection](../../docs/typescript-cli.md#english-coach).
 
 Both session modes share language guidance in `instructions.ts`: follow the speaker and explicit

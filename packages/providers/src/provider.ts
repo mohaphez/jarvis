@@ -11,7 +11,10 @@ import {
 
 import type { ClientActionHandler } from "./client-action.js";
 import { claimCoachConnection, type CoachConnection, currentCoach, reviewedCoachGuidance } from "./coach.js";
-import { CLIENT_ACTION_INSTRUCTIONS, coachInstructions, CONVERSATION_INSTRUCTIONS } from "./instructions.js";
+import {
+  CLIENT_ACTION_INSTRUCTIONS, coachInstructions, CONVERSATION_INSTRUCTIONS,
+  type LocalCapabilities, localConversationInstructions,
+} from "./instructions.js";
 import { type DiagnosticsSink, LiveSession } from "./live-session.js";
 import { PeerProcess } from "./peer-process.js";
 import { type ResolvedRoute, resolveRoute } from "./routes.js";
@@ -37,6 +40,8 @@ export interface VoiceProviderOptions {
   readonly diagnostics?: DiagnosticsSink;
   /** Trusted local host only. Omit to keep plain conversation with no action proposals. */
   readonly clientAction?: ClientActionHandler;
+  /** Fixed installed local proposal guidance; never advertises delegated tool access. */
+  readonly localCapabilities?: LocalCapabilities;
   /** One claimed explicit practice start. Never a saved or next-session default. */
   readonly coach?: CoachConnection;
 }
@@ -60,6 +65,10 @@ export function createVoiceProviderResolver(options: VoiceProviderOptions): Voic
     clock: options.clock ?? systemClock,
     diagnostics: options.diagnostics,
     clientAction: options.clientAction,
+    localCapabilities: options.localCapabilities,
+    instructions: options.localCapabilities === undefined
+      ? options.clientAction === undefined ? CONVERSATION_INSTRUCTIONS : CLIENT_ACTION_INSTRUCTIONS
+      : localConversationInstructions(options.localCapabilities),
     coach: options.coach,
     nextAttempt: () => ++attempts,
   };
@@ -75,6 +84,8 @@ interface LiveSettings {
   readonly clock: MonotonicClock;
   readonly diagnostics: DiagnosticsSink | undefined;
   readonly clientAction: ClientActionHandler | undefined;
+  readonly localCapabilities: LocalCapabilities | undefined;
+  readonly instructions: string;
   readonly coach: CoachConnection | undefined;
   /** Numbers this resolver's attempts in call order, so a late report never replaces a newer one. */
   readonly nextAttempt: () => number;
@@ -116,6 +127,7 @@ export class LiveVoiceProvider implements VoiceProvider {
     }
     const session = new LiveSession(
       request, clock, this.#settings.diagnostics, abort, this.#settings.nextAttempt(), this.#settings.clientAction,
+      this.#settings.localCapabilities,
     );
     let peer: PeerProcess | undefined;
     const check = (): void => {
@@ -127,7 +139,7 @@ export class LiveVoiceProvider implements VoiceProvider {
     try {
       if (coach !== undefined && !claimCoachConnection(coach, request.destination)) throw new Error("Coach unavailable");
       check();
-      const original = this.#settings.clientAction === undefined ? CONVERSATION_INSTRUCTIONS : CLIENT_ACTION_INSTRUCTIONS;
+      const original = this.#settings.instructions;
       if (coach !== undefined) {
         reviewedCoachGuidance(await guard(coach.readGuidance(attempt.signal), attempt.signal));
         check();

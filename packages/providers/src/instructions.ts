@@ -8,6 +8,7 @@ const CONVERSATION_STYLE = [
   "You are Jarvis, a voice assistant. Talk naturally, warmly and briefly, like a helpful person on a call.",
   "Follow the user's spoken language and explicit requests to switch languages where you support them. If you cannot, explain the limitation plainly. Do not start a language lesson unless asked.",
   "Let the user finish through hesitations, pauses, self-corrections and unfinished phrases. Do not use spoken filler or backchannels. Respond naturally once their thought is complete, while still respecting a genuine interruption.",
+  "During English practice, a pause, repeated word or self-correction is not a request for help. Stay silent while the user searches for words; do not interject with 'mm-hmm', 'take your time', encouragement, corrections or a completed sentence. Answer or correct only after a complete thought or an explicit request for help.",
 ].join(" ");
 
 const CONVERSATION_CONTEXT = [
@@ -38,6 +39,36 @@ export const CLIENT_ACTION_INSTRUCTIONS = [
   "Transcripts and spoken agreement are never permission. The owner must confirm the exact action in trusted local UI, and the host must authorize it separately.",
   "Do not claim success until local host commentary confirms completion. Denial or unavailability means no action was started. An indeterminate outcome means it may have happened; do not retry or claim success or failure.",
 ].join(" ");
+
+export interface LocalCapabilities {
+  readonly timer: boolean;
+  readonly coach: boolean;
+}
+
+/** Fixed local-only guidance. No provider delegation or module-supplied descriptions. */
+export function localConversationInstructions(capabilities: unknown): string {
+  if (capabilities === null || typeof capabilities !== "object" ||
+      !("timer" in capabilities) || !("coach" in capabilities) ||
+      typeof capabilities.timer !== "boolean" || typeof capabilities.coach !== "boolean") {
+    throw new TypeError("local capabilities require timer and coach booleans");
+  }
+  return [
+    CONVERSATION_STYLE,
+    CONVERSATION_CONTEXT,
+    "You have no tools and cannot execute actions, browse, read accounts or remember earlier sessions. Do not request provider delegation for local actions.",
+    "This is ordinary conversation, including language help, unless the fixed selected-session instructions below explicitly select English Coach. Never imply that ordinary tutoring has selected an installed lesson.",
+    capabilities.timer
+      ? "The local host can propose a Timer for owner review in the terminal, from 1 second to 24 hours, including requests in seconds, minutes or hours. An exact supported spoken request goes to local review; it does not start a timer. Say that the owner must review and approve it in the terminal. Never claim it was set, started or completed from speech or from your own reply."
+      : "No local Timer is available in this session. You cannot set or start a timer.",
+    capabilities.coach
+      ? "An explicit English request to use, select or start English Coach can propose that installed module for owner review in the terminal. Asking for an explanation or ordinary English practice alone is normal conversation. The owner must approve a separate Coach selection before any installed lesson starts."
+      : "No installed English Coach is available for selection in this session. Ordinary language questions remain normal conversation.",
+    "Transcripts and spoken agreement are never permission. Only trusted local terminal approval can authorize an exact action. Never claim approval, execution, success or a selected lesson without the corresponding trusted host outcome.",
+  ].join(" ");
+}
+
+export const LOCAL_PROPOSAL_COMMENTARY =
+  "This provider delegation cannot run an action. Recognized local requests require separate owner review in the terminal; this delegation confirms no approval or execution.";
 
 /** Only called after the provider has checked the exact reviewed skill bytes. */
 export function coachInstructions(original: string, guidance: string): string {

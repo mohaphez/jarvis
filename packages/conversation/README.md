@@ -56,6 +56,12 @@ const host = new ConversationHost({
   See [completed local-turn proposals](#completed-local-turn-proposals). Omit it to preserve
   plain conversation instructions and zero action behavior. Injected resolvers do not use it.
 - `clock`: an optional `MonotonicClock`. All timers use it.
+- `localProposal`: an optional synchronous callback for completed local-speech turns on live
+  sessions. Return `true` only when an exact supported request was consumed for local review;
+  return `false` for ordinary or unsupported input. See [local-only proposals](#local-only-proposals).
+- `localCapabilities`: fixed `{ timer: boolean, coach: boolean }` guidance for `localProposal`.
+  Both default to false. These flags describe available local review paths, never permission
+  to run a module. They are ignored without a live local callback.
 - `maxStarts` and `maxSessionSeconds`: the [engine's run-local limits](../core/README.md).
   Invalid options or an effective idle/maximum conflict reject before creating voice or
   credential adapters. The profile is unchanged. `startsExhausted` lets clients refuse
@@ -92,6 +98,46 @@ offer Coach selection yet. [The feature record](../../docs/milestones/english-co
 describes the pinned artifact, installation checks, caller contract and remaining evidence.
 
 ## Completed local-turn proposals
+
+### Local-only proposals
+
+The owner may supply `localProposal({ session, input, signal })` without `clientAction`.
+It runs synchronously once per fresh, completed bounded local-speech turn, without waiting
+for a provider delegation. `session` is the local numeric identity; there are no fabricated
+provider session or delegation IDs. `input` is the exact untrusted phrase. Parse it using
+the owner's existing authoritative grammar and return `true` only after consuming an exact
+request for trusted terminal review. Return `false` for ordinary conversation, unsupported
+phrases and ordinary language tutoring. This callback must not execute a module or approve
+anything. Schedule nonblocking owner UI and return immediately.
+
+The host reuses the same 400 ms quiet gap, 96-code-unit and 32-fragment bounds, local-speech
+provenance and 15-second freshness limit as delegated matching. Partial, pre-speech,
+audio-only, overflowed, stale, control and check-in turns cannot call it. Assistant text
+never enters phrase assembly. An assistant reply after local speech ended may arrive while
+the last user fragments settle; it does not erase that local turn. Assistant output during
+ongoing local speech makes the turn ambiguous and ineligible. A quiet gap cannot prove
+semantic completion, and the protocol supplies no final transcript or turn identity.
+
+Returning `true` consumes the turn and refuses any waiting or subsequent delegated proposal
+for it. Returning `false` immediately revokes the temporary signal and allows the existing
+delegated path if `clientAction` is also supplied. A thrown error or invalid return fails
+closed. Prefer supplying only `localProposal` for a local owner so one path reviews each
+request. New user input or speech, stop-talking, check-in, session end and the 60-second
+proposal deadline abort outstanding local review. Abort must withdraw unanswered owner UI;
+an independently approved countdown keeps its own grant and lifetime.
+
+`localCapabilities` supplies only fixed provider instructions: Timer requests from 1 second
+to 24 hours, including minutes and hours, and explicit English Coach selection require
+terminal review. Ordinary tutoring stays ordinary conversation until a separate reviewed
+Coach start. Absent modules are not offered. Local-only guidance never advertises delegated
+tools, and neither a reply nor a spoken yes confirms permission or execution.
+
+Patient-turn guidance now explicitly asks the model to stay silent during word searches and
+self-correction, including English practice. This GPT-Live contract has no supported
+turn-completion or patience setting. No wire option, output suppression or control delay is
+added. Actual reduction in fillers or backchannels remains unverified without a live trial.
+
+### Provider-delegated proposals
 
 `ConversationHostOptions.clientAction` is an in-process trusted owner callback. The host
 forwards it to the live resolver through the existing provider `ClientActionHandler` contract,

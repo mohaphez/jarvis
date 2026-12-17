@@ -18,7 +18,7 @@ import {
   type AttemptStage,
 } from "./attempt.js";
 import { type ClientActionHandler, ClientActionSession } from "./client-action.js";
-import { CLIENT_ACTION_COMMENTARY, NO_ACTION_COMMENTARY } from "./instructions.js";
+import { CLIENT_ACTION_COMMENTARY, type LocalCapabilities, LOCAL_PROPOSAL_COMMENTARY, NO_ACTION_COMMENTARY } from "./instructions.js";
 import { ReplyInterruption } from "./interruption.js";
 import type { PeerProcess } from "./peer-process.js";
 import type { CandidateCounts } from "./sdp.js";
@@ -151,6 +151,7 @@ export class LiveSession implements VoiceConnection {
   readonly #diagnostics: DiagnosticsSink | undefined;
   readonly #attempt: number;
   readonly #actions: ClientActionSession | undefined;
+  readonly #noActionCommentary: string;
   #stage = 0;
   #outcome: AttemptOutcome | undefined;
   #httpStatus = 0;
@@ -176,12 +177,15 @@ export class LiveSession implements VoiceConnection {
     onFailure: () => void,
     attempt: number,
     clientAction?: ClientActionHandler,
+    localCapabilities?: LocalCapabilities,
   ) {
     this.#request = request;
     this.#clock = clock;
     this.#diagnostics = diagnostics;
     this.#onFailure = onFailure;
     this.#attempt = attempt;
+    this.#noActionCommentary = localCapabilities?.timer === true || localCapabilities?.coach === true
+      ? LOCAL_PROPOSAL_COMMENTARY : NO_ACTION_COMMENTARY;
     this.#actions = clientAction === undefined ? undefined : new ClientActionSession({
       handler: clientAction, clock, signal: request.signal, beginWork: request.beginWork,
       report: (id, status) => {
@@ -447,7 +451,7 @@ export class LiveSession implements VoiceConnection {
       return;
     }
     this.counters.delegationsDeclined++;
-    this.#send((eventId) => encodeCommentary(eventId, id, NO_ACTION_COMMENTARY));
+    this.#send((eventId) => encodeCommentary(eventId, id, this.#noActionCommentary));
   }
 
   #onError(clientEventId: string | undefined): void {

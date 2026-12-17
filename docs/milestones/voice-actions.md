@@ -2,13 +2,44 @@
 
 ## Status and scope
 
-M3/M5 capability, checked 17 December 2026 with synthetic data on Node 22.22.3 and Linux. An opt-in `ConversationHost` matches an explicit live client delegation to one fresh, completed local-speech turn before invoking trusted owner code. The production CLI now routes these matched requests through the same reviewed installed Timer path as typed input. The pure proposal adapters still grant nothing. Exact local questions, desktop observation, independent grants and the runner remain separate authorities. Live provider delegation, physical speech and audible commentary remain NOT VERIFIED. Structured calls and Responses delegation remain unsupported.
+M3/M5 capability, checked 17 December 2026 with synthetic data on Node 22.22.3 and Linux. An opt-in `ConversationHost` can propose one fresh, completed local-speech turn directly for owner review or match it to an explicit live client delegation. The production CLI's delegated path routes matched requests through the same reviewed installed Timer path as typed input; the direct callback requires trusted owner wiring. The pure proposal adapters still grant nothing. Exact local questions, desktop observation, independent grants and the runner remain separate authorities. Live provider delegation, physical speech and audible commentary remain NOT VERIFIED. Structured calls and Responses delegation remain unsupported.
 
 ## Entry points and ownership
 
+### Local proposals without provider delegation
+
+`ConversationHostOptions.localProposal` lets a trusted live host consume an exact completed
+local-speech turn for owner review without requesting provider delegation. The callback
+receives only the local numeric `session`, untrusted `input` and revocable `signal`; it
+returns synchronously `true` only for an exact recognized request consumed for terminal
+review. It starts no module, approves nothing and invents no provider identity. Returning
+false allows a separately supplied legacy `clientAction` path. Returning true consumes that
+turn and blocks duplicate delegation. Clients without the option keep delegated matching.
+
+The existing phrase assembler remains authoritative: local speech must precede all user
+fragments, speech must end, and 400 ms of quiet completes the turn. Empty, partial, stale,
+overflowed, pre-speech, check-in and control input cannot propose. Assistant text never joins
+user input. An early assistant reply after local speech ends may coexist with the final
+user fragments; assistant output during local speech refuses the ambiguous turn. New input,
+controls, session end and the bounded 60-second proposal deadline withdraw local UI. An
+independent countdown must retain its own grant and lifetime after approval.
+
+Optional `localCapabilities` flags select fixed live-provider guidance for available Timer
+proposals from 1 second to 24 hours, including minutes and hours, and explicit English Coach
+requests with terminal approval. Ordinary language help does not select Coach. No module
+description enters instructions and absent modules are not offered. The flags describe
+owner review, not execution or delegated tools.
+
+The style guidance now explicitly asks for silence during word searches and self-correction.
+The supported GPT-Live protocol has no final-transcript, turn-complete or patience control.
+No speculative wire field, reply muting or emergency-control delay was added. Reduced
+backchannels, actual provider timing and physical speech remain NOT VERIFIED.
+
+### Provider delegation
+
 [`VoiceProviderOptions.clientAction`](../../packages/providers/src/provider.ts) accepts the exported [`ClientActionHandler`](../../packages/providers/src/client-action.ts). The frozen request holds a provider `sessionId`, distinct `delegationId`, untrusted `input` and a per-call abort signal. [`LiveSession`](../../packages/providers/src/live-session.ts) owns the existing non-evicting 64-ID ledger and checks active-session delivery. The optional `ClientActionSession` owns the bounded input candidate and one pending host call. [`instructions.ts`](../../packages/providers/src/instructions.ts) owns fixed guidance and outcome commentary. The [package guide](../../packages/providers/README.md) defines the host contract.
 
-`CLIENT_ACTION_LIMITS` permits at most 4,096 UTF-16 code units and 16 nonempty fragments, aged less than 15,000 ms from the first fragment. The pending proposal uses an engine work ticket with an absolute maximum of 60,000 ms. No callback preserves the previous zero-module instructions and decline exactly.
+`CLIENT_ACTION_LIMITS` permits at most 4,096 UTF-16 code units and 16 nonempty fragments, aged less than 15,000 ms from the first fragment. The pending delegated proposal uses an engine work ticket with an absolute maximum of 60,000 ms. Without proposal callbacks, sessions keep plain conversation instructions and the fixed no-action decline. Patient-turn style guidance is shared by every mode.
 
 ### Completed local-turn matching
 
@@ -107,6 +138,27 @@ The trusted host must follow the [permission model](../security/permission-model
 Only fixed commentary reaches the provider. A losing identity cannot replace a pending call. Late completion cannot speak into a closed or later session. Abort, failure and either close path release the pending timer and ticket, clear input and revoke the call signal. Settlement also aborts that signal. Input is session memory only under the [retention rules](../security/privacy-and-retention.md); numeric diagnostics hold no transcript or host text. Capture and playback never wait for the host promise. Trusted host code must return promptly because JavaScript timers cannot interrupt synchronous code.
 
 ## Verification
+
+PASS, synthetic direct local proposals, 17 December 2026. A disposable Node driver loaded
+the compiled conversation host, live resolver, signaling validation and live session with
+an in-memory peer and fetch. Split local speech for “Set a timer for one minute” produced
+one frozen local request after the quiet gap without provider delegation. An early assistant
+reply did not erase the settling phrase. Assistant-only, pre-speech, partial, audio-only,
+stale, overflowed, overlapping, control, canceled and check-in input produced no proposal.
+New speech, session end, synchronous withdrawal and the proposal deadline revoked pending
+review. Returning false allowed legacy delegation; returning true prevented duplicate review.
+Installed and absent capability flags produced the expected fixed signaling instructions,
+and only an explicit reviewed Coach selection added selected-session guidance. No module
+was dispatched. Shutdown left no synthetic timers. Both affected packages passed serial
+`check` and `typecheck`; no repository test cases or suites were added or run.
+
+Reproduce with a synthetic live host and local voice, controlled peer, fetch and monotonic
+clock: begin local speech, emit the split Timer phrase, end speech, let an assistant fragment
+arrive, then advance 400 ms after the final user fragment. Expect one exact local request
+with only `session`, `input` and `signal`; a later delegation cannot call the legacy owner.
+Start another speech segment and expect the signal to abort. Repeat without speech and
+with the rejection cases above. This establishes callback routing, not semantic completion,
+terminal approval, countdown execution, provider patience or physical audio.
 
 PASS, synthetic production-owner composition, December 17, 2026. A compiled CLI owner in a
 real PTY used the installed approved Timer, actual Linux sandbox and independent runner,
