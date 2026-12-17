@@ -2,6 +2,46 @@
 
 **M4, M5 and M7 · independent jobs, session tool preference, private inbox library, terminal owner commands, opt-in generic notices and status-only reconciliation of unknown work implemented, synthetic evidence only · checked December 17, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed, retain a bounded result, expose metadata and optionally offer one generic local notice. A [callback bridge](../../packages/agents/src/independent-callback.ts) lets a trusted lookup answer later through a completion bound to its one call, and an [offline worker double](#offline-worker-double) shows the same reply from an in-process worker in the style of an external one. An [executor-backed tool source](#executor-backed-local-tool) lets the same runner call one registered module tool of capability kind `local` through the shared executor; the terminal client can propose it when a trusted host supplies the tool and its fixed inputs, shown with a synthetic [offline example](../typescript-cli.md#offline-tool-example). The [terminal client](../typescript-cli.md#background-jobs-trusted-hosts-only) exposes jobs through owner-only `jobs` commands and, when the host also reports an opt-in, shows the fixed line “A job result is ready.” at a safe pause. Both need an embedding application that injects a trusted lock-state host. The production `jarvis` command has none, so jobs and notices stay unavailable there. For session jobs, [preferring a tool over reasoning](#preferring-a-tool-over-reasoning) prepares one job from a trusted host's explicit choice: a suitable registered tool always wins, and a separately configured reasoning route is used only after the host declares that no tool suffices. No command or conversation host makes that choice yet. Production lock monitoring, spoken notices, external tools, external workers and memory remain unsupported.
 
+## History without an execution source
+
+The [agents library](../../packages/agents/README.md#opening-history-without-a-source) now
+exports `IndependentInbox` and `IndependentInboxOptions` with
+[`IndependentJobRunner.openInbox`](../../packages/agents/src/independent.ts). It lets a
+trusted owner open retained history after the producer stops or its module disappears.
+Previously, `open` required an adapter or bound tool even to inspect old metadata, and the
+terminal's `OwnerJobs` requires a live source before opening. The existing `open` contract
+still refuses a missing or malformed source. The terminal has not adopted `openInbox` yet.
+
+The caller supplies authentic profile ownership, its exact normalized path and a synchronous
+literal-true `isAllowed` sample for current unlocked, unrevoked, non-private access, plus
+optional clock ports. A frozen runtime facade exposes only `lookup`, `readResult`, `delete`,
+`invalidateDisclosure` and `stop`. It exposes no execution runner, adapter, raw inspection,
+approval, reconciliation or notice delivery, including to JavaScript. Reads preserve the
+persisted source/version and result identities, with `currentProcess: false` and explicit
+untrusted result text. No executable source is constructed or attached.
+
+One existing exclusive writer owns recovery, retention and deletion for either opening path.
+An active runner prevents opening history, and an active history view prevents opening a
+runner. Interrupted claims become `unknown`; interrupted notice claims become `uncertain`;
+pending notices are never played. The checkpoint format, wall-clock safeguards, bounded
+queue, timer and 32-record ceiling are unchanged. Deletion rechecks current policy and the
+captured disclosure revision in the writer and immediately before saving. Success and
+deduplication survive content deletion. Losing authorization or ownership withholds stale
+reads and refuses queued deletion. A save already admitted before withdrawal drains on stop.
+
+The host follows the existing [permission](../security/permission-model.md) and
+[retention](../security/privacy-and-retention.md) rules. It owns separate deliberate read
+and delete confirmations, synchronous disclosure invalidation and a final output check.
+`stop` withdraws synchronously, drains the writer and releases only its lease. To hand off,
+await stop before opening the other view under the still-held profile owner. A real runner
+still requires the actual source, its binding and fresh approval. A lifecycle change while
+opening requires the caller to discard and stop that opening result.
+
+The known next consumer is `OwnerJobs` after app restart or when Timer is unavailable. CLI
+composition, lock subscription, confirmations and display remain separate work. There is no
+new store, dependency, grant, polling or automatic result output. This is a library capability
+with synthetic evidence, not production CLI or desktop readiness.
+
 ## Terminal owner jobs
 
 [`OwnerJobs`](../../apps/cli/src/owner-jobs.ts) is the only CLI consumer. It holds the single
@@ -556,6 +596,38 @@ Claim work atomically, call the tool outside the transaction, then settle once a
 “What did we do yesterday?” uses the user's local calendar day, not the last 24 hours. List authorized job titles and opted-in, reviewed summaries with their sources. Distinguish completed from pending work. If nothing was saved, say “I have no saved history for yesterday.” Never infer that nothing happened. Follow the [memory design](../architecture/memory.md) for Markdown ownership, derived search, deletion and retrieval limits. Sending excerpts to a hosted model requires permission for that destination.
 
 ## Verification
+
+**PASS, source-free history journeys, December 17, 2026:** compiled public entries and
+disposable synthetic profiles exercised the following sequence. Save one successful result
+through a genuine injected producer, stop it, open `openInbox` with just owner, path and
+policy, inspect metadata and explicitly read the same untrusted result. One dispatch and
+one approval remained one; no notice or new work occurred. Delete the content, reopen a real
+runner and repeat the original request. It deduplicated to `succeeded` without content or
+another approval. The runtime facade had exactly five methods and no runner prototype.
+A real `ToolExecutor` binding also executed one synthetic local tool, detached on stop and
+reattached to a normal runner. Closing that binding refused normal opening while history
+remained readable without it. No module process or external destination ran.
+
+Wrong owner/path and a second writer in both orders refused. Missing, false, malformed and
+throwing policy, authorization loss while opening, clock rollback and invalid wall time
+refused. Invalidation, lock and ownership release during reads or queued deletion withheld
+private output and left content intact. A policy denial at the final save check made no
+deletion. An existing runner still cancelled a live job on deletion and discarded its late
+answer. Repeated stop left no retention timers.
+
+Synthetic stored interrupted job and notice claims recovered to `unknown` and `uncertain`
+without dispatch or notice replay. Content expiry kept success, metadata expiry removed the
+entries and sealed unresolved protection. Lookup at 1 and 32 records took 4 policy samples
+and made no checkpoint replacement in either case. A 33rd record, corrupt JSON, unsafe mode
+and symlink destination refused. Fresh authorized opening after failures succeeded. All
+disposable profiles were removed; no tracked timer or unhandled rejection remained.
+
+Reproduce through the public package entries with an authentic disposable profile owner,
+one synthetic successful producer and the sequence above. Run agents and CLI `check` and
+`typecheck` serially, then the documented [offline worker example](../../packages/agents/README.md#offline-worker-double)
+to check the original lifecycle. These scoped checks passed. No repository test cases were
+added. Independent review, integration, the final test phase and physical acceptance remain
+separate gates. No live account, provider, device or real profile was used.
 
 **PASS, synthetic offline worker journeys (December 16, 2026):** compiled public entries,
 disposable profiles under short temporary directories, blocked fetch calls and in-process

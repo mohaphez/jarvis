@@ -271,7 +271,9 @@ results become `failed/invalid_result`. Never interpret result text as instructi
   dispatched but unobserved operation stays `unresolved`, including cancellation or timeout.
 - `delete(job)` cancels live work and clears result content and pending delivery. Minimal
   replay metadata remains until its deadline. It returns true only after a committed deletion;
-  an interrupted commit returns false or an operational error. Late callbacks cannot restore content.
+  an interrupted commit returns false or an operational error. Current policy is checked before
+  cancellation, in the writer and immediately before saving; withdrawal refuses the queued
+  deletion. Late callbacks cannot restore content.
 - `snapshot()` exposes numeric counts and `closed`, `storageFault`, `sealed`, never inputs or
   result text. Expected refusal codes are returned by `start`; operational failures throw
   `IndependentJobError` with a content-free code. Saturated storage queues throw `busy`.
@@ -321,6 +323,59 @@ terminal reservations remain replayable until admission time plus their approved
 After that finite window, the next timer, inspection or admission reclaims their slots only
 after their callback has settled. Unsettled callbacks and unresolved durable protection are
 never evicted to make room. A full store refuses new work instead.
+
+### Opening history without a source
+
+`IndependentJobRunner.openInbox({ ownership, profilePath, isAllowed, clock?, wallNow? })`
+returns an `IndependentInbox` for retained history after the producer has stopped, even when
+its module or execution source is unavailable. It takes the application's authentic existing
+`ProfileOwnership`, the exact normalized profile path and a synchronous trusted policy sample.
+Only literal `true` from `isAllowed()` permits access. Missing, malformed, false or throwing
+policy denies access. Extra options, including `adapter`, `tool`, `approval` and `evidence`,
+are rejected. This method never creates an adapter or attaches a tool binding.
+
+The returned object is frozen at runtime and has exactly five methods:
+
+| Method | Effect |
+| --- | --- |
+| `lookup(query?)` | Bounded metadata using the same query and retention rules as the runner. |
+| `readResult(resultId)` | One explicit retained result, marked `untrusted: true`, or `null`. |
+| `delete(job)` | Delete retained text and pending notice while preserving replay protection. |
+| `invalidateDisclosure()` | Synchronously withdraw in-flight disclosure and queued deletion. |
+| `stop(reason)` | Synchronously withdraw access, then drain storage and release the writer lease. |
+
+There is no `start`, `inspect`, `cancel`, `reconcile`, notice method, approval callback or
+executable runner on that object, including for JavaScript callers. Metadata and reads carry
+the original persisted adapter/version, job and result identities. Every entry has
+`currentProcess: false`. Opening makes no approval request, result announcement or work call.
+
+This view uses the existing exclusive checkpoint writer, recovery and retention machinery.
+It competes with a normal runner for the same lease, so a second writer in either order is
+refused. Recovery changes interrupted job claims to `unknown` and notice claims to
+`uncertain`, without replay. Pending notices stay pending. Known success survives a lock;
+deletion clears content, never the successful state or retained deduplication identity.
+Corrupt or unsafe storage is an error, never empty history. Retention uses the existing
+deadline timer; there is no polling, new store or checkpoint format.
+
+The trusted UI must separately confirm a private read or deletion and recheck that consent
+after its own waits. `isAllowed` samples current unlocked, unrevoked, non-private access; it
+does not replace either confirmation. Follow the [disclosure protocol below](#private-inbox-and-one-time-notices):
+invalidate synchronously before every host disclosure change and call `stop` when lock,
+revocation, emergency stop or shutdown begins. Queued deletion checks current policy and its
+captured revision again immediately before saving. A change after a save begins cannot undo
+that already admitted write. Stop drains it before releasing ownership. A settled read is
+already the caller's copy; the UI still owns its final output check.
+
+To switch between history and execution, first invalidate and await `stop` on the current
+view or runner, while keeping profile ownership held. Then open the other with fresh current
+host facts. Execution still requires a genuine source, a fresh binding where applicable and
+the existing explicit approval path. `open` with a missing or invalid source never falls back
+to history. The caller must discard an opening result if its lifecycle changed while opening.
+
+The next consumer is the terminal's `OwnerJobs` when no Timer source is active. That wiring
+is not implemented here. The CLI still owns host subscription, lock evidence, exact typed
+confirmations, presentation and final disclosure checks. This library supplies no lock monitor,
+permission grant, model context or voice output.
 
 ### Private inbox and one-time notices
 
