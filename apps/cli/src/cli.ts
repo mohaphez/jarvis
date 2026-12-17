@@ -17,7 +17,7 @@ import { run } from "./owner.js";
 import { permissionSettings } from "./permission-settings.js";
 import type { CliPorts } from "./ports.js";
 import { listModels, removeKey, selectModel, setDiagnostics, setKey, setup } from "./setup.js";
-import { parseUsageInteger } from "./usage.js";
+import { parseUsageInteger, parseWakeThreshold } from "./usage.js";
 import { wakeCheck, wakeTest } from "./wake-commands.js";
 import { wakeCalibrate } from "./wake-calibration.js";
 
@@ -284,14 +284,6 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
     return usage(ports, "Unknown command. See: jarvis help");
   }
   return rest.length === 0 ? sendCommand(ports, session) : usage(ports, `jarvis ${session} takes no arguments.`);
-}
-
-function parseWakeThreshold(text: string): number | null {
-  if (!/^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(text)) {
-    return null;
-  }
-  const value = Number(text);
-  return Number.isFinite(value) && value >= WAKE_THRESHOLD.minimum && value <= WAKE_THRESHOLD.maximum ? value : null;
 }
 
 function thresholdUsage(): string {

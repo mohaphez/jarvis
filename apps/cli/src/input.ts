@@ -1,5 +1,7 @@
 import { StringDecoder } from "node:string_decoder";
 
+import { hasControlCharacters } from "@jarvis/sdk";
+
 /** Standard input as Node provides it; a terminal also has `isTTY` and `setRawMode`. */
 export interface InputStream extends NodeJS.ReadableStream {
   readonly isTTY?: boolean;
@@ -35,11 +37,13 @@ const ESCAPE = "\u001b";
 const BACKSPACE = new Set(["\u007f", "\b"]);
 
 interface SecretState {
+  readonly mode: "key" | "strict";
   readonly maxBytes: number;
   readonly finish: (entry: SecretEntry) => void;
   characters: string[];
   bytes: number;
   tooLong: boolean;
+  rejected: boolean;
   /** Inside a terminal escape sequence (arrow keys and similar), which is skipped. */
   escape: "none" | "start" | "sequence";
 }
@@ -245,8 +249,9 @@ export class TerminalInput {
   /**
    * Read one line without echo, for a key. Enter finishes, Ctrl-C or Ctrl-D cancels, Backspace
    * deletes. Nothing typed is ever echoed or stored outside the returned value.
+   * Strict entry cancels on controls, escapes or multiline chunks instead of discarding them.
    */
-  secret(signal: AbortSignal, maxBytes: number): Promise<SecretEntry> {
+  secret(signal: AbortSignal, maxBytes: number, mode: "key" | "strict" = "key"): Promise<SecretEntry> {
     const setRawMode = this.#stream.setRawMode?.bind(this.#stream);
     if (!this.interactive || setRawMode === undefined) {
       return Promise.resolve({ kind: "unavailable" });
@@ -274,7 +279,7 @@ export class TerminalInput {
         }
         resolve(entry);
       };
-      const state: SecretState = { maxBytes, finish, characters: [], bytes: 0, tooLong: false, escape: "none" };
+      const state: SecretState = { mode, maxBytes, finish, characters: [], bytes: 0, tooLong: false, rejected: false, escape: "none" };
       this.#buffer = "";
       this.#overlong = false;
       this.#secret = state;
@@ -330,6 +335,9 @@ export class TerminalInput {
       this.#menu.receive(text);
       return;
     }
+    if (this.#secret?.mode === "strict" && /[\r\n]./s.test(text)) {
+      this.#secret.rejected = true;
+    }
     for (const character of text) {
       if (this.#secret === undefined) {
         this.#lineCharacter(character);
@@ -382,6 +390,20 @@ export class TerminalInput {
   }
 
   #secretCharacter(state: SecretState, character: string): void {
+    if (state.mode === "strict") {
+      if (ENTER.has(character)) {
+        state.finish(state.rejected ? { kind: "cancelled" } : state.tooLong ? { kind: "too_long" } : { kind: "secret", value: state.characters.join("") });
+        return;
+      }
+      if (character === CTRL_C || character === CTRL_D) {
+        state.finish({ kind: "cancelled" });
+        return;
+      }
+      if (!BACKSPACE.has(character) && hasControlCharacters(character)) {
+        state.rejected = true;
+        return;
+      }
+    }
     if (state.escape === "start") {
       state.escape = character === "[" ? "sequence" : "none";
       return;
