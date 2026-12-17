@@ -1,6 +1,8 @@
 export const MENU_COPY = {
   home: "Jarvis | Home",
   settings: "Settings",
+  modules: "Modules",
+  modulesHelp: "Browse local catalogs and manage exact installed versions. Install, enable and capability approval are separate choices. No module is launched and no provider or tool permission is granted.",
   first: "First setup: choose a voice model. No key or permission is needed to choose.",
   saved: "Saved voice model",
   unverified: "A saved selection does not prove a usable key, connection or device.",

@@ -3,15 +3,9 @@ import { voiceRouteOptions } from "@jarvis/providers";
 
 import { doctor, inspectMenuProfile } from "./doctor.js";
 import { MENU_COPY as copy, type MenuText } from "./menu-copy.js";
-import { menuLine } from "./menu-view.js";
+import { menuLine, pickMenu, type MenuItem } from "./menu-view.js";
 import type { CliPorts } from "./ports.js";
 import { routeId } from "./render.js";
-
-interface Item {
-  readonly id: string;
-  readonly label: string;
-  readonly help: string;
-}
 
 interface Action {
   readonly label: MenuText;
@@ -29,42 +23,16 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
     return 1;
   }
   const cancelled = new AbortController();
+  const input = ports.stdin();
   const onSignal = (): void => {
     cancelled.abort();
     ports.stdin().close();
   };
   for (const signal of SIGNALS) process.on(signal, onSignal);
   const say = (message = ""): void => { menuLine(ports, message); };
-  const item = (id: string, label: MenuText, help: MenuText = label): Item => ({ id, label: copy[label], help: copy[help] });
+  const item = (id: string, label: MenuText, help: MenuText = label): MenuItem => ({ id, label: copy[label], help: copy[help] });
 
-  async function pick(title: string, items: readonly Item[]): Promise<string | undefined> {
-    let focus = 0;
-    while (!cancelled.signal.aborted) {
-      say();
-      say(title);
-      items.forEach((entry, index) => { say(`${index === focus ? ">" : " "} ${String(index + 1)}. ${entry.label}`); });
-      say(copy.controls);
-      ports.stdout.write("\u001b[?2004h");
-      let key;
-      try {
-        key = await ports.stdin().menuKey(cancelled.signal);
-      } finally {
-        ports.stdout.write("\u001b[?2004l");
-      }
-      if (key === "quit" || key === "end") {
-        cancelled.abort();
-        return undefined;
-      }
-      if (key === "back") return undefined;
-      if (key === "up") focus = (focus + items.length - 1) % items.length;
-      else if (key === "down") focus = (focus + 1) % items.length;
-      else if (key === "help") say(items[focus]?.help ?? copy.helpText);
-      else if (key === "enter") return items[focus]?.id;
-      else if (typeof key === "number" && key <= items.length) return items[key - 1]?.id;
-      else say(copy.invalid);
-    }
-    return undefined;
-  }
+  const pick = (title: string, items: readonly MenuItem[]): Promise<string | undefined> => pickMenu(ports, cancelled.signal, title, items);
 
   async function execute(action: Action): Promise<number | undefined> {
     say(copy[action.help]);
@@ -86,7 +54,7 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
   }
 
   async function actions(title: MenuText, entries: readonly Action[]): Promise<void> {
-    while (!cancelled.signal.aborted) {
+    while (!cancelled.signal.aborted && !input.closed) {
       const id = await pick(copy[title], entries.map((action, index) => item(String(index), action.label, action.help)));
       if (id === undefined) return;
       const selected = entries.find((_, index) => String(index) === id);
@@ -117,7 +85,7 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
   }
 
   async function settings(): Promise<0 | 1> {
-    while (!cancelled.signal.aborted) {
+    while (!cancelled.signal.aborted && !input.closed) {
       const loaded = await inspectMenuProfile(ports);
       if (!loaded.ok) {
         say(`${copy.profileRefused} [${loaded.error.code}]`);
@@ -128,7 +96,7 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
         item("model", "chooseModel", "modelsHelp"), item("key", "key", "keyHelp"),
         item("diagnostics", "diagnostics", "diagnosticsHelp"), item("audio", "audio", "audioHelp"),
         item("wake", "wake", "wakeHelp"), item("access", "access", "accessHelp"),
-        item("limits", "limits", "limitsHelp"), item("help", "help", "helpText"),
+        item("limits", "limits", "limitsHelp"), item("help", "help", "helpText"), item("modules", "modules", "modulesHelp"),
       ]);
       switch (choice) {
         case undefined: return 0;
@@ -173,6 +141,7 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
           await actions("limits", [{ label: "usageNow", help: "limitsHelp", args: ["usage"] }]);
           break;
         case "help": say(copy.helpText); break;
+        case "modules": await dispatch(["modules"], ports); break;
       }
     }
     return 0;
@@ -182,7 +151,7 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
     if (initial === "settings") {
       return await settings();
     } else {
-      while (!cancelled.signal.aborted) {
+      while (!cancelled.signal.aborted && !input.closed) {
         const loaded = await inspectMenuProfile(ports);
         if (!loaded.ok) {
           say(`${copy.profileRefused} [${loaded.error.code}]`);
@@ -192,7 +161,7 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
         const choice = await pick(copy.home, [
           loaded.profile.voice === null ? item("model", "chooseModel", "modelsHelp") : item("start", "start", "startHelp"),
           item("settings", "settings", "settingsHelp"), item("doctor", "doctor", "doctorHelp"),
-          item("help", "help", "helpText"), item("quit", "quit"),
+          item("help", "help", "helpText"), item("quit", "quit"), item("modules", "modules", "modulesHelp"),
         ]);
         switch (choice) {
           case undefined:
@@ -208,6 +177,7 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
             break;
           case "doctor": await doctor(ports); break;
           case "help": say(copy.helpText); break;
+          case "modules": await dispatch(["modules"], ports); break;
         }
       }
     }

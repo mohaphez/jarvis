@@ -12,6 +12,7 @@ import { commandNamed, SESSION_COMMANDS } from "./contract.js";
 import { doctor } from "./doctor.js";
 import { MENU_COPY as copy } from "./menu-copy.js";
 import { menu } from "./menu.js";
+import { modulesCommand } from "./modules/commands.js";
 import { run } from "./owner.js";
 import { permissionSettings } from "./permission-settings.js";
 import type { CliPorts } from "./ports.js";
@@ -33,12 +34,13 @@ const RUN_OPTIONS = new Set(["standby", "wake-models", "wake-threshold", "idle-s
 
 const HELP = [
   "Jarvis: a voice assistant for the Linux terminal. Conversation languages depend on the selected model.",
-  "No tools, browsing, accounts, timers or modules in this version.",
+  "Local external module installation and settings are available; module execution is not wired here.",
   "",
   "Usage: jarvis <command>",
   "  (no arguments)            Open Home in a terminal; show this help in a pipe.",
   "  settings                  Change preferences in one terminal visit.",
   "  doctor                    Read-only local configuration diagnostics; no key, network or devices.",
+  "  modules [help]            Browse local catalogs, manage pinned modules or author new modules.",
   "",
   "Set up (refused while Jarvis is running):",
   "  setup                     Introduction, voice model choice and optional key entry.",
@@ -96,6 +98,7 @@ const HELP = [
  * back: a usage error names the problem, not the text that caused it.
  */
 export async function runCli(args: readonly string[], ports: CliPorts): Promise<number> {
+  if (args[0] === "modules") return modulesCommand(ports, args.slice(1));
   let parsed;
   try {
     parsed = parseArgs({
