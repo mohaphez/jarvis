@@ -1,0 +1,34 @@
+# Voice providers
+
+`createVoiceProviderResolver` connects the engine to the existing closed voice routes over WebRTC. Plain conversation uses no tools. Without `VoiceProviderOptions.clientAction`, instructions and the fixed no-action reply are unchanged. The production CLI does not supply an action host yet.
+
+## Trusted local action proposals
+
+An embedding host may explicitly supply a `ClientActionHandler` as `clientAction`. This enables fixed generic client-delegation guidance. It adds no model, tool schema, destination, module description or Responses delegation. Structured provider calls remain unsupported.
+
+The handler receives a frozen `ClientActionRequest` containing `sessionId`, `delegationId`, `input` and a call-specific `AbortSignal`. Only a new `session.delegation.created` with target `client` can invoke it. Transcript events alone invoke nothing. Each delegation identity is consumed once, with a non-evicting 64-entry session ledger. One proposal may be pending at a time; competing identities receive an unavailable reply without replacing it.
+
+`input` is untrusted recent user text for a local proposal. It is not complete-turn proof, a command, permission or module input. The host must select a known operation, validate and freeze exact arguments, show them in trusted local UI, require owner confirmation and acquire a separate grant through the [existing permission model](../../docs/security/permission-model.md). A spoken yes never grants access. Never forward the transcript directly to a module. The host also owns lock withdrawal and any independent job it starts.
+
+Return exactly one own data field, `status`, synchronously or in a promise:
+
+| Status | Host acknowledgment |
+| --- | --- |
+| `confirmed` | The exact owner-approved action completed successfully. Approval or dispatch alone is insufficient. |
+| `denied` | The action was denied and was not run. |
+| `unavailable` | No action was started for this delegation. |
+| `indeterminate` | Completion is unknown, including a lost acknowledgment. Inspect or reconcile locally; never retry the effect automatically. |
+
+Only fixed, nonprivate commentary reaches the provider. Extra fields, inherited or accessor statuses, proxies, unknown statuses, throws and rejections produce `indeterminate`; no host text or error is echoed. Commentary is emitted at most once while the same session remains active. Sending it proves neither provider acceptance nor audible delivery.
+
+Return promptly. The host runs in the parent process, so a deadline cannot preempt synchronous host code. Never wait synchronously for a prompt or block media. The call expires within 60 seconds, bounded by the engine work ticket. Its signal aborts at expiry, session abort, transport failure, remote close, local close or settlement. Withdraw outstanding consent on abort. Replies after revocation are ignored. Pending calls are never retried, and voice idle limits continue to apply.
+
+## Input limits and timing
+
+`CLIENT_ACTION_LIMITS` is the exported source of the limits: 4,096 UTF-16 code units, 16 nonempty user fragments and less than 15 seconds from the first fragment to delegation. Fragments concatenate exactly in arrival order, including negations and Persian text. Overflow or age failure discards the whole candidate and blocks further suffixes; nothing is clipped. No full history is buffered here, and diagnostics hold no text.
+
+An assistant transcript clears the candidate. A delegation consumes it even when the host is busy or unavailable. New input after consumption needs an assistant boundary first. Timed input must not precede the previous user fragment or reuse a consumed start, and must start after the latest assistant start. Mixing timed and untimed fragments is refused. After any untimed assistant text, later proposals in that session are refused because delayed user text cannot be assigned safely. Missing, stale, whitespace-only and ambiguous candidates never reach the host. Session end clears input and pending resources.
+
+The wire has no turn ID or completion event. Audio timestamps describe starts, not complete turns, and cannot prove that all fragments arrived. A delegation may arrive too early or too late, and untimed later turns may be unavailable. The host must let the owner inspect the exact proposed effect and decline uncertainty. No permission follows from this snapshot.
+
+See the [feature record](../../docs/milestones/voice-actions.md) for the synthetic verification journey and remaining checks, and [transport contract](../../docs/providers/typescript-live.md) for wire and media behavior.
