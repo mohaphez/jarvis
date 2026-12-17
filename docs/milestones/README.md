@@ -12,7 +12,7 @@ Start here to change Jarvis. [CLI commands](../typescript-cli.md) describe the u
 | Echo control and speech detection | Implemented. Synthetic checks only for room and delay coverage. | [Echo control](echo-control.md) |
 | Interruptions, playback recovery and diagnostics | Implemented. Recovery verified at a synthetic output pipe, not a physical speaker. | [Playback](playback.md) |
 | Local wake setup | Check files, try the detector and measure sensitivity offline. Real detector accuracy not verified. | [Wake readiness](wake-readiness.md) |
-| Hands-free sounds | Linux plays local cues for readiness, detection, connection, check-in and disconnect. Synthetic audio verified, not physical speakers. | [Voice cues](voice-cues.md) |
+| Hands-free sounds | Linux plays local transition cues. A trusted in-process host can request one fixed, revocable Timer pattern at a safe pause, including manual mode. No installed Timer or CLI caller yet. Synthetic audio verified, not physical speakers. | [Voice cues](voice-cues.md) |
 | Standby, permissions and hosted disconnect | Repeat wake with `process` or `always`. The default quiet timeout is 20 seconds. Optional check-in and close reporting implemented. Billing not verified. | [Wake and idle](wake-and-idle.md) |
 | Local voice action proposals | Optional trusted-host callback with bounded recent input, exact local approval as a host precondition and fixed outcome commentary. Synthetic evidence only; production CLI host and live delivery remain absent. | [Voice actions](voice-actions.md) |
 | Voice usage and run limits | Optional accepted-start allowance, shorter session maximum and read-only local usage. Synthetic verification only; no confirmed monetary totals. | [Voice usage](voice-usage.md) |
