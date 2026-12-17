@@ -42,6 +42,7 @@ export {
 } from "./job-routing.js";
 export {
   IndependentJobRunner, type IndependentRunnerOptions, type IndependentStart, type IndependentStatus,
+  type IndependentInbox, type IndependentInboxOptions,
 } from "./independent.js";
 export { IndependentJobError } from "./checkpoints.js";
 export {
