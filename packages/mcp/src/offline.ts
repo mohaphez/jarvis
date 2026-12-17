@@ -3,29 +3,18 @@ import { Readable, Writable } from "node:stream";
 
 import type { ModuleLimits, ModuleManifest } from "@jarvis/sdk";
 import type {
-  DispatchResult,
   IndependentToolBinding,
   IndependentToolBindRefusal,
-  Invocation,
   ModuleProcess,
   ProcessExit,
   ToolExecutor,
   ToolReference,
-  ToolRegistration,
 } from "@jarvis/security";
 
-import { type EndReason, McpConnection } from "./connection.js";
-import {
-  callTool,
-  describeTools,
-  DISCOVERY_TIMEOUT_MS,
-  type DiscoveredTool,
-  effectiveLimits,
-  handshake,
-  listTools,
-  stdioServer,
-} from "./discovery.js";
+import type { EndReason } from "./connection.js";
+import type { DiscoveredTool } from "./discovery.js";
 import { LineDecoder, MAX_FRAME_BYTES } from "./framing.js";
+import { discoverSingleTool, SingleMcpTool } from "./single-tool.js";
 
 /**
  * The client side of a trusted in-memory MCP peer. Lines are whole JSON-RPC messages without
@@ -102,227 +91,19 @@ export type OfflineEnableResult =
 
 export type OfflineToolStatus = "needs_approval" | "enabled" | "ended";
 
-/** One page is enough for one tool, and a cursor here means an unexpected server. */
-const MAX_LIST_PAGES = 1;
-
 /**
- * One declared local stdio tool, discovered over the pinned MCP subset from a trusted
- * in-memory peer and usable only through an independent job runner.
- *
- * Discovery approves nothing. The person reviews {@link review} and the trusted host passes the
- * approved fingerprint to {@link enable}; only the exact discovered fingerprint registers the tool
- * in the shared executor and returns its opaque independent binding. Each job is then approved
- * separately by the runner, which claims once and dispatches through the executor. There is no
- * call method, no session registration, no grant and no process.
- *
- * The tool ends for good on {@link close}, its signal or any connection end, including a
- * tool-list change or a protocol violation. Ending retires the binding first, which aborts any
- * call in flight, then closes the peer. When the executor retires the binding itself (module
- * removal, replacement, emergency stop) no call can reach the peer any more, but the idle peer
- * stays connected until `close` or the signal: the trusted host calls `close` on disable.
+ * One reviewed local tool from a trusted in-memory peer. Each independent job is approved
+ * and claimed by the runner. This adapter never starts module code or a process.
  */
-export class OfflineMcpTool {
-  readonly review: OfflineToolReview;
-  readonly #manifest: ModuleManifest;
-  readonly #registration: ToolRegistration;
-  readonly #executor: ToolExecutor;
-  readonly #connection: McpConnection;
-  readonly #signal: AbortSignal;
-  readonly #onAbort = (): void => {
-    void this.close();
-  };
-  #binding: IndependentToolBinding | null = null;
-  #ended = false;
-  #closing: Promise<void> | null = null;
-  readonly #dispatch = (invocation: Invocation, signal: AbortSignal): Promise<DispatchResult> => this.#call(invocation, signal);
-
-  private constructor(
-    review: OfflineToolReview,
-    manifest: ModuleManifest,
-    registration: ToolRegistration,
-    owner: Pick<OfflineDiscovery, "executor" | "signal">,
-    connection: McpConnection,
-  ) {
-    this.review = review;
-    this.#manifest = manifest;
-    this.#registration = registration;
-    this.#executor = owner.executor;
-    this.#connection = connection;
-    this.#signal = owner.signal;
-    Object.freeze(this);
-  }
-
-  /**
-   * Connect the peer and read its one tool. Every failure closes the peer before returning.
-   * Call only from trusted host code; nothing in the manifest or the peer's answers approves.
-   */
+export class OfflineMcpTool extends SingleMcpTool {
   static async discover(request: OfflineDiscovery): Promise<OfflineDiscoveryResult> {
-    const { module, server, tool: name } = request.tool;
-    const owner = { executor: request.executor, signal: request.signal };
-    const resolved = stdioServer(request.manifest, server);
-    if (typeof resolved === "string") {
-      return failure({ code: resolved });
-    }
-    const { manifest, declaration } = resolved;
-    if (manifest.id !== module) {
-      return failure({ code: "unknown_server" });
-    }
-    const declared = declaration.tools.find((tool) => tool.name === name);
-    if (declared === undefined) {
-      return failure({ code: "undeclared_tool" });
-    }
-    // Checked again by the executor at binding. Here it keeps a non-local tool's peer unconnected.
-    if (manifest.capabilities.find((capability) => capability.id === declared.capability)?.kind !== "local") {
-      return failure({ code: "not_local" });
-    }
-    const limits = effectiveLimits(manifest.limits, request.limits);
-    if (owner.signal.aborted) {
-      return failure({ code: "aborted" });
-    }
-
-    let ended: EndReason | null = null;
-    let tool: OfflineMcpTool | null = null;
-    const connection = new McpConnection(memoryProcess(request.peer), (reason) => {
-      ended ??= reason;
-      if (tool !== null) {
-        tool.#connectionEnded();
-      }
-    });
-    const deadline = AbortSignal.timeout(DISCOVERY_TIMEOUT_MS);
-    const signal = AbortSignal.any([owner.signal, deadline]);
-    const settle = async (error: OfflineDiscoveryError): Promise<OfflineDiscoveryResult> => {
-      await connection.close();
-      return failure(error);
-    };
-    const interrupted = (): Promise<OfflineDiscoveryResult> => {
-      if (ended !== null && ended !== "closed") {
-        return settle({ code: "server_ended", reason: ended });
-      }
-      return settle(deadline.aborted ? { code: "timeout" } : { code: "aborted" });
-    };
-
-    const handshaken = await handshake(connection, signal);
-    if (handshaken === "interrupted") {
-      return interrupted();
-    }
-    if (handshaken !== "ok") {
-      return settle({ code: handshaken });
-    }
-    const listed = await listTools(connection, signal, MAX_LIST_PAGES);
-    if (listed === "interrupted") {
-      return interrupted();
-    }
-    if (typeof listed === "string") {
-      return settle({ code: listed });
-    }
-    const tools = describeTools(manifest, declaration, listed, limits);
-    if (typeof tools === "string") {
-      return settle({ code: tools });
-    }
-    const entry = tools.find((candidate) => candidate.discovered.identity.tool === name);
-    if (entry === undefined) {
-      return settle({ code: "missing_tool" });
-    }
-    // Ended, aborted or out of time while discovery awaited: offer nothing.
-    if (connection.ended !== null || signal.aborted) {
-      return interrupted();
-    }
-    const { identity, capability, summary, inputSchema, fingerprint } = entry.discovered;
-    const review: OfflineToolReview = Object.freeze({ identity, capability, summary, inputSchema, fingerprint });
-    tool = new OfflineMcpTool(review, manifest, entry.registration, owner, connection);
-    owner.signal.addEventListener("abort", tool.#onAbort, { once: true });
-    return { ok: true, tool };
-  }
-
-  get status(): OfflineToolStatus {
-    if (this.#ended) {
-      return "ended";
-    }
-    return this.#binding === null ? "needs_approval" : "enabled";
-  }
-
-  /**
-   * Register the reviewed tool and bind it for independent jobs, only when `approvedFingerprint`
-   * is exactly the discovered one. A changed schema or version is a different fingerprint and
-   * needs a new discovery and review. The binding is opaque and holds no grant; pass it to
-   * `IndependentJobRunner.open({ tool })`, which approves every job on its own.
-   */
-  enable(approvedFingerprint: string): OfflineEnableResult {
-    if (this.#ended || this.#connection.ended !== null) {
-      return refusal("ended");
-    }
-    if (this.#binding !== null) {
-      return refusal("already_enabled");
-    }
-    if (approvedFingerprint !== this.review.fingerprint) {
-      return refusal("not_approved");
-    }
-    const bound = this.#executor.bindIndependentTool(
-      { manifest: this.#manifest, tool: this.review.identity, dispatch: this.#dispatch },
-      this.#registration,
-    );
-    if (!bound.ok) {
-      return refusal(bound.reason === "busy" ? "conflict" : bound.reason);
-    }
-    this.#binding = bound.binding;
-    return { ok: true, binding: bound.binding };
-  }
-
-  /** Retire the binding (aborting any call in flight) and close the peer. Idempotent. */
-  close(): Promise<void> {
-    this.#closing ??= (async () => {
-      this.#retire();
-      await this.#connection.close();
-    })();
-    return this.#closing;
-  }
-
-  /** The executor's private dispatcher for this tool's binding. Never exported. */
-  #call(invocation: Invocation, signal: AbortSignal): Promise<DispatchResult> {
-    const { tool } = invocation;
-    const expected = this.review.identity;
-    if (this.#ended || this.#connection.ended !== null) {
-      return Promise.resolve({ applied: false, code: "server_unavailable" });
-    }
-    if (
-      tool.module !== expected.module ||
-      tool.version !== expected.version ||
-      tool.server !== expected.server ||
-      tool.tool !== expected.tool ||
-      invocation.target.kind !== "local"
-    ) {
-      return Promise.resolve({ applied: false, code: "tool_unavailable" });
-    }
-    return callTool(this.#connection, tool.tool, invocation.arguments, signal);
-  }
-
-  #connectionEnded(): void {
-    // As in the session host, messages take effect in arrival order: an answer that preceded
-    // the end (a tool-list change, a protocol violation) settles first. The connection has
-    // already ended, so nothing new can be sent meanwhile.
-    setImmediate(() => {
-      void this.close();
-    });
-  }
-
-  #retire(): void {
-    if (this.#ended) {
-      return;
-    }
-    this.#ended = true;
-    this.#signal.removeEventListener("abort", this.#onAbort);
-    this.#binding?.close();
+    return discoverSingleTool(requestWithPeer(request), (state) => new OfflineMcpTool(state));
   }
 }
 
-function failure(error: OfflineDiscoveryError): OfflineDiscoveryResult {
-  return { ok: false, error };
+function requestWithPeer(request: OfflineDiscovery) {
+  return { ...request, open: () => Promise.resolve({ ok: true as const, process: memoryProcess(request.peer) }) };
 }
-
-function refusal(reason: OfflineEnableRefusal): OfflineEnableResult {
-  return { ok: false, reason };
-}
-
 /**
  * The byte streams {@link McpConnection} expects, joined to an in-memory peer. Client lines
  * reach the peer on a later turn of the event loop, as from a pipe, so a reply can never
