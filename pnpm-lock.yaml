@@ -224,6 +224,9 @@ importers:
       '@jarvis/mcp':
         specifier: workspace:*
         version: link:../../packages/mcp
+      '@jarvis/memory':
+        specifier: workspace:*
+        version: link:../../packages/memory
       '@jarvis/modules':
         specifier: workspace:*
         version: link:../../packages/modules

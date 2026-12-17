@@ -31,6 +31,7 @@
     "@jarvis/conversation": "workspace:*",
     "@jarvis/core": "workspace:*",
     "@jarvis/mcp": "workspace:*",
+    "@jarvis/memory": "workspace:*",
     "@jarvis/modules": "workspace:*",
     "@jarvis/providers": "workspace:*",
     "@jarvis/sdk": "workspace:*",

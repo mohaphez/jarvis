@@ -140,6 +140,7 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
           await actions("access", [
             { label: "accessList", help: "accessHelp", args: ["permissions", "list"] },
             { label: "accessRevoke", help: "accessRevokeHelp", args: ["permissions", "revoke", "all"] },
+            { label: "memory", help: "memoryHelp", args: ["memory"] },
           ]);
           break;
         case "limits":
@@ -167,6 +168,7 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
           loaded.profile.voice === null ? item("model", "chooseModel", "modelsHelp") : item("start", "start", "startHelp"),
           item("settings", "settings", "settingsHelp"), item("doctor", "doctor", "doctorHelp"),
           item("help", "help", "helpText"), item("quit", "quit"), item("modules", "modules", "modulesHelp"),
+          item("memory", "memory", "memoryHelp"),
         ]);
         switch (choice) {
           case undefined:
@@ -183,6 +185,7 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
           case "doctor": await doctor(ports); break;
           case "help": say(copy.helpText); break;
           case "modules": await dispatch(["modules"], ports); break;
+          case "memory": await dispatch(["memory"], ports); break;
         }
       }
     }
