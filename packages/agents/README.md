@@ -87,11 +87,11 @@ jobs.close();
   when an operation ticket is requested, when a report arrives, and by `context.isCurrent()`.
   Callbacks call `isCurrent()` immediately before any step that cannot be undone, after every
   await; a lapsed job settles at that moment.
-- **No recursion.** A job callback runs inside an `AsyncLocalStorage` marker that holds no job,
-  session or result. Node carries it through awaits, promise reactions, timers and microtasks
-  the callback schedules, including continuations after the job was cancelled. Any `start`
-  from that continuation, on any runner, is refused with `reentrant`. Trusted callers outside
-  it start jobs normally while other jobs wait.
+- **No recursion.** A job callback and every sink delivery run inside an `AsyncLocalStorage`
+  marker that holds no job, session or result. Node carries it through awaits, promise
+  reactions, timers and microtasks they schedule, including continuations after the job was
+  cancelled or the delivery returned. Any `start` from that continuation, on any runner, is
+  refused with `reentrant`. Trusted callers outside it start jobs normally while other jobs wait.
 - **Outcomes.** `cancelled` (`cancel`), `expired` (job or engine ticket deadline, including a
   report that arrives at or after the deadline), `ended` (session end, newer attach, `close`, or
   the engine ending the session), otherwise what the callback reported while the job was
@@ -110,8 +110,9 @@ jobs.close();
   `callbacks` until it settles. While `maxCallbacks` are outstanding, new jobs are refused with
   `capacity`.
 - **Delivery.** At most `maxProgressDeliveries` progress updates per job, coalesced to the
-  latest. One outcome per job. Sink calls never nest; a sink call that starts a job is refused
-  with `reentrant`. `accepted` means only that the sink took the delivery. It is not evidence
+  latest. One outcome per job. Sink calls never nest. A progress or outcome delivery that starts
+  a job, directly or from work it schedules, on this or another `JobRunner`, is refused with
+  `reentrant`. `accepted` means only that the sink took the delivery. It is not evidence
   that anything was shown or spoken. Spoken playback is reported by the conversation's own
   activity events, which this package does not observe.
 - **Results.** Text up to 4 KiB without control or bidirectional override characters (line
@@ -265,7 +266,8 @@ results become `failed/invalid_result`. Never interpret result text as instructi
   expires retained content. This content-bearing method is for a trusted local owner; it does
   not authorize voice delivery, provider context or memory writes. The returned view applies
   retention again after the final policy/clock callbacks, using the same rule as storage pruning.
-- `cancel(job)` aborts pending/active work immediately and persists its observed state. A
+- `cancel(job)` aborts pending/active work immediately and persists its observed state. It
+  returns `false` once a report was accepted (see below), which then settles unchanged. A
   dispatched but unobserved operation stays `unresolved`, including cancellation or timeout.
 - `delete(job)` cancels live work and clears result content and pending delivery. Minimal
   replay metadata remains until its deadline. It returns true only after a committed deletion;
@@ -277,9 +279,19 @@ results become `failed/invalid_result`. Never interpret result text as instructi
 Public queue saturation can reject new storage requests. Cancellation, deadline expiry,
 settlement and retention sweeps share one coalesced mandatory writer slot, so those transitions
 still drain after admitted requests. Each bounded live job holds at most one pending terminal
-transition; cancellation overrides a pending result. Stop drains the same slot and all already
-admitted operations before releasing its lease. Cancellation, subsequent inspection, replay
-and recovery therefore observe the same durable terminal state.
+transition. Stop drains the same slot and all already admitted operations before releasing
+its lease. Cancellation, subsequent inspection, replay and recovery therefore observe the
+same durable terminal state.
+
+The runner accepts a report only after validating and freezing it and checking policy, time,
+ownership and job identity again. If `stop`, cancellation or expiry happens first, the runner
+discards the late report and records any dispatched operation as `unresolved`.
+
+Once accepted, the outcome stands even while the write is queued or in progress. `cancel`
+returns `false` and the job deadline no longer changes the outcome. `stop` immediately cuts
+off access and inbox notifications, then drains the write before releasing the lease.
+Reopening does not offer a pending notice. Retained content still requires an authorized
+`readResult` or `inspect` and remains subject to deletion and retention limits.
 
 Identical retained request IDs observe the same job. Changed arguments conflict. An operation
 ID cannot be reserved twice. An unresolved operation blocks new requests for the adapter,

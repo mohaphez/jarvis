@@ -146,8 +146,8 @@ export type JobRefusal =
   /** The engine opened no work ticket (session not started, ending, or its work bound reached). */
   | "no_work_ticket"
   /**
-   * Called from a job callback, anywhere in its asynchronous continuation (after awaits,
-   * timers, callbacks it scheduled), or from a sink delivery. Jobs never start jobs.
+   * Called from a job callback or a sink delivery, anywhere in its asynchronous continuation
+   * (after awaits, timers, callbacks it scheduled), on any runner. Jobs never start jobs.
    */
   | "reentrant"
   | "closed";
@@ -187,7 +187,8 @@ export interface JobStatus {
 /**
  * Typed feedback for the conversation or CLI. Called on a microtask after the job changed,
  * never awaited; it must return quickly. Return `true` when the delivery was taken (for
- * example queued in a bounded feed), `false` when it was not. Deliveries never nest.
+ * example queued in a bounded feed), `false` when it was not. Deliveries never nest, and the
+ * sink and everything it schedules cannot start a job on any runner.
  */
 export interface JobSink {
   deliver(delivery: JobDelivery): boolean;
@@ -272,11 +273,11 @@ const LOCAL: ResultSource = Object.freeze({ kind: "local" });
 const THREW: unique symbol = Symbol("threw");
 
 /**
- * Marks the asynchronous execution of job callbacks. Node propagates the store through awaits,
- * promise reactions, timers and microtasks the callback schedules, so a start from anywhere in
- * that continuation is refused, while unrelated callers outside it are not. The store is a
- * constant: it holds no job, session or result. Shared by every runner, so a job of one runner
- * cannot start a job in another.
+ * Marks the asynchronous execution of job callbacks and sink deliveries. Node propagates the
+ * store through awaits, promise reactions, timers and microtasks they schedule, so a start from
+ * anywhere in that continuation is refused, while unrelated callers outside it are not. The
+ * store is a constant: it holds no job, session or result. Shared by every runner, so neither a
+ * job nor a delivery of one runner can start a job in another.
  */
 const jobExecution = new AsyncLocalStorage<true>();
 
@@ -314,7 +315,6 @@ export class JobRunner {
   /** Highest session ever attached; sessions only move forward. */
   #highest = Number.NEGATIVE_INFINITY;
   #callbacks = 0;
-  #delivering = false;
   #drainScheduled = false;
   #closed = false;
   #refused = 0;
@@ -518,7 +518,7 @@ export class JobRunner {
     if (this.#closed) {
       return "closed";
     }
-    if (this.#delivering || jobExecution.getStore() !== undefined) {
+    if (jobExecution.getStore() !== undefined) {
       return "reentrant";
     }
     return undefined;
@@ -748,13 +748,8 @@ export class JobRunner {
 
   /** Deliver in order. A delivery queued from inside the sink is picked up by the same loop. */
   #drainNow(): void {
-    this.#delivering = true;
-    try {
-      for (let record = this.#outbox.shift(); record !== undefined; record = this.#outbox.shift()) {
-        this.#deliverPending(record);
-      }
-    } finally {
-      this.#delivering = false;
+    for (let record = this.#outbox.shift(); record !== undefined; record = this.#outbox.shift()) {
+      this.#deliverPending(record);
     }
   }
 
@@ -806,7 +801,7 @@ export class JobRunner {
 
   #deliver(delivery: JobDelivery): boolean {
     try {
-      const accepted: unknown = this.#sink.deliver(Object.freeze(delivery));
+      const accepted: unknown = jobExecution.run(true, () => this.#sink.deliver(Object.freeze(delivery)));
       return accepted === true;
     } catch {
       this.#faults++;

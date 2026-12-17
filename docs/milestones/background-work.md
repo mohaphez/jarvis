@@ -1,6 +1,6 @@
 # Independent jobs, result delivery and memory
 
-**M4, M5 and M7 · independent jobs, session tool preference, private inbox library, terminal owner commands, opt-in generic notices and status-only reconciliation of unknown work implemented, synthetic evidence only · checked December 16, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed, retain a bounded result, expose metadata and optionally offer one generic local notice. A [callback bridge](../../packages/agents/src/independent-callback.ts) lets a trusted lookup answer later through a completion bound to its one call, and an [offline worker double](#offline-worker-double) shows the same reply from an in-process worker in the style of an external one. An [executor-backed tool source](#executor-backed-local-tool) lets the same runner call one registered module tool of capability kind `local` through the shared executor; the terminal client can propose it when a trusted host supplies the tool and its fixed inputs, shown with a synthetic [offline example](../typescript-cli.md#offline-tool-example). The [terminal client](../typescript-cli.md#background-jobs-trusted-hosts-only) exposes jobs through owner-only `jobs` commands and, when the host also reports an opt-in, shows the fixed line “A job result is ready.” at a safe pause. Both need an embedding application that injects a trusted lock-state host. The production `jarvis` command has none, so jobs and notices stay unavailable there. For session jobs, [preferring a tool over reasoning](#preferring-a-tool-over-reasoning) prepares one job from a trusted host's explicit choice: a suitable registered tool always wins, and a separately configured reasoning route is used only after the host declares that no tool suffices. No command or conversation host makes that choice yet. Production lock monitoring, spoken notices, external tools, external workers and memory remain unsupported.
+**M4, M5 and M7 · independent jobs, session tool preference, private inbox library, terminal owner commands, opt-in generic notices and status-only reconciliation of unknown work implemented, synthetic evidence only · checked December 17, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed, retain a bounded result, expose metadata and optionally offer one generic local notice. A [callback bridge](../../packages/agents/src/independent-callback.ts) lets a trusted lookup answer later through a completion bound to its one call, and an [offline worker double](#offline-worker-double) shows the same reply from an in-process worker in the style of an external one. An [executor-backed tool source](#executor-backed-local-tool) lets the same runner call one registered module tool of capability kind `local` through the shared executor; the terminal client can propose it when a trusted host supplies the tool and its fixed inputs, shown with a synthetic [offline example](../typescript-cli.md#offline-tool-example). The [terminal client](../typescript-cli.md#background-jobs-trusted-hosts-only) exposes jobs through owner-only `jobs` commands and, when the host also reports an opt-in, shows the fixed line “A job result is ready.” at a safe pause. Both need an embedding application that injects a trusted lock-state host. The production `jarvis` command has none, so jobs and notices stay unavailable there. For session jobs, [preferring a tool over reasoning](#preferring-a-tool-over-reasoning) prepares one job from a trusted host's explicit choice: a suitable registered tool always wins, and a separately configured reasoning route is used only after the host declares that no tool suffices. No command or conversation host makes that choice yet. Production lock monitoring, spoken notices, external tools, external workers and memory remain unsupported.
 
 ## Terminal owner jobs
 
@@ -363,6 +363,9 @@ before handoff cost nothing. Active jobs, outstanding callbacks, deadlines, work
 registrations keep the runner's and executor's existing bounds (`JOB_LIMITS`, module
 `maxConcurrentCalls`, `SESSION_BOUNDS.workMs`, 1,024 registered tools). The budget counts
 handoffs and reply bytes only; it is not a price, token count or provider charge.
+Progress and outcome deliveries run inside the same execution marker as job callbacks, so
+neither a sink nor work it schedules can start a job on any session runner; callers outside
+a delivery are unaffected.
 
 **Decisions.** One function over the two existing job builders instead of a dispatcher,
 matcher or registry: the varying input today is one trusted caller's exact candidate, and the
@@ -397,6 +400,14 @@ Opening interrupted by owner release rejects and drains its lease without return
 Deletion reports success only after commit. Inspection applies the same retention rule as
 pruning after its final policy/clock callbacks, withholding content and metadata that expire
 during the read. The same rule supplies `lookup` metadata and explicit `readResult` retrieval.
+
+**Settlement precedence.** The runner accepts a validated report only after its final policy,
+clock, ownership and live-job checks. A lock, stop, cancellation or expiry before acceptance
+discards the late report and leaves a dispatched operation `unresolved`. After acceptance,
+cancellation returns `false` and expiry cannot replace the outcome. A lock cuts off access
+and inbox notifications immediately, but the runner finishes the queued or in-progress save.
+Reopening never offers a notice automatically. Retention and deletion still apply.
+Details: [package guide](../../packages/agents/README.md#independent-local-jobs).
 
 ## Private inbox and lookup interface
 
@@ -726,11 +737,40 @@ compiled `callbackAdapter`:
   promise left one dispatch with an unknown outcome and no notice. Rejection after a
   completion or abort did not replace the first outcome or leave a listener attached.
 
-**Known issue, also reproduced without the callback bridge:** a lock or stop within about 1 ms after a successful
-report can record the dispatched job as cancelled with no unresolved effect (“cancelled before
-it ran”) and drop its result. It reproduces with a plain promise adapter on the unchanged
-runner: `stop` replaces the pending transition while the success is being saved. It is
-tracked as a follow-up; wave 3 does not change the runner.
+**PASS, synthetic settlement and delivery precedence (December 17, 2026):** compiled package
+entries, disposable profiles under short temporary directories, blocked fetch calls, and a
+disposable driver-only hold on checkpoint file sync; the runner itself was not changed for
+testing. Earlier, a lock or stop about 1 ms after a successful report recorded the dispatched
+job as `cancelled`, not unresolved, and dropped its result, and an outcome sink could start a
+job on another session runner or from a continuation it scheduled. Before the repair the
+same drivers showed this, with locks at 0 and 1 ms losing the result and 9 nested outcome
+starts admitted. After it:
+
+- A lock 0, 1, 2, 3, 5 and 8 ms after a successful report left every job `succeeded` with
+  its result after reopen.
+- Lock or shutdown while the accepted save was held: `stop` waited for that save. After
+  reopen the job was `succeeded` with the original text, 1 dispatch, 0 inbox signals and no
+  redispatch. The same held while the transition was queued behind another job's held
+  deletion, which still removed that job's content.
+- During a held save, `cancel` returned `false`, a passed deadline and a second or third
+  completion (returning `false`) changed nothing, and the original text survived. A later
+  `delete` returned `true` and removed the content. Content retention that ended during the
+  hold withheld the text.
+- A lock before approval made 0 dispatches. A lock inside report validation or a policy
+  revocation before the final check left the job `cancelled`, unresolved, with no text or
+  signal. A lock during a call that ignored abort finished in about 1 ms, the late success
+  was discarded and a new request got `reconcile_required`. A synthetic sync failure poisoned
+  the writer and reopened as `unknown`, unresolved. A second writer was refused with
+  `ownership`, and releasing ownership during a call reopened as `unknown`, unresolved.
+- Two attached session runners: 20 starts from the first progress and outcome deliveries, on
+  the same and the other runner, synchronously, on a microtask, in a promise continuation,
+  after an await and on a timer, were all refused `reentrant` with 0 nested work. Callers
+  outside delivery started on both runners. A truthy non-`true` answer was `rejected` with
+  one take, literal `true` was `accepted`, a throwing sink counted 1 fault, session end
+  forgot the result, progress stayed bounded at 16 in order, and a start from a job callback
+  stayed `reentrant`. Both package examples printed their documented results.
+
+Crash durability between save steps, a production lock monitor and live hosts are NOT VERIFIED.
 
 **PASS, synthetic terminal owner journeys:** the compiled `runCli` in a disposable
 PTY with offline voice/provider doubles and an injected trusted host covered the following:

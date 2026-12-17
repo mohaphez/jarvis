@@ -80,6 +80,7 @@ interface LiveJob {
   state: IndependentStatus["state"];
   dispatched: boolean;
   callbackPending: boolean;
+  accepted: boolean;
   pending: TerminalTransition | null;
   timer: Timer | null;
 }
@@ -246,7 +247,7 @@ export class IndependentJobRunner {
     if (typeof prepared === "string") return { ok: false, reason: prepared };
     const live: LiveJob = {
       job, requestId: intent.requestId, operationId: intent.operationId, fingerprint,
-      abort, state: "approving", dispatched: false, timer: null, pending: null, callbackPending: true,
+      abort, state: "approving", dispatched: false, timer: null, pending: null, callbackPending: true, accepted: false,
       deadlineAt, forgetAt: now + intent.retention.metadataMs,
       label: intent.label, createdAt: now, contentUntil: now + intent.retention.contentMs, origin: origin ?? null,
     };
@@ -602,8 +603,10 @@ export class IndependentJobRunner {
     this.#retentionTimer = null;
     for (const live of this.#live.values()) {
       if (live.abort.signal.aborted) continue;
-      live.pending = terminal("cancelled", live.dispatched);
-      live.state = "cancelled";
+      if (!live.accepted) {
+        live.pending = terminal("cancelled", live.dispatched);
+        live.state = "cancelled";
+      }
       live.timer?.cancel();
       live.timer = null;
       live.abort.abort();
@@ -672,6 +675,7 @@ export class IndependentJobRunner {
         text: outcome.status === "succeeded" ? outcome.text : null,
         pendingResult: outcome.status === "succeeded" ? randomUUID() : null,
         failure: outcome.status === "failed" ? outcome.code : null });
+      live.accepted = true;
       await this.#requestMaintenance();
       if (this.#usable() && this.#checkpoint.records.some((record) => record.job === live.job && record.pendingResult !== null)) {
         try { callbackScope.run(true, () => this.#inboxListener?.()); } catch { /* A local observer cannot undo settlement. */ }
@@ -700,7 +704,7 @@ export class IndependentJobRunner {
     // Cancellation from inside a clock sample must invalidate immediately, without
     // recursively invoking that same port before its outer sample has returned.
     const now = this.#timing ? this.#lastNow : this.#now();
-    if (live.abort.signal.aborted || this.#live.get(live.requestId) !== live) return false;
+    if (live.accepted || live.abort.signal.aborted || this.#live.get(live.requestId) !== live) return false;
     this.#generation++;
     live.state = now >= live.deadlineAt ? "expired" : outcome;
     live.pending = terminal(live.state, live.dispatched);
@@ -769,7 +773,6 @@ export class IndependentJobRunner {
 
   async #drainTerminal(live: LiveJob): Promise<void> {
     if (live.pending === null) return;
-    if (!live.abort.signal.aborted && !this.#authorized(live)) this.#invalidate(live, "cancelled");
     const pending = live.pending;
     live.pending = null;
     const current = this.#checkpoint.records.find((record) => record.job === live.job &&
