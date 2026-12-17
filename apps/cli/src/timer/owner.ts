@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { IndependentJobRunner, INDEPENDENT_JOB_LIMITS, type IndependentInbox, type IndependentInboxLookup, type IndependentIntent } from "@jarvis/agents";
+import { IndependentJobRunner, INDEPENDENT_JOB_LIMITS, JOB_LIMITS, type IndependentInbox, type IndependentInboxLookup, type IndependentIntent } from "@jarvis/agents";
 import type { ConversationActionRequest } from "@jarvis/conversation";
 import { ModuleStore } from "@jarvis/modules";
 import type { ClientActionResult } from "@jarvis/providers";
@@ -10,14 +10,15 @@ import type { DesktopJobs } from "../desktop-jobs.js";
 import { JobNotices } from "../job-notices.js";
 import { approvalQuestion, type JobsTerminal, type JobQuestion } from "../owner-jobs.js";
 import { parseSpokenTimerProposal } from "../spoken-action.js";
-import { parseTimerSeconds } from "./proposal.js";
-import { openReviewedTimer, type ReviewedTimerSource } from "./source.js";
+import { parseTimerProposal, parseTimerSeconds } from "./proposal.js";
+import { openReviewedTimer, REVIEWED_TIMER, type ReviewedTimerSource } from "./source.js";
 
 interface Operation {
   readonly operationId: string;
   readonly requestId: string;
   readonly seconds: string;
   readonly expiresAt: number;
+  readonly approvalExpiresAt: number;
   readonly abort: AbortController;
   readonly pending: AbortController;
   readonly origin: symbol | null;
@@ -30,6 +31,7 @@ interface Operation {
   saved: boolean;
   finished: boolean;
   timer: ReturnType<typeof setTimeout> | undefined;
+  approvalTimer: ReturnType<typeof setTimeout> | undefined;
 }
 
 interface TimerOwnerOptions {
@@ -64,9 +66,10 @@ export class TimerOwner {
   async #installation(): Promise<ModuleStore | null> {
     const opened = await ModuleStore.open(this.#options.storePath);
     if (!opened.ok) return null;
-    const record = await opened.value.verify("timer");
-    return record.ok && record.value.status === "active" &&
-      record.value.capabilities.some((entry) => entry.capability.id === "timer" && entry.approved) ? opened.value : null;
+    const record = await opened.value.verify(REVIEWED_TIMER.id);
+    return record.ok && record.value.status === "active" && record.value.id === REVIEWED_TIMER.id &&
+      record.value.version === REVIEWED_TIMER.version && record.value.sha256 === REVIEWED_TIMER.sha256 &&
+      record.value.capabilities.some((entry) => entry.capability.id === REVIEWED_TIMER.id && entry.capability.kind === "local" && entry.approved) ? opened.value : null;
   }
 
   invalidate(): void {
@@ -110,14 +113,19 @@ export class TimerOwner {
   }
 
   typed(text: string): void {
-    const seconds = parseTimerSeconds(/^timer +(.+)$/i.exec(text.trim())?.[1]);
+    const seconds = parseTimerProposal(text)?.seconds ?? null;
     if (seconds === null) {
-      this.#options.terminal.line("Use timer <seconds>, from 1 through 45. This proposes a local action; it grants no permission.");
+      this.#options.terminal.line("Use timer <duration>, from 1 second through 24 hours, for example timer 2 minutes. This proposes a local action; it grants no permission.");
       return;
     }
     void this.#request(seconds).then((result) => {
       if (result.status === "confirmed") this.#options.terminal.line("The exact Timer completed and its result was saved. Playback is not confirmed.");
     });
+  }
+
+  localProposal(seconds: string, signal: AbortSignal): void {
+    if (signal.aborted || parseTimerSeconds(seconds) !== seconds) return;
+    void this.#request(seconds, signal);
   }
 
   spoken(request: ConversationActionRequest): Promise<ClientActionResult> {
@@ -147,11 +155,12 @@ export class TimerOwner {
     let settle: (result: ClientActionResult) => void = () => undefined;
     const result = new Promise<ClientActionResult>((resolve) => { settle = resolve; });
     let resolved = false;
+    const approvalExpiresAt = Date.now() + JOB_LIMITS.maxTimeoutMs;
     const operation: Operation = {
       operationId: randomUUID(), requestId: randomUUID(), seconds,
-      expiresAt: Date.now() + INDEPENDENT_JOB_LIMITS.maxTimeoutMs,
+      expiresAt: approvalExpiresAt + Number(seconds) * 1000, approvalExpiresAt,
       abort: new AbortController(), pending: new AbortController(), origin: terminal.pause()?.conversation ?? null,
-      source: undefined, runner: undefined, job: undefined, granted: false, alerts: false, saved: false, finished: false, timer: undefined,
+      source: undefined, runner: undefined, job: undefined, granted: false, alerts: false, saved: false, finished: false, timer: undefined, approvalTimer: undefined,
       resolve: (value) => {
         if (resolved) return;
         resolved = true;
@@ -167,6 +176,9 @@ export class TimerOwner {
       operation.resolve({ status: operation.granted ? "indeterminate" : "denied" });
     };
     this.#operation = operation;
+    operation.approvalTimer = setTimeout(() => {
+      if (!operation.granted && this.#operation === operation) void this.#retire("revoked");
+    }, JOB_LIMITS.maxTimeoutMs);
     operation.timer = setTimeout(() => {
       operation.resolve({ status: operation.granted ? "indeterminate" : "denied" });
       if (this.#operation === operation) void this.#retire("revoked");
@@ -250,7 +262,7 @@ export class TimerOwner {
     const started = runner.start({
       requestId: operation.requestId, operationId: operation.operationId, label: "timer", inputs: { seconds: operation.seconds },
       expiresAt: operation.expiresAt, retention: { contentMs: INDEPENDENT_JOB_LIMITS.maxContentMs, metadataMs: INDEPENDENT_JOB_LIMITS.maxMetadataMs },
-      limits: { timeoutMs: INDEPENDENT_JOB_LIMITS.maxTimeoutMs, operations: 1, resultBytes: 1024 },
+      limits: { timeoutMs: Number(operation.seconds) * 1000 + JOB_LIMITS.maxTimeoutMs, operations: 1, resultBytes: 1024 },
     }, operation.origin ?? undefined);
     if (!started.ok) {
       terminal.line(`Timer reservation refused [${started.reason}]. Nothing was dispatched and nothing is retried. Use jobs to inspect existing history.`);
@@ -288,6 +300,7 @@ export class TimerOwner {
       return false;
     }
     operation.granted = true;
+    clearTimeout(operation.approvalTimer);
     terminal.line("Approved once for this Timer. The runner must save its claim before dispatch; completion is still pending.");
     return true;
   }
@@ -304,7 +317,7 @@ export class TimerOwner {
 
   #allowed(): boolean { return !this.#closed && this.#options.desktop.available(); }
   #current(operation: Operation): boolean { return this.#operation === operation && !operation.abort.signal.aborted && this.#allowed(); }
-  #pending(operation: Operation): boolean { return this.#current(operation) && !operation.pending.signal.aborted && Date.now() < operation.expiresAt; }
+  #pending(operation: Operation): boolean { return this.#current(operation) && !operation.pending.signal.aborted && Date.now() < operation.approvalExpiresAt; }
 
   revoke(reason: "locked" | "revoked" | "shutdown"): void { void this.#retire(reason); }
   async close(): Promise<void> {
@@ -327,6 +340,7 @@ export class TimerOwner {
       operation.abort.abort();
       operation.pending.abort();
       clearTimeout(operation.timer);
+      clearTimeout(operation.approvalTimer);
       operation.resolve({ status: operation.granted ? "indeterminate" : "denied" });
     }
     const opening = this.#opening;
@@ -339,7 +353,7 @@ function wasAborted(signal: AbortSignal): boolean { return signal.aborted; }
 
 const DISCOVERY: JobQuestion = {
   lines: ["Discover the installed reviewed Timer in the Linux sandbox once?", "This starts a bounded local MCP process to check its tool schema. It does not start a countdown.",
-    "Only the reviewed Timer 0.1.0, local timer capability and fixed fingerprint are accepted. No network, provider, account or paid operation is requested.",
+    `Only the reviewed Timer ${REVIEWED_TIMER.version}, local timer capability and fixed fingerprint are accepted. No network, provider, account or paid operation is requested.`,
     "A separate question shows the exact countdown, operation, limits and retention. Quit, lock or withdrawal closes discovery."],
   prompt: "Type discover to check this Timer; anything else declines [decline]: ", word: "discover",
   accepted: "Discovery selected. Countdown permission is still absent.", declined: "Discovery declined. No countdown was started.", withdrawn: "Timer discovery was withdrawn. No countdown was approved.",

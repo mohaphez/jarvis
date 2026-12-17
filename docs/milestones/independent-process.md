@@ -86,17 +86,34 @@ package README. Independent review and the integration full gate are required be
 
 The internal [Timer library](../../apps/cli/src/timer/README.md) composes the installed module
 store, real sandbox and existing independent runner. Its English whole-proposal parser
-produces only frozen canonical seconds for 1 through 45 seconds. The shared duration parser
-also supports the typed `timer` command. Unsupported languages and partial or ambiguous forms
+produces only frozen canonical seconds for 1 through 86,400 seconds, including natural
+English requests in seconds, minutes and hours. The shared duration parser also supports
+the typed `timer` command. Unsupported languages and partial or ambiguous forms
 are refused. No transcript is forwarded, stored or treated as authority.
 
 Opening is explicit and requires the caller's store, live owner permission and withdrawal
-signal. It verifies the installed Timer 0.1.0 artifact and approved active snapshot, detects
+signal. It verifies the installed Timer 0.2.0 artifact and approved active snapshot, detects
 the sandbox, verifies again and enables only the reviewed schema fingerprint on a fresh
 dedicated executor. `reverify()` lets the owner await the same installation immediately
 before accepting an exact job approval. `status` reflects process and authority liveness;
 finite lifetime, invalidation and awaited idempotent close retire the source. A later
 operation needs explicit reopening, with no replay of prior work.
+
+`REVIEWED_TIMER` in the source library is the authoritative artifact and schema pin. The
+owner checks that exact version and digest before advertising voice actions. Timer 0.2.0
+replaces the large enumerated duration schema with a one-to-five-character string; its
+Python executable validates canonical ASCII digits and the 86,400-second ceiling before
+casting. The schema change intentionally retires the Timer 0.1.0 pin.
+
+The owner gives each operation its duration plus a 60-second margin for setup, durable
+claim and delivery. The independent job ceiling and manifest ceiling now permit 24 hours
+plus that margin. The source explicitly narrows its MCP call limit to its remaining
+lifetime. Default MCP calls, session work and the owner's pending approval window remain
+60 seconds. Longer declarations are requests, never automatic permission. The synchronous
+`TimerOwner.localProposal(seconds, signal)` entry point validates canonical seconds and
+uses the existing exact-approval path; it creates no fake conversation delegation.
+The maximum content-retention window also includes the one-minute margin, preventing a
+24-hour countdown from expiring its result before completion. Approval shows the exact window.
 
 An optional pure independent-MCP receipt predicate receives only immutable invocation
 arguments and the raw error and structured-content fields. The Timer requires explicit
@@ -117,7 +134,25 @@ correlated start, await the terminal record, offer its generic notice once and e
 read its result. Close both owners, reopen and inspect the saved job without starting it.
 Finally await sandbox exits and remove the disposable profile and artifact copies.
 
-Checked on 17 December 2026 on Linux x64 and Node 22.22.3:
+Timer 0.2.0 was checked on 17 December 2026 on Linux x64 and Node 22.22.3:
+
+| Journey | Observed result | Status |
+| --- | --- | --- |
+| Natural English minute, 55-second and two-hour requests | Canonical values were `"60"`, `"55"` and `"7200"`. Numeric and word forms reached the 24-hour boundary; negation, extra clauses, zero and overflow were refused. Existing Spanish, French and German seconds phrases still parsed. | PASS, synthetic software |
+| New artifact and schema discovery in the real sandbox | Timer 0.2.0 matched the exported artifact digest and normalized schema fingerprint. Default discovery still bound a 60-second call; the explicit 61-second source limit remained separate. | PASS, synthetic software |
+| Exact approved one-second request | One correlated start and exact elapsed receipt; saved success was visible after roughly 1.5 seconds. Duplicate reservation and reopening history caused no additional call. | PASS, synthetic software |
+| Scoped builds, lint and typechecks | SDK, agents, MCP and CLI checks passed. No repository tests changed. Every disposable profile was removed and every launched sandbox exited. | PASS, local software |
+| One-minute integrated owner, full 24-hour countdown and physical speech or alerts | Not exercised by the short process journey. | NOT VERIFIED |
+
+To reproduce the bounded process check, pack the external Timer 0.2.0 source with the
+current CLI and compare its digest with `REVIEWED_TIMER`. Install it into a disposable
+store, enable it, approve only the local Timer capability, then open the reviewed source
+with an explicit 61-second lifetime. Approve an exact canonical `"1"` request through the
+independent runner after `reverify()`. Expect one start with total 1, an exact elapsed
+receipt after at least one second, and retained success without another call after reopening.
+Close the runner and source, await sandbox exit and remove the disposable profile.
+
+Historical Timer 0.1.0 checks on 17 December 2026 on Linux x64 and Node 22.22.3:
 
 | Installed source journey | Observed result | Status |
 | --- | --- | --- |
@@ -129,9 +164,9 @@ Checked on 17 December 2026 on Linux x64 and Node 22.22.3:
 | Wrong token, malformed, duplicate or late progress | No false start; only the first matching valid pending event reached the owner. Its operation and total still required exact owner comparison. | PASS, synthetic peers |
 | Existing offline lookup and supplied public-page examples | Both retained their prior approval, result and no-replay behavior. | PASS, synthetic software |
 
-These checks added no repository test cases. Parser, authority-race and receipt-contract
-coverage remains available for the integration test-phase decision. The independent review
-and full integration gate are still required.
+These historical checks added no repository test cases. Parser, authority-race and receipt-contract
+coverage remains available for a future approved test phase. Independent review, a full
+integration gate and physical device evidence are not established by the current bounded checks.
 
 See the [owner Timer](background-work.md#production-owner-timer) for terminal approval,
 desktop observation, spoken proposals and notification rules. These library checks do not

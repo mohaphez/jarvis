@@ -4,12 +4,33 @@ const ENGLISH_SMALL = [
 ] as const;
 const NUMBERS = new Map<string, number>();
 for (const [index, word] of ENGLISH_SMALL.entries()) NUMBERS.set(word, index + 1);
-for (const [tens, word] of [[20, "twenty"], [30, "thirty"], [40, "forty"]] as const) {
+for (const [tens, word] of [[20, "twenty"], [30, "thirty"], [40, "forty"], [50, "fifty"], [60, "sixty"], [70, "seventy"], [80, "eighty"], [90, "ninety"]] as const) {
   NUMBERS.set(word, tens);
   for (const [index, unit] of ENGLISH_SMALL.slice(0, 9).entries()) {
-    const seconds = tens + index + 1;
-    if (seconds <= 45) NUMBERS.set(`${word} ${unit}`, seconds);
+    NUMBERS.set(`${word} ${unit}`, tens + index + 1);
   }
+}
+
+export const TIMER_MAX_SECONDS = 86_400;
+
+function underThousand(text: string): number | null {
+  const small = NUMBERS.get(text);
+  if (small !== undefined) return small;
+  const hundred = /^([a-z]+) hundred(?: (?:and )?(.+))?$/.exec(text);
+  const hundreds = NUMBERS.get(hundred?.[1] ?? "");
+  const rest = hundred?.[2];
+  if (hundreds === undefined || hundreds > 9 || (rest !== undefined && !NUMBERS.has(rest))) return null;
+  return hundreds * 100 + (rest === undefined ? 0 : NUMBERS.get(rest) ?? 0);
+}
+
+function quantity(text: string): number | null {
+  if (/^[1-9][0-9]{0,4}$/.test(text)) return Number(text);
+  const words = text.replace(/(?<=[a-z])-(?=[a-z])/g, " ");
+  const thousands = /^(.+) thousand(?: (.+))?$/.exec(words);
+  if (thousands === null) return underThousand(words);
+  const count = NUMBERS.get(thousands[1] ?? "");
+  const rest = thousands[2] === undefined ? 0 : underThousand(thousands[2]);
+  return count === undefined || rest === null ? null : count * 1000 + rest;
 }
 
 function normalized(input: unknown): string | null {
@@ -21,12 +42,12 @@ function normalized(input: unknown): string | null {
 export function parseTimerSeconds(input: unknown): string | null {
   const text = normalized(input);
   if (text === null) return null;
-  if (/^[1-9][0-9]?$/.test(text)) {
-    const seconds = Number(text);
-    return seconds <= 45 ? String(seconds) : null;
-  }
-  const seconds = NUMBERS.get(text.replace(/(?<=[a-z])-(?=[a-z])/g, " "));
-  return seconds === undefined ? null : String(seconds);
+  const duration = /^(.+?) (seconds?|minutes?|hours?)$/.exec(text);
+  const amount = quantity(duration?.[1] ?? text);
+  const unit = duration?.[2];
+  const multiplier = unit?.startsWith("hour") ? 3600 : unit?.startsWith("minute") ? 60 : 1;
+  const seconds = amount === null ? 0 : amount * multiplier;
+  return seconds >= 1 && seconds <= TIMER_MAX_SECONDS ? String(seconds) : null;
 }
 
 export interface TimerProposal {
@@ -37,10 +58,16 @@ export interface TimerProposal {
 export function parseTimerProposal(input: unknown): TimerProposal | null {
   const text = normalized(input);
   if (text === null) return null;
-  const whole = text.replace(/[.!?]$/, "").trim();
-  const english = /^(?:set|start) a timer for (.+) seconds?$/.exec(whole)
-    ?? /^(?:set|start) a (.+)-second timer$/.exec(whole);
-  const duration = english?.[1];
+  const whole = text.replace(/[.!?]$/, "").trim()
+    .replace(/^(?:great|okay|ok),? +/, "")
+    .replace(/^jarvis,? +/, "")
+    .replace(/^(?:please +|(?:could|can|would) you (?:please +)?)/, "");
+  const english = /^(?:set(?: up)?|start) (?:a|the) timer for (.+ (?:seconds?|minutes?|hours?))$/.exec(whole)
+    ?? /^timer(?: for)? (.+)$/.exec(whole);
+  const compound = /^(?:set|start) a (.+)-(second|minute|hour) timer$/.exec(whole);
+  const amount = compound?.[1];
+  const unit = compound?.[2];
+  const duration = english?.[1] ?? (amount === undefined || unit === undefined ? undefined : `${amount} ${unit}`);
   const seconds = duration === undefined ? null : parseTimerSeconds(duration);
   return seconds === null ? null : Object.freeze({ seconds });
 }

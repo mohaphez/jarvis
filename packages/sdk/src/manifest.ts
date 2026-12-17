@@ -18,7 +18,7 @@ export const MANIFEST_MAX_BYTES = 64 * 1024;
  * engine enforces whichever is lower, the module's request or local policy.
  */
 export const MODULE_LIMIT_CEILINGS = {
-  callTimeoutSeconds: 60,
+  callTimeoutSeconds: 24 * 60 * 60 + 60,
   maxResultBytes: 64 * 1024,
   maxConcurrentCalls: 4,
 } as const;

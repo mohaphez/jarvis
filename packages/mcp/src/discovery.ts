@@ -259,13 +259,10 @@ export function fingerprint(identity: ToolIdentity, inputSchema: ObjectSchema): 
 
 /** Per limit, the lower of the manifest's request and the local policy. */
 export function effectiveLimits(requested: ModuleLimits, policy: ModuleLimits | undefined): ModuleLimits {
-  if (policy === undefined) {
-    return requested;
-  }
   return {
-    callTimeoutSeconds: Math.min(requested.callTimeoutSeconds, policy.callTimeoutSeconds),
-    maxResultBytes: Math.min(requested.maxResultBytes, policy.maxResultBytes),
-    maxConcurrentCalls: Math.min(requested.maxConcurrentCalls, policy.maxConcurrentCalls),
+    callTimeoutSeconds: Math.min(requested.callTimeoutSeconds, policy?.callTimeoutSeconds ?? 60),
+    maxResultBytes: Math.min(requested.maxResultBytes, policy?.maxResultBytes ?? requested.maxResultBytes),
+    maxConcurrentCalls: Math.min(requested.maxConcurrentCalls, policy?.maxConcurrentCalls ?? requested.maxConcurrentCalls),
   };
 }
 
