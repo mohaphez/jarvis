@@ -1,0 +1,18 @@
+packages:
+  - packages/*
+  - apps/*
+
+# One version for each shared dependency across the workspace.
+catalog:
+  zod: 4.6.7
+
+# Supply-chain defaults: exact pins, no dependency lifecycle scripts,
+# refuse incompatible Node versions.
+savePrefix: ''
+engineStrict: true
+strictDepBuilds: true
+onlyBuiltDependencies: []
+ignoredBuiltDependencies:
+  - protobufjs
+overrides:
+  mediabunny: 1.66.5

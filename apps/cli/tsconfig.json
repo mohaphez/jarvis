@@ -1,0 +1,22 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "tsBuildInfoFile": "dist/.tsbuildinfo",
+    // Dependencies' published declarations (onnxruntime-web, werift) do not pass the strict
+    // base options; this package's own sources remain strictly checked.
+    "skipLibCheck": true
+  },
+  "include": ["src"],
+  "references": [
+    { "path": "../../packages/agents" },
+    { "path": "../../packages/sdk" },
+    { "path": "../../packages/configuration" },
+    { "path": "../../packages/core" },
+    { "path": "../../packages/voice" },
+    { "path": "../../packages/security" },
+    { "path": "../../packages/providers" },
+    { "path": "../../packages/conversation" }
+  ]
+}

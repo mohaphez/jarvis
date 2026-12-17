@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "tsBuildInfoFile": "dist/.tsbuildinfo",
+    // onnxruntime-web's declarations name browser-only types (ImageData, WebGL). This package
+    // uses only the Node WebAssembly path, so their declaration files are not checked.
+    "skipLibCheck": true
+  },
+  "include": ["src"],
+  "references": [{ "path": "../core" }]
+}

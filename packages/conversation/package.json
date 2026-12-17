@@ -1,0 +1,37 @@
+{
+  "name": "@jarvis/conversation",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Module-free Jarvis voice conversation host: composes the session engine, Linux voice, provider routes and consent-bound credentials, with spoken sleep and stop-talking controls and a delayed-reply notice.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "dist/**/*.map"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src",
+    "check": "tsc -b && eslint src"
+  },
+  "dependencies": {
+    "@jarvis/configuration": "workspace:*",
+    "@jarvis/core": "workspace:*",
+    "@jarvis/providers": "workspace:*",
+    "@jarvis/security": "workspace:*",
+    "@jarvis/voice": "workspace:*"
+  }
+}

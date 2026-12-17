@@ -1,0 +1,1107 @@
+import { isAbsolute, normalize } from "node:path";
+
+import {
+  destinationOf,
+  type MicrophoneUse,
+  type ProviderDestination,
+  type ProviderSelection,
+  SESSION_LIMITS,
+} from "@jarvis/configuration";
+import { ConversationHost, type ConversationStatus } from "@jarvis/conversation";
+import { effectiveVoiceLimits, type EndReason, validateVoiceUsageOptions, type VoiceUsageOptions } from "@jarvis/core";
+import { voiceCapabilitiesFor } from "@jarvis/providers";
+import { acquireProfileOwnership, type ConnectionConsent, type ConsentPrompt, serveControl } from "@jarvis/security";
+import { loadInputPreferences } from "@jarvis/configuration/files";
+import { VoiceError, WAKE_THRESHOLD, type InputVolumeErrorCode, type InputVolumeStatus, type WakeOption } from "@jarvis/voice";
+
+import {
+  commandNamed,
+  type CommandResponse,
+  type CommandResult,
+  diagnosticsView,
+  parseControlRequest,
+  SESSION_COMMANDS,
+  type SessionCommand,
+  statusView,
+} from "./contract.js";
+import { EVIDENCE_TEXT, INPUT_PREFERENCES_ERROR_TEXT, PATH_ERROR_TEXT, REFUSAL_TEXT, VOICE_ERROR_TEXT } from "./copy.js";
+import { type LineEvent, type TerminalInput } from "./input.js";
+import { isJobsCommand, JOB_TEXT, type JobQuestion, OwnerJobs, type OwnerJobsOptions } from "./owner-jobs.js";
+import { PermissionStorageError, PermissionStore, permissionAnswer, type PermissionAnswer } from "./permissions.js";
+import type { CliPorts } from "./ports.js";
+import { locateProfile, readProfile } from "./profile-access.js";
+import { responseLines, routeLabel } from "./render.js";
+import { Screen, type CheckInCue } from "./screen.js";
+import { limitLine } from "./usage.js";
+
+export interface RunOptions extends VoiceUsageOptions {
+  /** Arm local wake detection at start. Needs `wakeModels`. */
+  readonly standby: boolean;
+  /** Absolute directory with the approved "Hey Jarvis" model files. */
+  readonly wakeModels: string | undefined;
+  /** Validated detector threshold for this process only; omitted keeps the adapter default. */
+  readonly wakeThreshold?: number;
+  /** Requested idle seconds; capped to the profile. The CLI default is 20. */
+  readonly idleSeconds?: number;
+  /** Ask once locally before idle expiry. Off by default. */
+  readonly checkIn?: boolean;
+}
+
+/** Longest wait for the whole shutdown; the host's own bounds are 3 s (provider) and 4 s (voice). */
+const SHUTDOWN_MS = 10_000;
+/** Longest wait for the event display to finish after the host closed its feed. */
+const DISPLAY_DRAIN_MS = 1_000;
+const PERMISSION_SETTLE_MS = 2_000;
+const LOCAL_ANSWER_MS = 60_000;
+const DEFAULT_IDLE_SECONDS = 20;
+const USAGE_INPUT_BLOCKED = "Input could not be refreshed. The permission question is still pending with its original timeout. Type usage to retry, then wait for the prompt before answering. Stop, mute and quit still cancel.";
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+type StopCause = "command" | "input_closed" | "signal" | "fault";
+type LocalAuthorization =
+  | { readonly allowed: true; readonly newOnce: boolean }
+  | { readonly allowed: false; readonly cancelled: boolean };
+
+interface PendingUsageRead {
+  readonly answer: (event: LineEvent) => void;
+  draining: boolean;
+}
+
+/** Exit status: 0 after a requested stop, 1 when shutdown overran, 70 after an internal fault. */
+const EXIT_FAULT = 70;
+const EXIT_FORCED = 130;
+
+/**
+ * `jarvis run`: own the profile and hold one conversation host until stopped.
+ *
+ * Order at start: refuse without a terminal (consent is asked there), take the profile lock,
+ * read the profile, create the host, serve same-user control. Order at stop: shut the host
+ * down (sessions end and close within their deadlines, then local voice), stop serving
+ * control, then release the lock last.
+ */
+export async function run(ports: CliPorts, options: RunOptions): Promise<number> {
+  try {
+    validateVoiceUsageOptions(options);
+  } catch (error) {
+    ports.stderr.line(error instanceof RangeError ? error.message : "Invalid voice usage limits.");
+    return 2;
+  }
+  const input = ports.stdin();
+  if (!input.interactive) {
+    ports.stderr.line("jarvis run needs a terminal: it asks you there before it connects to a provider.");
+    return 1;
+  }
+  const wake = wakeOption(options);
+  if (typeof wake === "string") {
+    ports.stderr.line(wake);
+    return 2;
+  }
+  const idleSeconds = idleOption(options);
+  if (typeof idleSeconds === "string" || (options.checkIn !== undefined && typeof options.checkIn !== "boolean")) {
+    ports.stderr.line(typeof idleSeconds === "string" ? idleSeconds : "--check-in needs a boolean value.");
+    return 2;
+  }
+  const location = await locateProfile(ports.environment);
+  if (!location.ok) {
+    ports.stderr.line(location.message);
+    return 1;
+  }
+  const owned = await acquireProfileOwnership(location.runtime, location.file);
+  if (!owned.ok) {
+    ports.stderr.line(PATH_ERROR_TEXT[owned.error.code]);
+    return 1;
+  }
+  try {
+    const loaded = await readProfile(location.file);
+    if (!loaded.ok) {
+      ports.stderr.line(loaded.message);
+      return 1;
+    }
+    const profile = loaded.profile;
+    const effectiveProfile = {
+      ...profile,
+      session: { ...profile.session, idleSeconds: Math.min(idleSeconds, profile.session.idleSeconds) },
+    };
+    try {
+      effectiveVoiceLimits(effectiveProfile, options);
+    } catch (error) {
+      ports.stderr.line(error instanceof RangeError ? error.message : "Invalid effective voice limits.");
+      return 2;
+    }
+    const destination = destinationOf(profile, "voice");
+    if (profile.voice === null || destination === null) {
+      ports.stderr.line(REFUSAL_TEXT.not_configured);
+      return 1;
+    }
+    if (voiceCapabilitiesFor(destination) === undefined) {
+      ports.stderr.line(REFUSAL_TEXT.provider_unavailable);
+      return 1;
+    }
+    const permissions = await PermissionStore.open(location.permissions);
+    if (!permissions.readable) {
+      ports.stderr.line("Saved permissions are unsafe or invalid. Jarvis will ask, but cannot save an always choice.");
+    }
+    const inputPreferences = await loadInputPreferences(location.inputPreferences);
+    if (!inputPreferences.ok) {
+      ports.stderr.line(`${INPUT_PREFERENCES_ERROR_TEXT[inputPreferences.error.code]} Automatic input volume is off.`);
+    }
+    const source = ports.voice(wake);
+    const checkInCue: CheckInCue = source.kind === "linux" && wake.mode === "hey-jarvis" ? "local-hands-free" : "terminal-bell";
+    const owner = new Owner(ports, input, {
+      voice: profile.voice,
+      wakeAvailable: wake.mode !== "manual",
+      permissions,
+      checkInCue,
+      jobs: { host: ports.stdout.privateTerminal ? ports.jobs : undefined, ownership: owned.ownership, profilePath: location.file },
+    });
+    const readySource =
+      source.kind === "linux"
+        ? {
+            ...source,
+            options: {
+              ...source.options,
+              onWakeReady: () => {
+                const scored = owner.standbyGeneration;
+                try {
+                  source.options.onWakeReady?.();
+                } finally {
+                  if (scored === owner.standbyGeneration) {
+                    owner.wakeReady();
+                  }
+                }
+              },
+            },
+          }
+        : source;
+    const voiceSource =
+      readySource.kind === "linux" && inputPreferences.ok && inputPreferences.preferences.automaticVolume
+        ? {
+            ...readySource,
+            options: {
+              ...readySource.options,
+              inputVolume: {
+                profiles: inputPreferences.preferences.profiles,
+                ...(readySource.options.inputVolume?.wpCtl === undefined ? {} : { wpCtl: readySource.options.inputVolume.wpCtl }),
+                onStatus: (status: InputVolumeStatus) => {
+                  owner.showInputVolume(status);
+                },
+              },
+            },
+          }
+        : readySource;
+    let host: ConversationHost;
+    try {
+      host = new ConversationHost({
+        profile: effectiveProfile,
+        voice: voiceSource,
+        providers: ports.providers(ports.credentials()),
+        consentPrompt: owner.consentPrompt,
+        savedConnections: permissions.connections,
+        authorizeWakeConversation: () => owner.authorizeWakeConversation(),
+        checkIn: options.checkIn ?? false,
+        ...(options.maxStarts === undefined ? {} : { maxStarts: options.maxStarts }),
+        ...(options.maxSessionSeconds === undefined ? {} : { maxSessionSeconds: options.maxSessionSeconds }),
+      });
+      host.subscribe((event) => {
+        if (event.type !== "state") {
+          // Turn facts for a pending notice; the display loop offers the pause afterwards.
+          owner.turnChanged();
+          return;
+        }
+        // Mute and session changes are job disclosure facts.
+        owner.voiceStateChanged();
+        if (event.state === "standby") {
+          owner.standbyEntered();
+        } else if (event.state === "connecting") {
+          // Wake capture has actually been released for this attempt. Remember to suppress
+          // automatic return to standby when the session ends.
+          owner.wakeCaptureReleased(event.session);
+        } else if (event.state === "muted" || (event.state === "disarmed" && event.reason !== "unmute")) {
+          permissions.finish("wake");
+        }
+      });
+      host.onSessionEnd((session) => {
+        owner.leaveSpentWakeStandby(session);
+      });
+    } catch (error) {
+      ports.stderr.line(error instanceof VoiceError ? VOICE_ERROR_TEXT[error.code] : "Jarvis could not start its voice host.");
+      return 1;
+    }
+    return await owner.serve(host, owned.ownership.controlPath, options.standby);
+  } finally {
+    await owned.ownership.release();
+  }
+}
+
+function wakeOption(options: RunOptions): WakeOption | string {
+  if (
+    options.wakeThreshold !== undefined &&
+    (!Number.isFinite(options.wakeThreshold) ||
+      options.wakeThreshold < WAKE_THRESHOLD.minimum ||
+      options.wakeThreshold > WAKE_THRESHOLD.maximum)
+  ) {
+    return `--wake-threshold needs a decimal from ${String(WAKE_THRESHOLD.minimum)} to ${String(WAKE_THRESHOLD.maximum)}.`;
+  }
+  if (options.wakeModels === undefined) {
+    return options.wakeThreshold !== undefined
+      ? "--wake-threshold requires --wake-models."
+      : options.standby
+        ? REFUSAL_TEXT.no_wake
+        : { mode: "manual" };
+  }
+  if (!isAbsolute(options.wakeModels) || normalize(options.wakeModels) !== options.wakeModels) {
+    return "--wake-models needs an absolute directory path.";
+  }
+  return {
+    mode: "hey-jarvis",
+    modelDirectory: options.wakeModels,
+    ...(options.wakeThreshold === undefined ? {} : { threshold: options.wakeThreshold }),
+  };
+}
+
+function idleOption(options: RunOptions): number | string {
+  const value = options.idleSeconds ?? DEFAULT_IDLE_SECONDS;
+  const limits = SESSION_LIMITS.idleSeconds;
+  if (!Number.isInteger(value) || value < limits.minimum || value > limits.maximum) {
+    return `--idle-seconds needs a whole number from ${String(limits.minimum)} to ${String(limits.maximum)}.`;
+  }
+  return value;
+}
+
+/** One running Jarvis: its terminal, its command handling and its stop. */
+class Owner {
+  readonly consentPrompt: ConsentPrompt;
+  readonly #ports: CliPorts;
+  readonly #input: TerminalInput;
+  readonly #screen: Screen;
+  readonly #voice: ProviderSelection;
+  readonly #wakeAvailable: boolean;
+  readonly #permissions: PermissionStore;
+  readonly #jobs: OwnerJobs;
+  readonly #stopped: Promise<StopCause>;
+  #requestStop: (cause: StopCause) => void = () => undefined;
+  #stopping = false;
+  #host: ConversationHost | undefined;
+  /** The open consent question: the next typed line answers it, nothing earlier. */
+  #answer: ((event: LineEvent) => void) | undefined;
+  /** The question whose queued input is being drained after a read-only usage display. */
+  #readingUsage: PendingUsageRead | undefined;
+  #localAbort: AbortController | undefined;
+  /** Questions being prepared or open, of any kind; at most one shows at a time. */
+  #asking = 0;
+  /** The latest fresh-input barrier; barriers run one at a time. */
+  #barrier: Promise<unknown> = Promise.resolve();
+  #wakeOnceSession: number | null = null;
+  /** Advanced each time the host enters standby, so late wake answers stay bound to their arm. */
+  #standbyGeneration = 0;
+
+  constructor(
+    ports: CliPorts,
+    input: TerminalInput,
+    options: {
+      readonly voice: ProviderSelection;
+      readonly wakeAvailable: boolean;
+      readonly permissions: PermissionStore;
+      readonly checkInCue: CheckInCue;
+      readonly jobs: OwnerJobsOptions;
+    },
+  ) {
+    this.#ports = ports;
+    this.#input = input;
+    this.#voice = options.voice;
+    this.#wakeAvailable = options.wakeAvailable;
+    this.#permissions = options.permissions;
+    this.#screen = new Screen(ports.stdout, options.voice, options.checkInCue);
+    this.#jobs = new OwnerJobs(options.jobs, {
+      disclosable: () => this.#jobsDisclosable(),
+      line: (text) => {
+        this.#screen.line(text);
+      },
+      confirm: (question, signal) => this.#askJob(question, signal),
+      drained: (ms) => this.#screen.drained(ms),
+      showPrivate: (texts) => this.#screen.showPrivate(texts),
+      pause: () => this.#host?.pause(),
+    });
+    this.#stopped = new Promise((resolve) => {
+      let requested = false;
+      this.#requestStop = (cause) => {
+        if (!requested) {
+          requested = true;
+          this.#stopping = true;
+          this.#jobs.close();
+          this.#localAbort?.abort();
+          resolve(cause);
+        }
+      };
+    });
+    this.consentPrompt = {
+      askConnection: (destination, signal) => this.#askConsent(destination, signal),
+    };
+  }
+
+  async serve(host: ConversationHost, controlPath: string, standby: boolean): Promise<number> {
+    this.#host = host;
+    const display = this.#display(host);
+    const served = await serveControl(controlPath, {
+      parse: parseControlRequest,
+      handle: (request) => this.execute(request.command),
+    });
+    if (!served.ok) {
+      this.#ports.stderr.line(PATH_ERROR_TEXT[served.error.code]);
+      await withDeadline(host.shutdown(), SHUTDOWN_MS);
+      return 1;
+    }
+    const stopListening = this.#input.listen((event) => {
+      this.#onLine(event);
+    });
+    const removeSignals = this.#watchProcess();
+    this.#screen.line(`Jarvis is running with ${routeLabel(this.#voice)}.`);
+    this.#screen.line(limitLine(host.usage()));
+    this.#screen.line("Press Enter to talk. Type help for commands, or quit to stop. Spoken: “sleep”, “stop talking”.");
+    if (standby) {
+      const result = await this.#enableStandby(host);
+      if (result.kind === "refused") {
+        this.#screen.line(REFUSAL_TEXT[result.reason]);
+      }
+    }
+
+    const cause = await this.#stopped;
+    this.#screen.line("Shutting down…");
+    // Independent jobs stop before the profile lease is released; voice sleep never stops them.
+    const [closed, jobsClosed] = await Promise.all([withDeadline(host.shutdown(), SHUTDOWN_MS), withDeadline(this.#jobs.closed, SHUTDOWN_MS)]);
+    const permissionsSettled = await withDeadline(this.#permissions.settled(), PERMISSION_SETTLE_MS);
+    await withDeadline(display, DISPLAY_DRAIN_MS);
+    await served.server.close();
+    stopListening();
+    this.#input.close();
+    removeSignals();
+    if (!closed || !jobsClosed) {
+      this.#screen.line("Shutdown did not finish in time. Jarvis is exiting anyway.");
+      return 1;
+    }
+    if (!permissionsSettled) {
+      this.#screen.line("Permission finalization did not finish in time. Interrupted choices will be restored before their next use.");
+      return 1;
+    }
+    this.#screen.line("Jarvis stopped.");
+    return cause === "fault" ? EXIT_FAULT : 0;
+  }
+
+  showInputVolume(status: InputVolumeStatus): void {
+    switch (status.kind) {
+      case "applied":
+        this.#screen.line("Applied this input's saved volume. Jarvis will restore it only if you have not changed it manually.");
+        return;
+      case "restored":
+        this.#screen.line("Input volume restored after microphone release; mute and routing were not changed.");
+        return;
+      case "skipped":
+        this.#screen.line(`Automatic input volume was skipped (${volumeReason(status.reason)}). Conversation continues unchanged.`);
+        return;
+      case "restore_skipped":
+        this.#screen.line(`Input volume was not restored (${volumeReason(status.reason)}). Check your system input level.`);
+        return;
+    }
+  }
+
+  wakeReady(): void {
+    const status = this.#host?.status();
+    if (status?.state === "standby" && !status.muted && !status.shutDown) {
+      this.#screen.wakeReady();
+    }
+  }
+
+  wakeCaptureReleased(session: number | null): void {
+    if (session !== null && this.#permissions.finish("wake")) {
+      this.#wakeOnceSession = session;
+    }
+  }
+
+  leaveSpentWakeStandby(session: number): void {
+    if (this.#wakeOnceSession === session) {
+      void this.#host?.leaveStandby();
+    }
+  }
+
+  /** Engine-initiated wake start crosses the same local rule as manual and control start. */
+  async authorizeWakeConversation(): Promise<boolean> {
+    const host = this.#host;
+    if (host === undefined || host.startsExhausted) {
+      return false;
+    }
+    const standby = this.#standbyGeneration;
+    const permission = await this.#localPermission("conversation");
+    if (permission.allowed) {
+      // The wake gate forwards immediately only while its standby generation is still current.
+      // A released gate drops the late answer and this spent grant cannot transfer elsewhere.
+      this.#permissions.finish("conversation");
+      return true;
+    }
+    if (!permission.cancelled) {
+      await this.#declineWake(host, standby);
+    }
+    // Otherwise the host gate disarms the spent detector if it is still current.
+    return false;
+  }
+
+  /**
+   * An explicit refusal spent the detector of standby `standby`. Release it once; a one-use wake
+   * grant ends here, and only a still-valid process or saved grant arms a fresh detector.
+   */
+  async #declineWake(host: ConversationHost, standby: number): Promise<void> {
+    if (standby !== this.#standbyGeneration || !restingIn(host.status(), "standby")) {
+      return; // A newer command owns standby now; the gate drops this stale answer.
+    }
+    const once = this.#permissions.finish("wake");
+    await host.leaveStandby();
+    if (standby !== this.#standbyGeneration || !restingIn(host.status(), "disarmed") || host.startsExhausted) {
+      return;
+    }
+    if (once) {
+      this.#screen.wakeReleased();
+      return;
+    }
+    // Check the remaining grant without asking: a refusal never becomes a new permission prompt.
+    const grant = await this.#permissions.authorize("wake", new AbortController().signal, () => Promise.resolve(false));
+    if (grant.allowed && standby === this.#standbyGeneration && this.#localAbort === undefined && restingIn(host.status(), "disarmed")) {
+      host.standby();
+    }
+  }
+
+  standbyEntered(): void {
+    this.#standbyGeneration++;
+  }
+
+  get standbyGeneration(): number {
+    return this.#standbyGeneration;
+  }
+
+  voiceStateChanged(): void {
+    this.#jobs.invalidate();
+  }
+
+  turnChanged(): void {
+    this.#jobs.turnChanged();
+  }
+
+  /** Job data may reach the terminal only now: no question, no mute, not stopping. */
+  #jobsDisclosable(): boolean {
+    const status = this.#host?.status();
+    return (
+      this.#ports.stdout.privateTerminal &&
+      status !== undefined &&
+      !status.muted &&
+      !status.shutDown &&
+      !this.#stopping &&
+      this.#asking === 0 &&
+      this.#answer === undefined &&
+      this.#readingUsage === undefined &&
+      this.#localAbort === undefined
+    );
+  }
+
+  /** The command contract, shared by the terminal and the control socket. */
+  async execute(command: SessionCommand): Promise<CommandResponse> {
+    const host = this.#host;
+    if (host === undefined) {
+      throw new Error("not serving");
+    }
+    const result = await this.#result(host, command);
+    return { result, status: statusView(this.#voice, host.status()) };
+  }
+
+  async #result(host: ConversationHost, command: SessionCommand): Promise<CommandResult> {
+    const done: CommandResult = { kind: "done" };
+    switch (command) {
+      case "start": {
+        const status = host.status();
+        if (status.shutDown || status.muted || (status.state !== "disarmed" && status.state !== "standby")) {
+          return {
+            kind: "refused",
+            reason: status.shutDown ? "shut_down" : status.muted ? "muted" : "busy",
+          };
+        }
+        if (host.startsExhausted) {
+          return { kind: "refused", reason: "usage_exhausted" };
+        }
+        const permission = await this.#localPermission("conversation");
+        if (!permission.allowed) {
+          return { kind: "refused", reason: permission.cancelled ? "interrupted" : "permission_denied" };
+        }
+        const started = host.start();
+        if (permission.newOnce || started.accepted) {
+          // A local once belongs to this accepted attempt only. A refused new attempt spends
+          // only its own grant; an existing session's grant is never cleared here.
+          this.#permissions.finish("conversation");
+        }
+        return started.accepted ? { kind: "started", session: started.session } : { kind: "refused", reason: started.reason };
+      }
+      case "stop":
+        this.#jobs.withdrawQuestion();
+        this.#localAbort?.abort();
+        await host.stop();
+        return done;
+      case "stop-talking":
+        this.#jobs.turnChanged();
+        return host.stopTalking() ? done : { kind: "refused", reason: "no_conversation" };
+      case "mute":
+        this.#jobs.invalidate();
+        this.#jobs.withdrawQuestion();
+        this.#localAbort?.abort();
+        if (host.status().standby && this.#permissions.finish("wake")) {
+          // Core unmute restores an armed standby. Disarm a spent one-use grant first so it
+          // cannot reopen; process and saved wake grants keep their documented resume behavior.
+          await host.leaveStandby();
+        }
+        await host.mute();
+        return done;
+      case "unmute":
+        if (host.status().shutDown) {
+          return { kind: "refused", reason: "shut_down" };
+        }
+        this.#jobs.invalidate();
+        host.unmute();
+        return done;
+      case "standby":
+        return this.#enableStandby(host);
+      case "status":
+        return done;
+      case "usage":
+        return { kind: "usage", usage: host.usage() };
+      case "diagnostics":
+        return { kind: "diagnostics", diagnostics: diagnosticsView(host.diagnostics()) };
+      case "shutdown":
+        this.#jobs.withdrawQuestion();
+        this.#localAbort?.abort();
+        // After this answer is sent: the socket closes only once the host has shut down.
+        setImmediate(() => {
+          this.#requestStop("command");
+        });
+        return { kind: "shutting_down" };
+    }
+  }
+
+  async #enableStandby(host: ConversationHost): Promise<CommandResult> {
+    if (host.startsExhausted) {
+      return { kind: "refused", reason: "usage_exhausted" };
+    }
+    if (!this.#wakeAvailable) {
+      return { kind: "refused", reason: "no_wake" };
+    }
+    const before = host.status();
+    if (before.shutDown || before.muted || before.state !== "disarmed") {
+      return {
+        kind: "refused",
+        reason: before.shutDown ? "shut_down" : before.muted ? "muted" : "busy",
+      };
+    }
+    const permission = await this.#localPermission("wake");
+    if (!permission.allowed) {
+      return { kind: "refused", reason: permission.cancelled ? "interrupted" : "permission_denied" };
+    }
+    if (host.standby()) {
+      return { kind: "done" };
+    }
+    if (permission.newOnce) {
+      this.#permissions.finish("wake");
+    }
+    const status = host.status();
+    return { kind: "refused", reason: status.shutDown ? "shut_down" : status.muted ? "muted" : "busy" };
+  }
+
+  async #localPermission(use: MicrophoneUse): Promise<LocalAuthorization> {
+    if (this.#localAbort !== undefined || this.#readingUsage !== undefined) {
+      return { allowed: false, cancelled: true };
+    }
+    const pending = new AbortController();
+    this.#jobs.invalidate();
+    this.#localAbort = pending;
+    const signal = AbortSignal.any([pending.signal, AbortSignal.timeout(LOCAL_ANSWER_MS)]);
+    try {
+      let selected: PermissionAnswer | undefined;
+      const result = await this.#permissions.authorize(use, signal, async (answerSignal) => {
+        selected = await this.#askLocal(use, answerSignal);
+        return selected;
+      });
+      if (result.allowed) {
+        if (result.saved) {
+          this.#screen.line(
+            use === "wake"
+              ? "Saved wake standby permission for future launches. Revoke with: jarvis permissions revoke wake"
+              : "Saved this conversation microphone choice. Review it with: jarvis permissions list",
+          );
+        } else if (use === "wake" && selected === "once") {
+          this.#screen.line("Wake standby approved once. It ends when this listener is released.");
+        } else if (use === "wake" && selected === "process") {
+          this.#screen.line("Wake standby approved until Jarvis stops; it can listen again after each conversation in this run.");
+        }
+      }
+      return result.allowed
+        ? { allowed: true, newOnce: result.newOnce }
+        : { allowed: false, cancelled: wasAborted(signal) };
+    } catch (error) {
+      if (!(error instanceof PermissionStorageError)) {
+        throw error;
+      }
+      this.#screen.line("The new permission could not be saved. The requested action was not approved.");
+      return { allowed: false, cancelled: false };
+    } finally {
+      if (this.#localAbort === pending) {
+        this.#localAbort = undefined;
+      }
+    }
+  }
+
+  async #display(host: ConversationHost): Promise<void> {
+    for await (const event of host.events()) {
+      this.#screen.show(event);
+      // After the event's own lines were queued, so a notice never races them.
+      this.#jobs.noticeOpportunity();
+      if (event.type === "ended" && event.session === this.#wakeOnceSession) {
+        this.#wakeOnceSession = null;
+        const status = host.status();
+        if (
+          this.#wakeAvailable &&
+          this.#answer === undefined &&
+          status.state === "disarmed" &&
+          !status.standby &&
+          !status.muted &&
+          !status.shutDown &&
+          !host.startsExhausted &&
+          showsSpentWakeGuidance(event.reason)
+        ) {
+          this.#screen.wakeReleased();
+        }
+      }
+    }
+  }
+
+  #onLine(event: LineEvent): void {
+    if (event.kind === "line") {
+      const urgent = urgentCommand(event.text);
+      if (urgent !== undefined) {
+        this.#dispatch(urgent);
+        return;
+      }
+    }
+    const answer = this.#answer;
+    if (answer !== undefined) {
+      if (event.kind === "line" && event.text.trim().toLowerCase() === "usage") {
+        void this.#readDuringQuestion(answer, async () => responseLines("usage", await this.execute("usage")));
+        return;
+      }
+      if (event.kind === "line" && isJobsCommand(event.text)) {
+        // Refused without reading its arguments; pasted answers after it are drained the same way.
+        void this.#readDuringQuestion(answer, () => Promise.resolve([JOB_TEXT.duringQuestion]));
+        return;
+      }
+      if (this.#readingUsage?.answer === answer && event.kind !== "end") {
+        return;
+      }
+      answer(event);
+      return;
+    }
+    if (event.kind === "end") {
+      this.#requestStop("input_closed");
+      return;
+    }
+    if (event.kind === "overlong") {
+      this.#screen.line("That line is too long. Type help for commands.");
+      return;
+    }
+    if (isJobsCommand(event.text)) {
+      this.#jobs.command(event.text);
+      return;
+    }
+    const word = event.text.trim().toLowerCase();
+    if (word === "help") {
+      this.#screen.lines(Object.entries(SESSION_COMMANDS).map(([name, text]) => `  ${name.padEnd(13)} ${text}`));
+      this.#screen.lines(this.#jobs.helpLines());
+      this.#screen.line("  Enter alone starts a conversation; quit stops Jarvis.");
+      return;
+    }
+    const command = word === "" ? "start" : commandNamed(word);
+    if (command === undefined) {
+      this.#screen.line("Unknown command. Type help for commands.");
+      return;
+    }
+    this.#dispatch(command);
+  }
+
+  /**
+   * A read-only line during a question (usage, or the refusal of a jobs command): keep the
+   * existing question and timeout, but require fresh input after it.
+   */
+  async #readDuringQuestion(answer: (event: LineEvent) => void, show: () => Promise<readonly string[]>): Promise<void> {
+    const previous = this.#readingUsage;
+    if (previous !== undefined && (previous.draining || previous.answer !== answer)) {
+      return;
+    }
+    const read: PendingUsageRead = { answer, draining: true };
+    this.#readingUsage = read;
+    try {
+      const lines = await show();
+      if (this.#answer !== answer) {
+        return;
+      }
+      const resume = this.#screen.showReadOnly(lines);
+      const fresh = await this.#fresh();
+      if (this.#answer === answer) {
+        if (fresh) {
+          this.#readingUsage = undefined;
+          if (!resume()) {
+            this.#jobs.withdrawQuestion();
+          }
+        } else {
+          this.#blockUsageRead(read);
+        }
+      }
+    } catch {
+      this.#blockUsageRead(read);
+    } finally {
+      if (this.#readingUsage === read && this.#answer !== answer) {
+        this.#readingUsage = undefined;
+      }
+    }
+  }
+
+  /** A failed read cannot answer consent. Only an explicit usage retry may drain again. */
+  #blockUsageRead(read: PendingUsageRead): void {
+    if (this.#answer === read.answer && this.#readingUsage === read) {
+      read.draining = false;
+      this.#screen.showReadOnly([USAGE_INPUT_BLOCKED]);
+    }
+  }
+
+  #clearAnswer(): void {
+    this.#answer = undefined;
+    // An in-flight drain keeps later questions out until its own finally releases it.
+    if (this.#readingUsage?.draining !== true) {
+      this.#readingUsage = undefined;
+    }
+  }
+
+  #dispatch(command: SessionCommand): void {
+    void this.execute(command).then(
+      (response) => {
+        // A started conversation and a shutdown report themselves through their own events.
+        if (response.result.kind !== "started" && response.result.kind !== "shutting_down") {
+          this.#screen.lines(responseLines(command, response));
+        }
+      },
+      () => {
+        this.#screen.line("That command failed.");
+      },
+    );
+  }
+
+  /** One input barrier at a time: overlapping barriers would switch terminal modes under each other. */
+  #fresh(): Promise<boolean> {
+    const fresh = this.#barrier.then(() => this.#input.fresh());
+    this.#barrier = fresh.catch(() => false);
+    return fresh;
+  }
+
+  /** Count a question from preparation to settlement; job disclosure stops meanwhile. */
+  async #asked<T>(question: () => Promise<T>): Promise<T> {
+    this.#jobs.invalidate();
+    this.#asking++;
+    try {
+      return await question();
+    } finally {
+      this.#jobs.invalidate();
+      this.#asking--;
+      this.#jobs.noticeOpportunity();
+    }
+  }
+
+  /**
+   * A trusted job confirmation. Only one question of any kind exists at a time; a voice
+   * question cancels this one. Requires fresh input; anything but the exact word declines.
+   */
+  #askJob(question: JobQuestion, signal: AbortSignal): Promise<boolean> {
+    if (!this.#jobsDisclosable() || signal.aborted) {
+      return Promise.resolve(false);
+    }
+    const asked = AbortSignal.any([signal, AbortSignal.timeout(LOCAL_ANSWER_MS)]);
+    return this.#asked(async () => {
+      if (!(await this.#fresh()) || wasAborted(asked)) {
+        this.#screen.line(question.withdrawn);
+        return false;
+      }
+      const shown = this.#screen.showPrivate(question.lines, question.prompt);
+      if (shown !== "written") {
+        this.#screen.line(shown === "partial" ? `\n${JOB_TEXT.partial}` : JOB_TEXT.notShown);
+        return false;
+      }
+      return new Promise<boolean>((resolve) => {
+        let settled = false;
+        const settle = (confirmed: boolean): void => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          this.#clearAnswer();
+          asked.removeEventListener("abort", onAbort);
+          resolve(confirmed);
+        };
+        const onAbort = (): void => {
+          this.#screen.withdrawn(question.withdrawn);
+          settle(false);
+        };
+        this.#answer = (event) => {
+          const confirmed = event.kind === "line" && event.text.trim().toLowerCase() === question.word;
+          this.#screen.answered(confirmed ? question.accepted : question.declined);
+          settle(confirmed);
+          if (event.kind === "end") {
+            this.#requestStop("input_closed");
+          }
+        };
+        asked.addEventListener("abort", onAbort, { once: true });
+      });
+    });
+  }
+
+  /** Local microphone permission: distinct for active conversation and wake standby. */
+  async #askLocal(use: MicrophoneUse, signal: AbortSignal): Promise<ConnectionConsent> {
+    // Voice questions take priority: an open job confirmation is withdrawn, never answered.
+    this.#jobs.withdrawQuestion();
+    if (this.#answer !== undefined || signal.aborted) {
+      return Promise.resolve(false);
+    }
+    return this.#asked(() => this.#askLocalNow(use, signal));
+  }
+
+  async #askLocalNow(use: MicrophoneUse, signal: AbortSignal): Promise<ConnectionConsent> {
+    if (use === "wake") {
+      this.#screen.line("Jarvis wants to listen on this computer for “Hey Jarvis”. Nothing is sent before a wake.");
+      this.#screen.line("This choice is only for wake standby. It never permits a conversation or a hosted connection.");
+      this.#screen.line("Once (yes means once) ends when this listener is released, including a wake, mute, standby off or a wake fault.");
+      this.#screen.line("Process allows local listening again after conversations until this Jarvis run exits.");
+      this.#screen.line("Always remembers wake across launches and allows standby to resume. Revoke with: jarvis permissions revoke wake");
+      this.#screen.line("Deny is the default: a blank or unknown answer, no answer, cancellation or a failed save leaves the microphone closed.");
+    } else {
+      this.#screen.line("Jarvis wants to open the microphone for a conversation on this computer.");
+      this.#screen.line("A separate question covers the exact hosted destination. Local permission never permits an upload.");
+    }
+    if (!(await this.#fresh()) || wasAborted(signal)) {
+      return false;
+    }
+    this.#screen.prompt("Microphone permission: once, process, always, or deny [deny] (yes means once): ");
+    return new Promise((resolve) => {
+      let settled = false;
+      const settle = (answer: ConnectionConsent): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        this.#clearAnswer();
+        signal.removeEventListener("abort", onAbort);
+        resolve(answer);
+      };
+      const onAbort = (): void => {
+        this.#screen.withdrawn("The permission question was cancelled. No new microphone use or connection was approved.");
+        settle(false);
+      };
+      this.#answer = (event) => {
+        const answer = event.kind === "line" ? permissionAnswer(event.text, "once") : false;
+        this.#screen.answered(answer === false ? "Not approved. The microphone was not opened." : "Permission selected.");
+        settle(answer);
+        if (event.kind === "end") {
+          this.#requestStop("input_closed");
+        }
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  /** Trusted hosted consent: exact destination and lifetime, with legacy yes meaning process. */
+  async #askConsent(destination: ProviderDestination, signal: AbortSignal): Promise<ConnectionConsent> {
+    this.#jobs.withdrawQuestion();
+    if (this.#answer !== undefined || signal.aborted) {
+      return Promise.resolve(false);
+    }
+    return this.#asked(() => this.#askConsentNow(destination, signal));
+  }
+
+  async #askConsentNow(destination: ProviderDestination, signal: AbortSignal): Promise<ConnectionConsent> {
+    const capabilities = voiceCapabilitiesFor(destination);
+    this.#screen.line(`Jarvis wants to connect to the ${destination.role} model ${routeLabel(destination)}.`);
+    this.#screen.line(
+      `While the conversation is open, your microphone audio and the conversation go to ${destination.provider} ` +
+        `(${destination.environment}). Model status: ${
+          capabilities === undefined ? "unknown" : EVIDENCE_TEXT[capabilities.conversation]
+        }.`,
+    );
+    this.#screen.line("Nothing is recorded on this computer. Always saves only this exact voice destination, never a local microphone or another role.");
+    if (!(await this.#fresh()) || wasAborted(signal)) {
+      return false;
+    }
+    this.#screen.prompt("Connection permission: once, process, always, or deny [deny] (yes means process): ");
+    return new Promise((resolve) => {
+      let settled = false;
+      let saving = false;
+      const settle = (answer: ConnectionConsent): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        this.#clearAnswer();
+        signal.removeEventListener("abort", onAbort);
+        resolve(answer);
+      };
+      // Aborted by the start deadline, a mute, a stop or shutdown: the question is withdrawn.
+      const onAbort = (): void => {
+        this.#screen.withdrawn("The question closed without an answer (time ran out, or the conversation was stopped or muted). Nothing was sent.");
+        settle(false);
+      };
+      const finishAlways = (saved: boolean): void => {
+        saving = false;
+        if (settled) {
+          return;
+        }
+        const allowed = saved && !signal.aborted;
+        this.#screen.answered(
+          allowed
+            ? "Approved and saved for this exact voice destination. Revoke with: jarvis permissions revoke connections"
+            : "The permission could not be saved. Nothing was sent.",
+        );
+        settle(allowed ? "always" : false);
+      };
+      this.#answer = (event) => {
+        if (saving) {
+          if (event.kind === "end") {
+            this.#requestStop("input_closed");
+          }
+          return;
+        }
+        const answer = event.kind === "line" ? permissionAnswer(event.text, "process") : false;
+        if (answer === "always") {
+          saving = true;
+          void this.#permissions.rememberConnection(destination, signal).then(finishAlways, () => {
+            finishAlways(false);
+          });
+          return;
+        }
+        this.#screen.answered(
+          answer === "once"
+            ? "Approved for this conversation only."
+            : answer === "process"
+              ? "Approved until Jarvis stops."
+              : "Not approved. Nothing was sent.",
+        );
+        settle(answer);
+        if (event.kind === "end") {
+          this.#requestStop("input_closed");
+        }
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  /** Signals and internal faults stop Jarvis; a second signal exits at once. */
+  #watchProcess(): () => void {
+    let signalled = false;
+    const onSignal = (): void => {
+      if (signalled) {
+        process.exit(EXIT_FORCED);
+      }
+      signalled = true;
+      this.#requestStop("signal");
+    };
+    const onFault = (): void => {
+      // The error itself is not shown: it may quote provider or device data.
+      this.#screen.line("Jarvis hit an internal error and is shutting down.");
+      this.#requestStop("fault");
+    };
+    for (const signal of SIGNALS) {
+      process.on(signal, onSignal);
+    }
+    process.on("uncaughtException", onFault);
+    process.on("unhandledRejection", onFault);
+    return () => {
+      for (const signal of SIGNALS) {
+        process.removeListener(signal, onSignal);
+      }
+      process.removeListener("uncaughtException", onFault);
+      process.removeListener("unhandledRejection", onFault);
+    };
+  }
+}
+
+/** Commands that must act immediately instead of becoming a permission answer. */
+function urgentCommand(text: string): SessionCommand | undefined {
+  switch (text.trim().toLowerCase()) {
+    case "mute":
+      return "mute";
+    case "stop":
+      return "stop";
+    case "shutdown":
+      return "shutdown";
+    case "quit":
+    case "exit":
+      return "shutdown";
+    default:
+      return undefined;
+  }
+}
+
+/** At rest in `state`, neither muted nor shut down. */
+function restingIn(status: ConversationStatus, state: "standby" | "disarmed"): boolean {
+  return status.state === state && !status.muted && !status.shutDown;
+}
+
+function showsSpentWakeGuidance(reason: EndReason): boolean {
+  return reason === "idle" || reason === "stop" || reason === "provider_closed" || reason === "max_duration" || reason === "transcript_limit";
+}
+
+function volumeReason(reason: InputVolumeErrorCode): string {
+  switch (reason) {
+    case "device_changed":
+      return "the input changed";
+    case "manual_change":
+      return "a manual setting must be preserved";
+    case "readback_mismatch":
+      return "PipeWire did not confirm the level";
+    case "ambiguous_input":
+      return "the capture source is ambiguous";
+    case "not_microphone":
+      return "the source is not a safe microphone input";
+    case "unsafe_volume":
+      return "the saved or current level is unsafe";
+    case "timeout":
+      return "PipeWire timed out";
+    case "malformed_output":
+      return "PipeWire returned invalid information";
+    case "unavailable":
+      return "wpctl is unavailable";
+    case "cancelled":
+      return "the operation was cancelled";
+    case "write_failed":
+      return "PipeWire did not complete the operation";
+  }
+}
+
+/** Read after an await without narrowing hiding a cancellation from another command. */
+function wasAborted(signal: AbortSignal): boolean {
+  return signal.aborted;
+}
+
+/** `true` when `promise` settled within `ms`. */
+function withDeadline(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      resolve(false);
+    }, ms);
+    promise.then(
+      () => {
+        clearTimeout(timer);
+        resolve(true);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(false);
+      },
+    );
+  });
+}

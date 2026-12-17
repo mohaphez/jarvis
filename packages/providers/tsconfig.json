@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "tsBuildInfoFile": "dist/.tsbuildinfo",
+    // werift's published declarations do not type-check under this workspace's strict
+    // options (missing internal names, exactOptionalPropertyTypes). Our own sources stay
+    // fully checked; only .d.ts files are skipped.
+    "skipLibCheck": true
+  },
+  "include": ["src"],
+  "references": [{ "path": "../sdk" }, { "path": "../configuration" }, { "path": "../core" }]
+}

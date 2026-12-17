@@ -1,0 +1,16 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/sdk" },
+    { "path": "packages/configuration" },
+    { "path": "packages/core" },
+    { "path": "packages/voice" },
+    { "path": "packages/security" },
+    { "path": "packages/providers" },
+    { "path": "packages/conversation" },
+    { "path": "packages/mcp" },
+    { "path": "packages/agents" },
+    { "path": "packages/memory" },
+    { "path": "apps/cli" }
+  ]
+}

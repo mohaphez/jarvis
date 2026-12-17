@@ -1,0 +1,469 @@
+# Jarvis on the Linux terminal
+
+`jarvis` is the command-line client of the TypeScript engine (`apps/cli`). It sets up a voice model and runs plain voice conversation in English and Persian, with no modules. It also controls a running Jarvis from another terminal.
+
+**Status: early development.** Users have reported live English conversation on `opencode / hosted / gpt-live-1.1` and local microphone playback. Automated checks used synthetic audio, a fake provider and a stub keyring. Live wake accuracy, billing and reliable recovery on physical speakers remain unverified. See the [feature records](milestones/README.md) and [live transport decision](providers/typescript-live.md).
+
+## What it does and does not do
+
+- Jarvis talks. It answers questions, keeps track of the current conversation for follow-ups and helps with language questions.
+- It cannot browse, sign in to or read any account, remember earlier conversations, set timers or run any action or tool. Modules and MCP servers are not part of this client yet. The terminal-only [background jobs](#background-jobs-trusted-hosts-only) exist only when an embedding application supplies a trusted lock-state host; the `jarvis` command does not, so jobs are unavailable there.
+- Local microphone use, wake standby and each exact hosted destination have separate permission questions. Choose `once`, `process` (until Jarvis stops), `always` for that one scope, or `deny`. Legacy `yes` remains temporary. Only `always` is saved, and saved choices can be inspected and revoked.
+- Conversation text is shown in the terminal only when standard output is a terminal. It is never written to a file, pipe or log, and Jarvis keeps no recording.
+
+## Requirements
+
+- Linux on a little-endian computer, in a normal login session (`XDG_RUNTIME_DIR` set, owner-only).
+- Node.js 22.13 or newer and pnpm 12.28.
+- PipeWire's `pw-cat` at `/usr/bin/pw-cat` for the microphone and speaker. Jarvis uses the desktop's default devices. Saving or applying input levels also needs WirePlumber's `wpctl` at `/usr/bin/wpctl`; ordinary conversation without automatic volume does not.
+- A Secret Service keyring (GNOME Keyring, KWallet or compatible) and libsecret's `secret-tool` at `/usr/bin/secret-tool`, in a session with `DBUS_SESSION_BUS_ADDRESS`. Without them Jarvis cannot store or read a key. There is no plaintext fallback.
+- An API key for the provider you select: OpenCode for the `opencode / hosted` routes, or OpenAI for the `openai / direct` routes. Conversations may be billed by that provider. Jarvis shows no confirmed cost. Optional start and duration limits are local controls, not a monetary budget.
+- Optional, for "Hey Jarvis" standby: the three approved openWakeWord model files in one directory you own. See [Wake model files](../packages/voice/README.md#wake-model-files) for names, digests and licenses. Jarvis does not download them.
+
+## Build
+
+From a clean checkout:
+
+```sh
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm --filter @jarvis/cli run build
+node apps/cli/dist/main.js help
+```
+
+The build compiles the CLI and every workspace package it depends on. Lifecycle scripts stay disabled; Jarvis needs none. To type `jarvis` instead of the full path, add an alias such as `alias jarvis="node $PWD/apps/cli/dist/main.js"`.
+
+## First use
+
+```sh
+jarvis setup
+```
+
+Setup introduces Jarvis and lists the voice models with how well each is established. You choose one by number. Then it asks whether to store an API key now. The key is typed hidden, goes straight to the system keyring and is never checked with the provider: your first conversation shows whether it works. Setup makes no network request.
+
+Answering anything but `y` skips the key, and setup still succeeds. If you asked to store a key and the keyring refused it or you cancelled the entry, setup keeps the selected model, says that no key was stored and exits with status 1. Run `jarvis key set` to try again.
+
+Without a terminal, select a model with `jarvis select` and add the key later from a terminal with `jarvis key set`. Keys are never accepted as arguments, files or environment variables.
+
+## Check the microphone
+
+```sh
+jarvis audio check
+jarvis audio check --playback
+```
+
+The audio check measures the microphone on this computer. It needs no setup, voice model, key or network: it reads no profile, never touches the keyring and contacts no provider. It needs a terminal, PipeWire's `pw-cat` and a normal login session. Like `jarvis run`, it takes this profile's lock, so it refuses while Jarvis is running, and Jarvis, `setup`, `select`, `key`, `permissions` and `diagnostics` are refused until it ends.
+
+1. Jarvis says which microphone it opens (the system default) and for how long. Choose `once`, `process`, `always` or `deny`; `yes` means `once`. `always` applies only to this local audio check for this user on this computer, not to conversations, wake or a provider. Anything else, no answer within 60 seconds, Ctrl-D or Ctrl-C leaves the microphone closed. Text typed before the question appears never answers it. A failed save also leaves it closed.
+2. **Part 1, 3 seconds:** stay quiet. Jarvis measures the background.
+3. **Part 2, 5 seconds:** speak normally, for example count from one to ten.
+4. The microphone closes, then Jarvis shows the results and what to change.
+5. With `--playback` only, the speech part plays once on the system default speaker after the microphone has closed. Then it is erased from memory.
+
+Ctrl-C, Ctrl-D, `SIGTERM` or `SIGHUP` cancel at any point. The microphone and speaker close and nothing is kept. A second signal exits at once.
+
+What it shows, all measured on this computer:
+
+| Line | Meaning |
+| --- | --- |
+| Background | Average level, level of the loudest quarter and peak during the quiet part, in dBFS (0 is the loudest possible, -96 is digital silence). |
+| Speech | Level of the loudest quarter of the speech part, and its peak. |
+| Speech above background | The difference between the two, in dB. |
+| Clipped samples | Samples at the maximum level, which distort speech. |
+| Audio received | Frames of 20 ms that arrived out of the 400 expected, and frames dropped because the computer fell behind. |
+| Frames counted as speech | For each part separately, the frames Jarvis's own speech detector counted as speech, out of the frames measured in that part. Each frame counts in the part it was measured in. |
+
+The advice compares these numbers with the rules Jarvis's speech detection already uses: speech must reach about -40 dBFS and be at least 6 dB above the background. A loud background and the detector counting sound as speech are reported separately:
+
+- When the detector counted frames of the quiet part as speech, that sound could also interrupt Jarvis in a conversation. Voices, music, typing or a sudden noise cause it. Loud steady noise also counts for the first few seconds, while the detector adapts to it; every such frame is shown.
+- When the quiet part was as loud as the quietest speech Jarvis listens for but the detector counted none of it as speech, the background is only loud. Speak a little louder or closer so speech stays well above it.
+
+It also reports silence, clipping, missing or dropped audio and a microphone or speaker that fails or stops.
+
+What it does not prove: recognition accuracy, how a provider hears you, echo from your speaker, delay, or how Jarvis behaves during a conversation. The check uses the same microphone path as a conversation but plays nothing while it listens, so speaker echo cannot show up in it. `--playback` lets you hear what Jarvis captured. It is not a recording: nothing is written to disk.
+
+The check exits with `0` when it completed (even with advice), and `1` when it was refused, declined, cancelled, or a device failed.
+
+## Calibrate and save an input level
+
+```sh
+jarvis audio save-current
+jarvis audio calibrate
+jarvis audio profiles
+jarvis audio reset
+```
+
+- `save-current` reads the selected capture source's actual system volume without opening microphone audio or contacting a provider. After a fresh terminal confirmation it saves that level under an opaque SHA-256 identity derived from stable PipeWire node and parent-device metadata. Raw names, including embedded serials, are neither displayed nor persisted. A second, independent choice enables or disables automatic application. It never changes the current level, mute, speaker or routing.
+- `calibrate` asks separately for local microphone capture and system-wide input adjustment. Other applications using that input may hear its level change. Fresh quiet and speech measurements use the audio-check meters; no audio is uploaded, recorded or retained. Clipping can lower the level in 5 percentage-point steps, and detected but quiet speech can raise it, with at most four measurements and readback after each step. Silence, noise, missing/dropped frames, ambiguous speech, an unsafe value or stalled progress stops adjustment. It never increases on silence or exceeds 100%, and dBFS measurements are not volume percentages.
+- A level is offered for saving only after a verified healthy measurement. Declining, cancellation, failure or a storage error conditionally restores the original level. Restoration occurs only on the same input and only while its current level still equals Jarvis's last applied value, so a manual change is preserved.
+- `profiles` lists shortened opaque identities, saved levels and the independent automation switch without querying a device. `reset` forgets every level and disables automation without changing current system volume. `permissions revoke all` also disables automation but keeps the saved levels for a later explicit opt-in.
+
+With automation on, `jarvis run` resolves and validates one source, pins `pw-cat` to that node for the capture lifetime, and applies only its matching saved level while Jarvis holds capture, including wake standby. Matching uses an opaque identity derived from the stable node and parent-device names, never a transient ID, description alone or a fresh default-alias lookup. Monitor/output sources are rejected. Before each write Jarvis revalidates that same identity and current gain, then verifies readback. The last capture release conditionally restores the original on stop, mute, fault, shutdown or cancellation. A missing tool, ambiguous identity, device swap, unsafe level or failed verification skips automation and leaves ordinary voice available. No `wpctl` or device work occurs on the normal unconfigured path.
+
+These changes are system-wide and can race another mixer or application. Jarvis deliberately leaves a manual change alone rather than fighting it. Forced process exit, `SIGKILL`, power loss or an operating-system failure can prevent restoration; a second signal that forces CLI exit has the same limit.
+
+## Talk
+
+```sh
+jarvis run
+```
+
+Press Enter to talk. First Jarvis asks for local conversation microphone permission. If approved, it shows the exact destination (role, provider, endpoint environment and model) and asks separately for connection permission. For either question choose `once`, `process`, `always` or `deny`; local `yes` means once, while hosted `yes` preserves the old process lifetime. `always` for the microphone never approves an upload, and `always` for a connection never approves local capture, wake, another role or a changed provider, environment or model. Anything else, no answer, cancellation or a failed save sends nothing. A once choice ends with that conversation, including a failed start. Input queued with a command, including a partial line, is not an answer; each question requires fresh terminal input. `mute`, `stop`, `quit`, `exit` and `shutdown` remain commands during a question or pending save and cancel the requested action. Then:
+
+- Speak normally, including pauses to think. If no reply arrives within 5 seconds after Jarvis detects the end of your speech, it shows a waiting notice. Speaking again or receiving a reply clears it. When Jarvis relies on text instead of speech detection, new user transcript fragments can clear the notice and restart the timer.
+- Say "stop talking" («حرف نزن», «ساکت شو») to stop the reply that is playing. The conversation continues.
+- Say "sleep" («بخواب», «برو بخواب») to end the conversation.
+- By default the CLI disconnects after 20 seconds of quiet. `jarvis run --idle-seconds 10` changes the idle limit for this run only. Choose a whole number from 10 to 60. A shorter profile limit always wins. The maximum session length is 15 minutes or the shorter limit in your profile.
+
+Specify each `run` or `wake` option only once. Speaking and audible playback keep the conversation open. Silent media, status checks and pending work do not. When local speech timing is unavailable, complete user phrases count instead. Closing cancels session work. Jarvis never reconnects on a timer.
+
+`jarvis run --check-in` asks “Do you want to keep talking?” once per session, five seconds before idle expiry (after 15 seconds of quiet by default). The terminal shows the question. Linux hands-free mode plays a local prompt or tones instead of the terminal bell. The first fresh answer can continue the conversation with “yes” or a new request, or end it with a complete “no” in English or Persian. The question makes no model request, grants no permission and adds no time. Say nothing and Jarvis disconnects at the deadline.
+
+At the end, Jarvis shows connected time, excluding setup and teardown, and whether closure was confirmed, unconfirmed or never connected. Unconfirmed means Jarvis stopped locally without confirmation from the provider. Elapsed time does not establish what the provider charged.
+
+Type a command in the Jarvis terminal: `start` (or Enter alone), `stop`, `stop-talking`, `mute`, `unmute`, `standby`, `status`, `usage`, `diagnostics`, `help` or `quit`. Ctrl-D, Ctrl-C, `SIGTERM` and `SIGHUP` also stop Jarvis. A second signal during shutdown exits at once.
+
+### Limit voice starts and inspect usage
+
+```sh
+jarvis run --max-starts 2 --max-session-seconds 120
+jarvis usage
+```
+
+`--max-starts` accepts a whole number from 1 to 10000, for this run only. Omit it for the
+existing uncapped behavior. A slot is consumed when the engine accepts a start, before
+hosted consent. Hosted denial, connection failure, cancellation and timeout still use it.
+Declining local microphone permission before the engine starts uses none. Busy or otherwise
+refused preconditions use none. There is no automatic retry or refund.
+
+`--max-session-seconds` accepts 60 to 900 and can only shorten the profile's maximum. Its
+deadline starts at accepted start and includes setup. Speech and check-in never extend it.
+The effective quiet limit must be below it; a conflict rejects before voice opens. Both
+options reject duplicate, missing, signed, fractional, unsafe or out-of-range values. Neither
+option changes the stored profile or grants.
+
+Startup shows the effective limits. Type `usage` in the running terminal or use `jarvis usage`
+from another terminal to read the same validated local result. It shows accepted starts used,
+limit and remaining or explicitly uncapped, effective limits, cumulative connected time
+including the live conversation, and latest completed closure evidence. Setup and teardown
+do not count as connected time. Reading usage works with diagnostics off, opens no provider,
+does not renew idle and saves no counters. Restarting Jarvis resets them.
+
+You can type `usage` during either permission question. It prints the counters without
+answering or extending that question. Wait for the prompt to reappear before typing a fresh
+answer; queued or pasted approval text is discarded. Blank or unknown fresh answers still
+deny, and the original timeout and urgent stop/mute/shutdown controls still apply.
+If input cannot be refreshed, the question stays pending and replies remain blocked. Type
+`usage` to retry, then answer only after the prompt reappears. A failed retry never approves
+or denies the question, and there is no automatic retry loop. The original deadline and
+urgent controls or EOF still cancel it.
+
+A `jobs` command typed during either question, in any case or spacing and with any arguments,
+is refused the same way: its arguments are not read, nothing is opened or started, pasted
+answers after it are discarded, and the question keeps its original deadline.
+
+The final allowed session keeps its normal deadlines. After it ends, standby is off and
+further starts or standby requests refuse before permission prompts or provider work.
+Unmute cannot restore the spent allowance. Saved choices remain unchanged. These counts
+are not charged calls, and no confirmed monetary totals or zero-cost claim are available.
+Reasoning and job budgets are separate. See [voice usage](milestones/voice-usage.md).
+
+### Background jobs (trusted hosts only)
+
+`jobs` commands let the profile owner approve one fixed local lookup, let it finish after the
+conversation ends, and read its result later in the same terminal. They need facts the
+`jarvis` command cannot supply: a trusted host must report that this computer is unlocked,
+unrevoked and not private, report every change before it applies, and provide the single
+fixed lookup. The lookup is either a read-only adapter with no inputs, or one registered module
+tool of capability kind `local` together with the exact inputs it always receives, both fixed
+by the host. Linux has no such lock monitor here. Without one, `help` does not list jobs
+and every `jobs` command answers that jobs are not available, before reading storage or
+starting work. Redirecting standard output also disables jobs, even with a trusted host.
+No flag, environment variable, setting, provider, module or control-socket
+request can enable them, and none can choose the tool or its inputs. Offline journeys inject
+the host through `CliPorts.jobs`; see the [offline tool example](#offline-tool-example).
+
+| Command | Effect |
+| --- | --- |
+| `jobs` | List this profile's jobs: metadata only, newest first, at most 8 rows. |
+| `jobs status <job-id>` | One job's state, adapter and version, dates and result availability. Works when the list is truncated. |
+| `jobs topic <label>` | Jobs whose short label contains the code. Jarvis lists up to 8 matches with IDs and never picks one for you. |
+| `jobs day today\|yesterday\|YYYY-MM-DD` | Jobs created on that calendar day in the local time zone. |
+| `jobs read <result-id>` | After a fresh `show`, display one kept result. |
+| `jobs cancel <job-id>` | After a fresh `cancel`, cancel a job that awaits approval or is running. |
+| `jobs delete <job-id>` | After a fresh `delete`, remove the kept result; minimal metadata stays until it expires. |
+| `jobs reconcile <job-id>` | Only when the host has a status record. After a fresh `check`, ask it what happened to an unknown job. Never reruns it. |
+| `jobs submit` | Propose the host's fixed lookup. It runs once only after a fresh `approve`. |
+| `jobs help` | Show these commands. |
+
+The first word must be `jobs`; case and spacing are ignored. Other subcommands, missing or
+extra arguments and malformed IDs are refused locally. Nothing typed is
+passed to the lookup. An adapter proposal has no inputs. A tool proposal has only the host's
+fixed inputs. A host that supplies both kinds, neither, unreadable values, inputs that do not
+name each declared field exactly once as text, or a tool binding that cannot be attached keeps
+jobs off: Jarvis says the job source is invalid and never falls back to another lookup.
+
+The proposal shows its purpose, adapter and version, one dispatch, the deadline (60 seconds
+for approval and work), retention (result text up to 24 hours, metadata up to 7 days, in this
+profile only), and what sleep, cancel and quit do. Each question needs fresh typed input. Text
+pasted before the prompt is discarded, and anything except the exact word declines. A blank
+line, a timeout, `stop`, `mute`, `quit` or any microphone or connection question withdraws
+it without approval. Jarvis checks again before acting. If the host becomes unavailable or
+you mute before the action starts, the old answer no longer counts, even after you unmute.
+Type the command again to get a new question. If the terminal cannot display the full proposal and question immediately,
+Jarvis declines rather than accepting a blind answer. Approval covers that one job only and is never saved.
+
+A tool proposal also shows the fixed source and version, the module, its version, server and
+tool, the capability (always declared `local`), that the destination is this computer, and
+the module's own capability description labelled as untrusted text that Jarvis did not check.
+It shows the inputs exactly as the tool receives them, as canonical JSON, and the effective
+limits: the module's call timeout (the earlier of it and the job deadline wins), the result
+size and how many calls the module may run at once, shared with conversation. Each value is
+shown unchanged or not at all: text longer than 1,024 characters (128 for names, 512 for the
+description) or that would need terminal escaping makes Jarvis refuse the job before asking,
+with nothing run. The module validates the inputs before the question; if validation would
+change them, or the module or binding was removed or replaced, `jobs submit` refuses first.
+
+Saying “sleep”, typing `stop` and idle closure end only the conversation. The job keeps
+running and opens no connection or microphone, and it does not refresh idle time. `jobs
+cancel` cancels it. Quitting Jarvis, a lock, lost permission and private mode cancel it too.
+An emergency stop turns jobs off for the rest of the run. Work that was already sent and then
+cancelled or interrupted stays `outcome unknown`. Jarvis never retries it, and it blocks new
+jobs. If the host has a status record, `jobs reconcile` can check it; otherwise it stays blocked.
+
+Job information is written only to an interactive terminal, in one direct nonblocking attempt
+when no question is open, the microphone is not muted and no other output is pending. It is
+never queued, held behind a question, retried, spoken, logged or written to a redirected
+output. Jarvis checks everything again just before the write. Any change during the read
+withholds the output, even a lock followed at once by an unlock: type the command again.
+Result text is untrusted. It is shown between markers, one line at a time, made terminal-safe
+and limited to 64 lines. Jarvis never speaks results; read them with `jobs read`.
+See [background work](milestones/background-work.md#terminal-owner-jobs).
+
+#### Result notices (opt-in trusted hosts only)
+
+A trusted host may also report two current choices: whether you opt in to a notice in this
+terminal, and, separately, whether it may appear when no conversation is open. Without
+the first opt-in, results stay private until `jobs read`. With that opt-in, a job
+that finished in this run can produce one fixed line, `A job result is ready. Type jobs to see
+it.`, with no label, ID or result text:
+
+- During the conversation in which you typed `jobs submit`, only after your latest turn was
+  answered and its audio finished. Never while you speak, while a reply is pending or playing
+  (including the five seconds before “Still waiting for a reply…”), after “stop talking”
+  until a new answered turn, during the idle check-in, during a spoken control, or while any
+  question is open.
+- With no conversation open (standby or ready, not muted), only with the separate offline
+  choice. A later conversation never receives an earlier conversation's notice.
+- Never after a restart, after a lock or revocation for a result from before it, while
+  muted, connecting or shutting down, or with redirected output. Such results stay readable
+  with `jobs read`. When earlier lines have not reached the terminal yet, the notice waits for
+  a later pause. It is written once, directly; it is never queued, repeated or spoken, and it
+  opens no microphone or connection and does not change idle time.
+
+The `jarvis` command supplies no such host, so it shows no notices.
+
+#### Checking an unknown job (hosts with a status record only)
+
+A job that was sent but whose outcome never arrived (Jarvis quit or crashed, the job was
+cancelled or timed out after it was sent, or the lookup could not say) is listed as `outcome
+unknown`, `cancelled after it was sent, outcome unknown` or `timed out after it was sent,
+outcome unknown`. It is never run again, and `jobs submit` stays blocked while it is unknown.
+
+A trusted host may also provide a read-only status record for its lookup. Only then does
+`jobs help` list `jobs reconcile <job-id>`. The command shows which status record it asks
+and that it never reruns the lookup, sends nothing you typed and creates no result text or
+notice. Type `check` to ask; anything else, and the same withdrawals as the other job
+questions, leave the job unknown. Jarvis asks once about that job's own recorded operation;
+you cannot type an outcome.
+
+| Answer | Effect |
+| --- | --- |
+| Confirms it finished | Recorded as `finished` with `no result kept`. The result text was never received, so there is nothing to read. |
+| Confirms it failed | Recorded as `failed` with the record's short reason code, shown by `jobs status`. |
+| Does not know, no usable answer within 10 seconds, or an answer that does not match the job | Stays unknown. Nothing is saved. |
+| A lock, `mute`, `stop`, `quit` or lost permission while asking | The check stops and the job stays unknown. |
+| Another check of the same job still open | `already being checked`. Nothing changes. |
+
+Only a confirmed answer unblocks `jobs submit`, and a new job still needs its own `approve`.
+A job that is no longer unknown, or still running, is refused before any question. If the
+unknown job's record expired first, jobs stay blocked for that profile and nothing here can
+check or reset it. The confirmed state is shown once, directly, like other job information.
+Without a status record, `jobs reconcile` explains that this Jarvis cannot check unknown jobs.
+See [reconciling unknown outcomes](milestones/background-work.md#reconciling-unknown-outcomes).
+
+#### Offline tool example
+
+[`apps/cli/examples/offline-weather.mjs`](../apps/cli/examples/offline-weather.mjs) shows what
+a trusted embedder does, offline and with invented data. It is not a weather feature, a
+provider or a module process, and `jarvis` never loads it. It registers the synthetic module
+`synthetic.weather` 1.0.0 (server `weather`, tool `forecast`, capability `lookup`, kind
+`local`) on a new tool executor, binds it with a synthetic in-process implementation, pairs it
+with the fixed inputs `city` Urmia, `date` 2026-12-16 and `units` celsius, and calls the
+compiled `runCli` for `jarvis run --idle-seconds 10`. The implementation reads a two-number
+table (high 4, low −3) and answers 20 seconds after it is called. It then answers the same
+call a second time, one second later; a call settles once, so the second answer changes
+nothing. The module's call timeout is 45 seconds, long enough for a full 10-second idle close
+before the answer and still inside the 60-second job deadline. The example's host always
+reports the computer as unlocked because it cannot observe the desktop; a real embedder must
+report every lock, revocation and private mode.
+
+Everything runs in a new temporary profile with a fake microphone that hears nothing, a
+silent speaker and a fake voice provider that only acknowledges the connection. The saved
+voice route is a placeholder for that fake provider: no key is stored, the network is
+disabled in the process, and nothing leaves the computer even though the permission question
+names a hosted destination. The temporary profile is removed on exit. Keep `TMPDIR` short
+(for example `/tmp`): the runtime socket path must fit the local socket limit.
+
+```sh
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm --filter @jarvis/cli run build
+node apps/cli/examples/offline-weather.mjs
+```
+
+1. Press Enter, answer `once` to the microphone question and `once` to the connection
+   question. `Connected. Talk now.` appears.
+2. Type `jobs submit`. Check the proposal: inputs
+   `{"city":"Urmia","date":"2026-12-16","units":"celsius"}`, call timeout 45 s, result up
+   to 512 bytes, at most 1 call at once. Type `approve`.
+3. Say or type nothing. About 10 seconds after connecting, `Conversation ended: nobody spoke
+   for a while.` The job keeps running with no connection or microphone.
+4. About 20 seconds after approval the synthetic answer arrives. Nothing is shown. Type
+   `jobs`: the job is `finished` with a result ID.
+5. Type `jobs read <result-id>`, then `show`. The untrusted result is
+   `{"city":"Urmia","date":"2026-12-16","highC":4,"lowC":-3,"source":"synthetic","units":"celsius"}`.
+6. Type `quit`. The example prints a summary: one tool call with those inputs, two answer
+   attempts for it, no abort, one fake voice connection opened and closed.
+
+Limits: one fixed tool and input set per run, a placeholder lock state, synthetic timing and
+no real module process, provider, forecast or cost. Typing `jobs cancel <job-id>` or `quit`
+before the answer aborts the call; the job then stays `outcome unknown` and blocks new jobs
+in that temporary profile, which the example removes anyway.
+
+### Standby
+
+Put the three [approved model files](../packages/voice/README.md#wake-model-files) in one directory. Jarvis does not download them. The “Hey Jarvis” model is for non-commercial use only. If you installed the files elsewhere, change `models` once to point to that directory. Run these commands in the same shell:
+
+```sh
+models="$HOME/.local/share/jarvis/wake-models"
+jarvis wake check --wake-models "$models"
+jarvis wake test --wake-models "$models"
+```
+
+`wake check` checks the files, voice selection and saved permissions without opening a microphone, reading keys or changing settings. It cannot verify accuracy. If a permission save is pending, the check leaves it alone and reports no saved choice.
+
+Stop any running Jarvis before `wake test`. Type `yes` at the new prompt. Wait until the detector is ready, then say “Hey Jarvis”. The trial lasts up to 15 seconds including warmup. It reports the peak score and threshold when available, releases the microphone and exits.
+
+If you have to repeat yourself, measure sensitivity offline first:
+
+```sh
+jarvis wake calibrate --wake-models "$models"
+```
+
+Stay quiet for the first measurement. For each of three attempts, press Enter when prompted, wait for “Scoring ready” and say “Hey Jarvis” once. Both local trials ask for fresh consent. Neither opens a provider connection, saves audio or changes the microphone level. Standby can apply a saved input level, so compare at the level you intend to use.
+
+The threshold defaults to `0.5`. If calibration recommends a value, add `--wake-threshold` followed by that value to `wake test`. Try both the wake phrase and ordinary background noise. Lower values can start paid conversations by mistake. Only after a successful trial, pass the same option to `run` if you want to use it. The CLI accepts `0.10` through `0.99` and does not save the choice. Without that option, start standby at the default:
+
+```sh
+jarvis run --standby --wake-models "$models" --check-in
+```
+
+For repeated wakes without pressing Enter, choose **`process`** at the wake microphone prompt. This lasts until Jarvis exits. Choose `always` to remember wake permission across launches. To forget it, quit Jarvis and run `jarvis permissions revoke wake`. Neither choice approves conversation capture or a hosted connection. Those have separate prompts. If either still asks, answer it in the terminal before you speak.
+
+`yes` means `once` at the wake prompt. It expires as soon as the listener releases the microphone, including on activation, mute, disarm or a wake fault. To enable it again, type `standby` in the running Jarvis terminal and choose a new lifetime. Enter starts a manual conversation instead. Standby requires `--wake-models` at launch.
+
+#### What to listen for
+
+1. Wait for the short **ready** tone to finish, then say “Hey Jarvis”. Standby listens locally and sends nothing to the provider. Warming up is not ready.
+2. Two rising notes mean Jarvis heard the wake phrase. **Wait for “I'm here”, three rising notes or “Connected”** before asking your question. Jarvis discards wake audio and opens fresh conversation capture. Words spoken during connection can be lost. The provider may charge for a connected session.
+3. Say “sleep” or wait for the quiet timeout. A falling tone marks the local end, not confirmation from the provider. If wake permission still applies and standby remains enabled, wait for the next ready tone and say “Hey Jarvis” again. No provider connection opens just because standby resumes.
+
+Linux hands-free mode can say “I'm here” and the optional check-in question using `/usr/bin/espeak-ng` locally. If unavailable, it uses [distinct tones](milestones/voice-cues.md). No extra hosted greeting is requested. Your speech or a reply can interrupt the sounds. If you decline conversation access after a wake and the detector stops responding, restart standby by restarting Jarvis rather than relying on the listening status alone.
+
+## Control from another terminal
+
+The same commands work from a second terminal of the same user while `jarvis run` is running:
+
+```sh
+jarvis status
+jarvis usage
+jarvis start          # the approval question still appears in the Jarvis terminal
+jarvis stop-talking
+jarvis mute
+jarvis unmute
+jarvis stop
+jarvis standby
+jarvis diagnostics
+jarvis shutdown
+```
+
+They use an owner-only socket in `$XDG_RUNTIME_DIR/jarvis`. Each request names one fixed command; anything else is rejected. Status shows the model, state, microphone, standby and how the last conversation ended, never conversation text.
+
+The microphone line comes from Jarvis's state, not from measuring the device:
+
+| State | `Microphone:` |
+| --- | --- |
+| Ready | not in use; it opens when a conversation starts |
+| Standby | listening on this computer for “Hey Jarvis” only; nothing is sent |
+| Muted | muted; nothing opens it until you unmute |
+| Connecting | opens for the conversation that is starting; nothing is sent until the provider confirms it |
+| In a conversation | in use by the conversation; your speech goes to the voice model |
+| Ending the conversation | closing |
+
+`unmute` only allows the microphone again. It does not open it or start a conversation.
+
+## Settings
+
+| Command | Effect |
+| --- | --- |
+| `jarvis models` | List voice models; the selected one is marked. |
+| `jarvis select <number or provider/environment/model>` | Select a voice model. |
+| `jarvis key set` / `jarvis key remove` | Store or remove the key for the selected provider and endpoint. |
+| `jarvis diagnostics on` / `off` | Numeric counters for the next run, off by default. They stay in memory and appear only when asked for. `voice` is cumulative; `host.voiceConversation.scope` labels the separate conversation snapshot as `0` none, `1` active or `2` latest completed. Its audible/silent rejected-frame counts during/after speech, gate recoveries and output-pipe audible frames are observations, not lost-speech durations or proof of physical speaker output. The provider section describes the latest connection attempt, including one that failed before it connected: how far startup got (`stage`), how it ended (`outcome`), the HTTP status and the answer's candidate counts, each code with its meaning. The codes are listed in [Startup diagnostics](providers/typescript-live.md#startup-diagnostics). |
+| `jarvis permissions list` | Show which of the three local microphone scopes and which exact hosted voice destinations are saved as `always`. Everything else asks. |
+| `jarvis permissions revoke microphone-check` / `conversation` / `wake` | Revoke one local saved choice so that scope asks again. |
+| `jarvis permissions revoke connections` | Revoke every saved hosted voice destination without changing local microphone choices. |
+| `jarvis permissions revoke all` | Revoke all saved local and hosted choices. |
+
+Settings commands are refused while Jarvis is running for the same profile: stop it first. The profile is `$XDG_CONFIG_HOME/jarvis/profile.json` (or `~/.config/jarvis/profile.json`), owner-only. It holds the selection, session limits and the diagnostics switch, never a key, approval or conversation text.
+
+Saved permissions live separately in `permissions.json` beside the profile, also owner-only and bounded. They contain only the three local booleans and exact voice provider/environment/model destinations: no prompt text, transcript, audio, credential or device serial. Per-input levels live independently in `input-profiles.json`: a bounded owner-only list of opaque identities and safe linear levels plus the separate automation boolean. Saving a level does not grant microphone use or hosted access. Missing preferences mean no profiles and automation off; invalid or unsafe preferences disable automation and are not replaced automatically. Missing permissions mean ask. Malformed, oversized, unsafe or unwritable storage fails closed: Jarvis can ask for temporary use but does not claim an always choice was saved. Both permissions and input preferences use private pending markers to preserve the prior complete decisions through interrupted or uncertain writes; the next load restores them before any grant or automation choice can be used. Revoking existing permissions does not depend on readable volume preferences. Ordinary profile writes are unchanged. Settings commands use the same exclusive profile lock as `run`. Stop Jarvis before editing or revoking settings. The read-only `wake check` does not take this lock or recover pending saves. Capture stops immediately on shutdown, while profile ownership is retained for a bounded permission-finalization period.
+
+## Exit status
+
+`0` success, `1` refused or failed (including missing wake prerequisites, refusal or detector timeout), `2` usage error, `3` Jarvis is not running (control commands), `4` the terminal cannot be written without blocking (`setup`, `key set`, `run`, `wake test`, `audio check`, `audio save-current` and `audio calibrate` refuse to start), `70` Jarvis stopped after an internal error, `130` forced exit on a second signal.
+
+## When something goes wrong
+
+Messages name the problem without quoting keys, file contents or provider text.
+
+- **"The system keyring is not available"**: start a desktop session with a Secret Service keyring and install `secret-tool`.
+- **"Conversation ended: the connection could not be opened"**: check that a key is stored (`jarvis key set`) and that the network is reachable.
+- **"Conversation ended: the provider reported a failure"**: turn diagnostics on and try once more (see below). `jarvis diagnostics` then shows where startup stopped.
+- **"The provider did not confirm the close in time"**: the provider did not acknowledge the end of the session within its deadline. Jarvis closed the connection on this computer anyway.
+- **"Jarvis is already running or checking audio with this profile"**: another `jarvis run` or `jarvis audio check` owns it. Use `jarvis shutdown` or the terminal it runs in (Ctrl-C ends an audio check).
+- **Paused terminal**: if the Jarvis terminal is paused with Ctrl-S, Jarvis keeps working, holds at most 64 KiB of output and still stops within its shutdown limits. Output written while paused may be lost.
+- **Exit status 4, "Jarvis cannot write to this terminal without risking a hang"**: Jarvis writes to a terminal through its own nonblocking connection to it (`/proc/self/fd`). When that cannot be opened, `setup`, `key set`, `run` and `audio check` stop before reading input, touching the profile or keyring, or opening audio or a connection, because their questions might never be seen. The notice appears on whichever output is still safe; when neither is, only the exit status reports it. Control commands such as `jarvis status` and `jarvis shutdown` still work, but their text is not shown on such a terminal.
+
+## Retry after a startup failure
+
+Each try connects to the provider once and may be billed. Jarvis never retries by itself.
+
+1. Rebuild from the updated checkout:
+
+   ```sh
+   pnpm install --frozen-lockfile --ignore-scripts
+   pnpm --filter @jarvis/cli run build
+   ```
+
+2. Run `jarvis diagnostics on`, then `jarvis run`.
+3. Press Enter, answer each permission prompt separately, and wait for “Connected” before saying one short sentence.
+4. Say “sleep” or type `stop`, then type `diagnostics` (or run `jarvis diagnostics` in another terminal).
+5. Note the provider section's `stage`, `outcome`, `httpStatus`, `answerCandidates` and `answerCandidatesUsed`. They are numbers only and safe to share. Then type `quit`.
+
+## Limits
+
+- Users have reported live conversation and local playback. Synthetic checks do not establish physical wake accuracy, microphone calibration, provider behavior or billing.
+- The approval question shows provider, endpoint environment and model, not the endpoint URL.
+- Device selection is the desktop default; there is no option to choose a microphone or speaker.
+- The terminal text is English. Conversation itself follows the language you speak, English or Persian.
+- Linux only. Other platforms need their own voice and keyring adapters.
