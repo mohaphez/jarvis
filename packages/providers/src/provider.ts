@@ -9,7 +9,8 @@ import {
   type VoiceProviderResolver,
 } from "@jarvis/core";
 
-import { CONVERSATION_INSTRUCTIONS } from "./instructions.js";
+import type { ClientActionHandler } from "./client-action.js";
+import { CLIENT_ACTION_INSTRUCTIONS, CONVERSATION_INSTRUCTIONS } from "./instructions.js";
 import { type DiagnosticsSink, LiveSession } from "./live-session.js";
 import { PeerProcess } from "./peer-process.js";
 import { type ResolvedRoute, resolveRoute } from "./routes.js";
@@ -33,6 +34,8 @@ export interface VoiceProviderOptions {
    * before a connection exists. Off unless supplied.
    */
   readonly diagnostics?: DiagnosticsSink;
+  /** Trusted local host only. Omit to keep plain conversation with no action proposals. */
+  readonly clientAction?: ClientActionHandler;
 }
 
 /**
@@ -44,12 +47,16 @@ export function createVoiceProviderResolver(options: VoiceProviderOptions): Voic
   if (typeof options.readSecret !== "function") {
     throw new TypeError("a secret reader is required");
   }
+  if (options.clientAction !== undefined && typeof options.clientAction !== "function") {
+    throw new TypeError("clientAction must be a trusted host callback");
+  }
   let attempts = 0;
   const settings: LiveSettings = {
     readSecret: options.readSecret,
     fetch: options.fetch ?? fetch,
     clock: options.clock ?? systemClock,
     diagnostics: options.diagnostics,
+    clientAction: options.clientAction,
     nextAttempt: () => ++attempts,
   };
   return (destination) => {
@@ -63,13 +70,14 @@ interface LiveSettings {
   readonly fetch: Fetch;
   readonly clock: MonotonicClock;
   readonly diagnostics: DiagnosticsSink | undefined;
+  readonly clientAction: ClientActionHandler | undefined;
   /** Numbers this resolver's attempts in call order, so a late report never replaces a newer one. */
   readonly nextAttempt: () => number;
 }
 
 /**
- * GPT-Live over WebRTC with client delegation and no tools. Internal: the resolver is the only
- * way to obtain one for a published route.
+ * GPT-Live over WebRTC with client delegation and no tools. An optional trusted local host
+ * reviews action proposals. The resolver is the entry point for published routes.
  */
 export class LiveVoiceProvider implements VoiceProvider {
   readonly #resolved: ResolvedRoute;
@@ -99,7 +107,9 @@ export class LiveVoiceProvider implements VoiceProvider {
     if (request.signal.aborted) {
       abort();
     }
-    const session = new LiveSession(request, clock, this.#settings.diagnostics, abort, this.#settings.nextAttempt());
+    const session = new LiveSession(
+      request, clock, this.#settings.diagnostics, abort, this.#settings.nextAttempt(), this.#settings.clientAction,
+    );
     let peer: PeerProcess | undefined;
     try {
       const secret = await guard(this.#readSecret(request.destination, attempt.signal, session), attempt.signal);
@@ -132,7 +142,7 @@ export class LiveVoiceProvider implements VoiceProvider {
       const result = await createSession(
         this.#settings.fetch,
         this.#resolved,
-        CONVERSATION_INSTRUCTIONS,
+        this.#settings.clientAction === undefined ? CONVERSATION_INSTRUCTIONS : CLIENT_ACTION_INSTRUCTIONS,
         sdp,
         secret,
         attempt.signal,
@@ -185,9 +195,6 @@ export class LiveVoiceProvider implements VoiceProvider {
 
 /** Settle with `promise`, or reject as soon as `signal` aborts. One listener, removed after. */
 function guard<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) {
-    return Promise.reject(new Error("aborted"));
-  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = (): void => {
       reject(new Error("aborted"));
@@ -203,5 +210,9 @@ function guard<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
         reject(error instanceof Error ? error : new Error("failed"));
       },
     );
+    if (signal.aborted) {
+      signal.removeEventListener("abort", onAbort);
+      onAbort();
+    }
   });
 }
