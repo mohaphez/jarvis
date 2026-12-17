@@ -7,6 +7,7 @@ import {
   isReconcilable,
   type IndependentEvidenceSource,
   type IndependentInboxEntry,
+  type IndependentInbox,
   type IndependentInboxLookup,
   type IndependentInboxQuery,
   type IndependentIntent,
@@ -16,10 +17,13 @@ import {
   type IndependentStart,
   type IndependentToolSource,
 } from "@jarvis/agents";
-import type { ConversationPause } from "@jarvis/conversation";
+import type { ConversationActionRequest, ConversationPause } from "@jarvis/conversation";
+import type { ClientActionResult } from "@jarvis/providers";
 import type { ProfileOwnership } from "@jarvis/security";
 
 import { JobNotices } from "./job-notices.js";
+import type { DesktopJobs } from "./desktop-jobs.js";
+import { TimerOwner } from "./timer/owner.js";
 import { type DirectWrite, terminalSafe } from "./output.js";
 import type { JobHostChange, TrustedJobHost, TrustedJobNotices } from "./ports.js";
 
@@ -55,7 +59,7 @@ type Phase = "dormant" | "opening" | "open" | "stopping" | "closed";
  */
 type JobSource =
   | { readonly kind: "adapter"; readonly adapter: IndependentLocalAdapter; readonly inputs: Readonly<Record<string, string>> }
-  | { readonly kind: "tool"; readonly tool: IndependentToolSource; readonly inputs: Readonly<Record<string, string>> };
+  | { readonly kind: "tool"; readonly tool: IndependentToolSource; readonly inputs: Readonly<Record<string, string>>; readonly purpose?: "timer" };
 
 const NO_INPUTS: Readonly<Record<string, string>> = Object.freeze({});
 
@@ -168,6 +172,8 @@ export interface JobQuestion {
   readonly accepted: string;
   readonly declined: string;
   readonly withdrawn: string;
+  /** Production-only explicit negative choice; failure or withdrawal never selects it. */
+  readonly alternative?: { readonly word: string; select(): void };
 }
 
 /** What the owner terminal lends the controller. */
@@ -183,6 +189,7 @@ export interface JobsTerminal {
   showPrivate(texts: readonly string[]): DirectWrite;
   /** The conversation host's in-process turn observation, once the host exists. */
   pause(): ConversationPause | undefined;
+  timerAlert?(authority: AbortSignal): boolean;
 }
 
 export interface OwnerJobsOptions {
@@ -190,6 +197,7 @@ export interface OwnerJobsOptions {
   /** The process's own profile lease and the exact profile spelling it is bound to. */
   readonly ownership: ProfileOwnership;
   readonly profilePath: string;
+  readonly desktop?: { readonly authority: DesktopJobs; readonly storePath: string };
 }
 
 /** `jobs` with any arguments: a complete first word, any case or spacing. */
@@ -206,7 +214,8 @@ export function isJobsCommand(text: string): boolean {
  * command captures the revision before each wait and writes only if it is still current.
  */
 export class OwnerJobs {
-  readonly #host: TrustedJobHost | null;
+  readonly #host: TrustedJobHost | DesktopJobs | null;
+  readonly #timer: TimerOwner | undefined;
   /** The host's source and fixed inputs, read once with the host; `null` when unusable. */
   readonly #source: JobSource | null;
   /** The host's optional status record, captured once with the host. */
@@ -233,12 +242,16 @@ export class OwnerJobs {
   #notices: JobNotices | null = null;
 
   constructor(options: OwnerJobsOptions, terminal: JobsTerminal) {
-    this.#host = options.host ?? null;
-    this.#source = this.#host === null ? null : selectSource(this.#host);
-    this.#evidence = this.#host?.evidence;
+    this.#host = options.host ?? options.desktop?.authority ?? null;
+    this.#source = options.host === undefined ? null : selectSource(options.host);
+    this.#evidence = options.host?.evidence;
     this.#ownership = options.ownership;
     this.#profilePath = options.profilePath;
     this.#terminal = terminal;
+    if (options.host === undefined && options.desktop !== undefined) {
+      this.#timer = new TimerOwner({ ...options, storePath: options.desktop.storePath, desktop: options.desktop.authority, terminal });
+      this.#subscribe();
+    }
   }
 
   /** Help lines, only when a trusted host exists; `reconcile` only when it has a status record. */
@@ -248,27 +261,52 @@ export class OwnerJobs {
     }
     return Object.values(GRAMMAR)
       .filter((rule) => rule !== GRAMMAR.reconcile || this.#evidence !== undefined)
+      .filter((rule) => this.#timer === undefined || rule !== GRAMMAR.submit)
       .map((rule) => `  ${rule.usage.padEnd(37)} ${rule.text}`);
   }
+
+  guidance(): readonly string[] {
+    return this.#timer === undefined ? [] : ["  timer <seconds>  Propose one installed, approved local Timer, 1 through 45 seconds.",
+      "  No provider key or conversation is needed for a typed Timer. Module installation, enablement and capability approval remain separate.",
+      (this.#host as DesktopJobs).guidance()];
+  }
+
+  timerCommand(text: string): void {
+    if (this.#timer === undefined || this.#busy || !this.#terminal.disclosable()) {
+      this.#terminal.line(this.#timer === undefined ? "Local Timer is unavailable in this host." : JOB_TEXT.busy);
+      return;
+    }
+    this.#timer.typed(text);
+  }
+
+  clientAction(request: ConversationActionRequest): Promise<ClientActionResult> {
+    return this.#timer === undefined || this.#busy ? Promise.resolve({ status: "unavailable" }) : this.#timer.spoken(request);
+  }
+
+  async supportsVoiceActions(): Promise<boolean> { return await this.#timer?.supportsVoiceActions() ?? false; }
 
   /** Call synchronously before any disclosure fact changes. No I/O. */
   invalidate(): void {
     this.#revision++;
     this.#runner?.invalidateDisclosure();
     this.#notices?.stale();
+    this.#timer?.invalidate();
   }
 
   /** A conversation turn fact changed (speech, audio, waiting, check-in, control). No I/O. */
   turnChanged(): void {
     this.#notices?.stale();
+    this.#timer?.turnChanged();
   }
 
   /** A possible pause for a pending notice, after the owner showed an event. Coalesced, no I/O here. */
   noticeOpportunity(): void {
     this.#notices?.schedule();
+    this.#timer?.noticeOpportunity();
   }
 
   withdrawQuestion(): void {
+    this.#timer?.withdrawQuestion();
     const previous = this.#questions;
     this.#questions = new AbortController();
     previous.abort();
@@ -303,7 +341,7 @@ export class OwnerJobs {
     const pending: Promise<unknown>[] = [this.#opening, this.#stopping, runner?.stop("shutdown")].flatMap((promise) =>
       promise === null || promise === undefined ? [] : [promise.catch(() => undefined)],
     );
-    this.#closing = Promise.all(pending).then(() => undefined);
+    this.#closing = Promise.all([...pending, this.#timer?.close()]).then(() => undefined);
   }
 
   get closed(): Promise<void> {
@@ -340,7 +378,7 @@ export class OwnerJobs {
       return;
     }
     this.#busy = true;
-    let runner: IndependentJobRunner | null = null;
+    let runner: IndependentJobRunner | IndependentInbox | null = null;
     try {
       const revision = this.#revision;
       const opened = await this.#ensure();
@@ -356,7 +394,7 @@ export class OwnerJobs {
       await this.#run(runner, request, origin);
     } catch (error) {
       this.#terminal.line(failureText(error));
-      if (runner?.snapshot().storageFault === true && this.#runner === runner) {
+      if (runner instanceof IndependentJobRunner && runner.snapshot().storageFault && this.#runner === runner) {
         // A faulted writer refuses everything; reopen later to inspect the actual durable state.
         this.#retire("revoked");
       }
@@ -366,7 +404,7 @@ export class OwnerJobs {
     }
   }
 
-  async #run(runner: IndependentJobRunner, request: JobsRequest, origin: symbol | null): Promise<void> {
+  async #run(runner: IndependentJobRunner | IndependentInbox, request: JobsRequest, origin: symbol | null): Promise<void> {
     const argument = request.argument;
     switch (request.verb) {
       case "":
@@ -383,9 +421,10 @@ export class OwnerJobs {
       case "delete":
         return this.#change(runner, argument, request.verb);
       case "reconcile":
-        return this.#reconcile(runner, argument);
+        return runner instanceof IndependentJobRunner ? this.#reconcile(runner, argument) : undefined;
       case "submit":
-        this.#submit(runner, origin);
+        if (this.#timer !== undefined || !(runner instanceof IndependentJobRunner)) this.#terminal.line("Use timer <seconds> to propose a reviewed Timer. History cannot execute work.");
+        else this.#submit(runner, origin);
         return;
       case "help":
         return;
@@ -393,7 +432,7 @@ export class OwnerJobs {
   }
 
   /** The open runner, or the text explaining why there is none. Checks the host before any storage. */
-  async #ensure(): Promise<IndependentJobRunner | string> {
+  async #ensure(): Promise<IndependentJobRunner | IndependentInbox | string> {
     if (this.#stopping !== null) {
       await this.#stopping;
     }
@@ -402,6 +441,11 @@ export class OwnerJobs {
     }
     if (!this.#subscribe() || !this.#available()) {
       return JOB_TEXT.unavailable;
+    }
+    if (this.#timer !== undefined) {
+      const inbox = await this.#timer.history();
+      this.#phase = "open";
+      return inbox;
     }
     if (this.#runner !== null) {
       return this.#runner;
@@ -455,7 +499,7 @@ export class OwnerJobs {
       }
       this.#runner = runner;
       this.#phase = "open";
-      this.#openNotices(runner, host);
+      this.#openNotices(runner, host as TrustedJobHost);
       return runner;
     } catch (error) {
       return error instanceof IndependentJobError ? error.code : "storage";
@@ -480,6 +524,7 @@ export class OwnerJobs {
     if (change === "emergency_stop") {
       this.#emergency = true;
     }
+    this.#timer?.revoke(change === "locked" ? "locked" : "revoked");
     this.#retire(typeof change === "string" && Object.hasOwn(STOP_REASON, change) ? STOP_REASON[change as keyof typeof STOP_REASON] : "revoked");
   }
 
@@ -577,7 +622,7 @@ export class OwnerJobs {
     return false;
   }
 
-  async #show(runner: IndependentJobRunner, query: IndependentInboxQuery): Promise<void> {
+  async #show(runner: IndependentInbox, query: IndependentInboxQuery): Promise<void> {
     const revision = this.#revision;
     const found = await runner.lookup(query);
     const until = found.entries.reduce((earliest, entry) =>
@@ -585,7 +630,7 @@ export class OwnerJobs {
     await this.#disclose(revision, lookupLines(found), until);
   }
 
-  async #read(runner: IndependentJobRunner, id: string): Promise<void> {
+  async #read(runner: IndependentInbox, id: string): Promise<void> {
     const listed = await runner.lookup();
     const entry = listed.entries.find((candidate) => candidate.resultId === id && candidate.resultAvailable);
     if (entry === undefined) {
@@ -605,7 +650,7 @@ export class OwnerJobs {
     await this.#disclose(revision, resultLines(result), result.contentUntil);
   }
 
-  async #change(runner: IndependentJobRunner, job: string, action: "cancel" | "delete"): Promise<void> {
+  async #change(runner: IndependentInbox | IndependentJobRunner, job: string, action: "cancel" | "delete"): Promise<void> {
     const found = await runner.lookup({ job });
     const entry = found.status === "match" ? found.entries[0] : undefined;
     if (entry === undefined) {
@@ -621,7 +666,9 @@ export class OwnerJobs {
       return;
     }
     if (action === "cancel") {
-      this.#terminal.line((await runner.cancel(job)) ? JOB_TEXT.cancelled : JOB_TEXT.notCancelled);
+      const cancelled = runner instanceof IndependentJobRunner && await runner.cancel(job);
+      if (cancelled) this.#timer?.revoke("revoked");
+      this.#terminal.line(cancelled ? JOB_TEXT.cancelled : JOB_TEXT.notCancelled);
     } else {
       this.#terminal.line((await runner.delete(job)) ? JOB_TEXT.deleted : JOB_TEXT.notDeleted);
     }
@@ -826,7 +873,7 @@ function failureText(error: unknown): string {
  * The approval for the runner's frozen intent, or `null` when it does not match the host's
  * source or cannot be shown exactly: the job is then refused before any answer is asked.
  */
-function approvalQuestion(intent: IndependentIntent, source: JobSource | null): JobQuestion | null {
+export function approvalQuestion(intent: IndependentIntent, source: JobSource | null): JobQuestion | null {
   const head = source?.kind === "adapter" ? adapterLines(intent) : source?.kind === "tool" ? toolLines(intent, source) : null;
   if (head === null) {
     return null;
@@ -886,7 +933,9 @@ function toolLines(intent: IndependentIntent, source: Extract<JobSource, { kind:
   }
   const [label, id, version, module, moduleVersion, server, tool, capability] = names;
   return [
-    `  Purpose: run this computer's fixed local tool (${label}) once with the inputs the trusted host fixed. Nothing you typed is sent to it.`,
+    source.purpose === "timer"
+      ? `  Purpose: run one local Timer (${label}). Only the canonical seconds shown below reach it; no transcript or other typed text is sent.`
+      : `  Purpose: run this computer's fixed local tool (${label}) once with the inputs the trusted host fixed. Nothing you typed is sent to it.`,
     `  Source: ${id} version ${version}, supplied by the trusted host.`,
     `  Tool: ${tool} on server ${server} of module ${module} version ${moduleVersion}.`,
     `  Capability: ${capability}, declared local. Destination: this computer only.`,

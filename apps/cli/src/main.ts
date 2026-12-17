@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { SecretServiceCredentials } from "@jarvis/security";
+import { observeDesktopLock, SecretServiceCredentials } from "@jarvis/security";
 
 import { runCli } from "./cli.js";
 import { TerminalInput } from "./input.js";
@@ -28,6 +28,7 @@ const code = await runCli(process.argv.slice(2), {
   credentials: () => new SecretServiceCredentials({ environment: process.env }),
   voice: (wake) => ({ kind: "linux", options: { wake } }),
   providers: (credentials) => ({ kind: "live", credentials }),
+  desktopLock: observeDesktopLock,
 }).catch(() => {
   stderr.line("Jarvis could not complete the command. No private error details were printed.");
   return 70;

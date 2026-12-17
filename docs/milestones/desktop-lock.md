@@ -4,7 +4,7 @@
 
 M6 library capability, checked December 17, 2026 on the `dab8ca5` base. A trusted local host
 can observe lock withdrawal through `@jarvis/security`. Synthetic login1 journeys over an
-actual disposable private D-Bus connection are verified. No CLI command uses it yet. Physical
+actual disposable private D-Bus connection are verified. The [owner terminal](background-work.md#production-owner-timer) now uses it. Physical
 lock detection, production desktop compatibility, distribution installation and suspend on
 real hardware remain NOT VERIFIED. This does not complete the M6 or M11 release gates.
 
@@ -19,9 +19,8 @@ bounded read-only login1 requests. TypeScript's
 types and identity before applying any trust decision. There are no new npm dependencies,
 configuration fields, executable choices, CLI flags or production test overrides.
 
-The next caller is the trusted CLI owner host described in
-[`TrustedJobHost`](../../apps/cli/src/ports.ts). Its own privacy, profile, withdrawal,
-emergency and shutdown rules must combine with this sample; this signal alone authorizes
+The [desktop jobs host](../../apps/cli/src/desktop-jobs.ts) combines this sample with
+privacy, profile, withdrawal, emergency and shutdown rules; this signal alone authorizes
 nothing. See the [security guide](../../packages/security/README.md#linux-desktop-lock-observation)
 for the caller example, setup and reason-specific recovery.
 

@@ -1,0 +1,354 @@
+import { randomUUID } from "node:crypto";
+
+import { IndependentJobRunner, INDEPENDENT_JOB_LIMITS, type IndependentInbox, type IndependentInboxLookup, type IndependentIntent } from "@jarvis/agents";
+import type { ConversationActionRequest } from "@jarvis/conversation";
+import { ModuleStore } from "@jarvis/modules";
+import type { ClientActionResult } from "@jarvis/providers";
+import type { ProfileOwnership } from "@jarvis/security";
+
+import type { DesktopJobs } from "../desktop-jobs.js";
+import { JobNotices } from "../job-notices.js";
+import { approvalQuestion, type JobsTerminal, type JobQuestion } from "../owner-jobs.js";
+import { parseSpokenTimerProposal } from "../spoken-action.js";
+import { parseTimerSeconds } from "./proposal.js";
+import { openReviewedTimer, type ReviewedTimerSource } from "./source.js";
+
+interface Operation {
+  readonly operationId: string;
+  readonly requestId: string;
+  readonly seconds: string;
+  readonly expiresAt: number;
+  readonly abort: AbortController;
+  readonly pending: AbortController;
+  readonly origin: symbol | null;
+  readonly resolve: (result: ClientActionResult) => void;
+  source: ReviewedTimerSource | undefined;
+  runner: IndependentJobRunner | undefined;
+  job: string | undefined;
+  granted: boolean;
+  alerts: boolean;
+  saved: boolean;
+  finished: boolean;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+
+interface TimerOwnerOptions {
+  readonly ownership: ProfileOwnership;
+  readonly profilePath: string;
+  readonly storePath: string;
+  readonly desktop: DesktopJobs;
+  readonly terminal: JobsTerminal;
+}
+
+/** One operation source at a time; the same lease alternates between execution and source-free history. */
+export class TimerOwner {
+  readonly #options: TimerOwnerOptions;
+  #operation: Operation | undefined;
+  #inbox: IndependentInbox | undefined;
+  #opening: Promise<IndependentInbox> | undefined;
+  #draining: Promise<void> = Promise.resolve();
+  #work: Promise<void> = Promise.resolve();
+  #notices: JobNotices | undefined;
+  #closed = false;
+  #generation = 0;
+  #seenSession: number | undefined;
+  #seenDelegations = new Set<string>();
+
+  constructor(options: TimerOwnerOptions) { this.#options = options; }
+
+  async supportsVoiceActions(): Promise<boolean> {
+    try { return !this.#closed && await this.#installation() !== null; }
+    catch { return false; }
+  }
+
+  async #installation(): Promise<ModuleStore | null> {
+    const opened = await ModuleStore.open(this.#options.storePath);
+    if (!opened.ok) return null;
+    const record = await opened.value.verify("timer");
+    return record.ok && record.value.status === "active" &&
+      record.value.capabilities.some((entry) => entry.capability.id === "timer" && entry.approved) ? opened.value : null;
+  }
+
+  invalidate(): void {
+    this.#inbox?.invalidateDisclosure();
+    this.#operation?.runner?.invalidateDisclosure();
+    this.#notices?.stale();
+  }
+
+  turnChanged(): void { this.#notices?.stale(); }
+  noticeOpportunity(): void { this.#notices?.schedule(); }
+  withdrawQuestion(): void {
+    const operation = this.#operation;
+    if (operation !== undefined && !operation.granted) {
+      operation.pending.abort();
+      void this.#retire("revoked");
+    }
+  }
+
+  async history(): Promise<IndependentInbox | IndependentJobRunner> {
+    await this.#draining;
+    if (!this.#allowed()) throw new Error("history_unavailable");
+    if (this.#operation?.runner !== undefined) return this.#operation.runner;
+    if (this.#operation !== undefined) throw new Error("timer_preparing");
+    if (this.#inbox !== undefined) return this.#inbox;
+    if (this.#opening !== undefined) return this.#opening;
+    const generation = this.#generation;
+    this.#opening = (async () => {
+      const inbox = await IndependentJobRunner.openInbox({
+        ownership: this.#options.ownership, profilePath: this.#options.profilePath,
+        isAllowed: () => this.#allowed(),
+      });
+      if (generation !== this.#generation || !this.#allowed() || this.#operation !== undefined) {
+        await inbox.stop("revoked");
+        throw new Error("history_withdrawn");
+      }
+      this.#inbox = inbox;
+      return inbox;
+    })();
+    try { return await this.#opening; }
+    finally { this.#opening = undefined; }
+  }
+
+  typed(text: string): void {
+    const seconds = parseTimerSeconds(/^timer +(.+)$/i.exec(text.trim())?.[1]);
+    if (seconds === null) {
+      this.#options.terminal.line("Use timer <seconds>, from 1 through 45. This proposes a local action; it grants no permission.");
+      return;
+    }
+    void this.#request(seconds).then((result) => {
+      if (result.status === "confirmed") this.#options.terminal.line("The exact Timer completed and its result was saved. Playback is not confirmed.");
+    });
+  }
+
+  spoken(request: ConversationActionRequest): Promise<ClientActionResult> {
+    const proposal = parseSpokenTimerProposal(request.input);
+    const terminal = this.#options.terminal;
+    const pause = terminal.pause();
+    if (proposal === null || request.signal.aborted || !Number.isSafeInteger(request.session) || request.session < 1 ||
+        request.sessionId.length === 0 || request.delegationId.length === 0 || request.sessionId === request.delegationId ||
+        pause?.conversation === null || pause?.conversation === undefined || !terminal.disclosable()) return Promise.resolve({ status: "unavailable" });
+    if (this.#seenSession !== request.session) {
+      if (this.#seenSession !== undefined && request.session <= this.#seenSession) return Promise.resolve({ status: "unavailable" });
+      this.#seenSession = request.session;
+      this.#seenDelegations = new Set();
+    }
+    if (this.#seenDelegations.has(request.delegationId) || this.#seenDelegations.size >= 128) return Promise.resolve({ status: "unavailable" });
+    this.#seenDelegations.add(request.delegationId);
+    return this.#request(proposal.seconds, request.signal);
+  }
+
+  #request(seconds: string, proposalSignal?: AbortSignal): Promise<ClientActionResult> {
+    const terminal = this.#options.terminal;
+    if (!this.#allowed() || !terminal.disclosable() || (this.#operation !== undefined && !this.#operation.finished)) {
+      terminal.line(!this.#allowed() ? this.#options.desktop.guidance() : "A Timer or question is already active. Nothing new was started.");
+      return Promise.resolve({ status: "unavailable" });
+    }
+    const previous = this.#retire("revoked");
+    let settle: (result: ClientActionResult) => void = () => undefined;
+    const result = new Promise<ClientActionResult>((resolve) => { settle = resolve; });
+    let resolved = false;
+    const operation: Operation = {
+      operationId: randomUUID(), requestId: randomUUID(), seconds,
+      expiresAt: Date.now() + INDEPENDENT_JOB_LIMITS.maxTimeoutMs,
+      abort: new AbortController(), pending: new AbortController(), origin: terminal.pause()?.conversation ?? null,
+      source: undefined, runner: undefined, job: undefined, granted: false, alerts: false, saved: false, finished: false, timer: undefined,
+      resolve: (value) => {
+        if (resolved) return;
+        resolved = true;
+        proposalSignal?.removeEventListener("abort", withdrawn);
+        settle(value);
+      },
+    };
+    const withdrawn = (): void => {
+      if (!operation.granted) {
+        operation.pending.abort();
+        if (this.#operation === operation) void this.#retire("revoked");
+      }
+      operation.resolve({ status: operation.granted ? "indeterminate" : "denied" });
+    };
+    this.#operation = operation;
+    operation.timer = setTimeout(() => {
+      operation.resolve({ status: operation.granted ? "indeterminate" : "denied" });
+      if (this.#operation === operation) void this.#retire("revoked");
+    }, Math.max(0, operation.expiresAt - Date.now()));
+    proposalSignal?.addEventListener("abort", withdrawn, { once: true });
+    if (proposalSignal?.aborted === true) withdrawn();
+    this.#work = this.#prepare(operation, previous).catch(() => {
+      operation.resolve({ status: operation.granted ? "indeterminate" : "unavailable" });
+      terminal.line("Timer preparation or storage failed. Nothing is retried; inspect jobs for any existing claim.");
+      if (this.#operation === operation) void this.#retire("revoked");
+    }).finally(() => {
+      if (operation.runner === undefined && this.#operation === operation) void this.#retire("revoked");
+    });
+    return result;
+  }
+
+  async #prepare(operation: Operation, previous: Promise<void>): Promise<void> {
+    await previous;
+    if (!this.#pending(operation)) return;
+    const terminal = this.#options.terminal;
+    const store = await this.#installation();
+    if (!this.#pending(operation)) return;
+    if (store === null) {
+      terminal.line("Timer is missing, disabled, unapproved or changed. Quit and use jarvis modules status timer to review the installed version and digest. Nothing was launched.");
+      operation.resolve({ status: "unavailable" });
+      return;
+    }
+    if (!(await terminal.confirm(DISCOVERY, AbortSignal.any([operation.abort.signal, operation.pending.signal]))) || !this.#pending(operation)) {
+      operation.resolve({ status: "denied" });
+      return;
+    }
+    const prepared = await openReviewedTimer({
+      store, signal: operation.abort.signal, lifetimeMs: Math.max(1, operation.expiresAt - Date.now()),
+      isAllowed: () => this.#current(operation) && (operation.granted || !operation.pending.signal.aborted),
+      onStarted: (event) => {
+        if (this.#current(operation) && operation.granted && event.operationId === operation.operationId && event.total === Number(operation.seconds)) {
+          if (terminal.disclosable()) terminal.showPrivate(["The approved Timer reports it started. Completion and saved success are still pending."]);
+        }
+      },
+    });
+    if (!prepared.ok) {
+      terminal.line(`Reviewed Timer is unavailable [${prepared.code}]. Check the reviewed installation and Linux sandbox; nothing is retried.`);
+      operation.resolve({ status: "unavailable" });
+      return;
+    }
+    operation.source = prepared.source;
+    if (!this.#pending(operation)) { await prepared.source.close(); return; }
+    const runner = await IndependentJobRunner.open({
+      ownership: this.#options.ownership, profilePath: this.#options.profilePath, tool: prepared.source.tool,
+      approval: {
+        isAllowed: () => this.#current(operation) && (operation.granted || !operation.pending.signal.aborted),
+        approve: async (intent, signal) => {
+          let approved = false;
+          try { approved = await this.#approve(operation, intent, signal); return approved; }
+          finally {
+            if (!approved) {
+              operation.resolve({ status: "denied" });
+              if (this.#operation === operation) void this.#retire("revoked");
+            }
+          }
+        },
+      },
+    });
+    if (!this.#pending(operation)) { await runner.stop("revoked"); return; }
+    operation.runner = runner;
+    this.#notices = new JobNotices(runner, () => ({
+      optedIn: () => this.#current(operation) && operation.saved && operation.alerts && Date.now() < operation.expiresAt,
+      offline: () => operation.alerts,
+    }), {
+      allowed: () => this.#current(operation), pause: () => terminal.pause(),
+      disclosable: () => terminal.disclosable(), drained: () => terminal.drained(250),
+      accepts: (entry) => entry.job === operation.job && entry.state === "succeeded",
+      observed: (found) => { this.#observed(operation, found); },
+      show: (text) => {
+        if (!this.#current(operation) || !operation.alerts || !operation.saved || Date.now() >= operation.expiresAt || !terminal.disclosable() || terminal.pause()?.safe !== true) return "refused";
+        const shown = terminal.showPrivate([text]);
+        if (shown === "written" && this.#current(operation) && Date.now() < operation.expiresAt && terminal.pause()?.safe === true) terminal.timerAlert?.(operation.abort.signal);
+        return shown;
+      },
+    });
+    const started = runner.start({
+      requestId: operation.requestId, operationId: operation.operationId, label: "timer", inputs: { seconds: operation.seconds },
+      expiresAt: operation.expiresAt, retention: { contentMs: INDEPENDENT_JOB_LIMITS.maxContentMs, metadataMs: INDEPENDENT_JOB_LIMITS.maxMetadataMs },
+      limits: { timeoutMs: INDEPENDENT_JOB_LIMITS.maxTimeoutMs, operations: 1, resultBytes: 1024 },
+    }, operation.origin ?? undefined);
+    if (!started.ok) {
+      terminal.line(`Timer reservation refused [${started.reason}]. Nothing was dispatched and nothing is retried. Use jobs to inspect existing history.`);
+      operation.resolve({ status: "unavailable" });
+      if (this.#operation === operation) void this.#retire("revoked");
+      return;
+    }
+    operation.job = started.job.job;
+  }
+
+  async #approve(operation: Operation, intent: IndependentIntent, runnerSignal: AbortSignal): Promise<boolean> {
+    const source = operation.source;
+    if (source === undefined || !this.#pending(operation) || intent.operationId !== operation.operationId || intent.requestId !== operation.requestId ||
+        intent.inputs["seconds"] !== operation.seconds || intent.expiresAt !== operation.expiresAt) return false;
+    const terminal = this.#options.terminal;
+    const signal = AbortSignal.any([runnerSignal, operation.abort.signal, operation.pending.signal]);
+    const question = approvalQuestion(intent, { kind: "tool", tool: source.tool, inputs: { seconds: operation.seconds }, purpose: "timer" });
+    if (question === null) return false;
+    const exact: JobQuestion = {
+      ...question,
+      lines: [...question.lines.slice(0, -1), `  Countdown: exactly ${operation.seconds} seconds. This approval never sends speech to the module.`,
+        `  Operation identity: ${intent.operationId}. This approval cannot transfer to another operation.`,
+        "  Alerts are off unless separately chosen next. A generic notice and one nonverbal cue may be attempted at a safe pause, including after voice closes."],
+      accepted: "Choice recorded. Timer verification and a separate alert choice are still pending; nothing is confirmed complete.",
+    };
+    if (!(await terminal.confirm(exact, signal)) || !this.#pending(operation)) { operation.resolve({ status: "denied" }); return false; }
+    const choice = { silent: false };
+    operation.alerts = await terminal.confirm({ ...ALERTS, alternative: { word: "silent", select: () => { choice.silent = true; } } }, signal);
+    if ((!operation.alerts && !choice.silent) || !this.#pending(operation) || signal.aborted) return false;
+    const verified = await source.reverify();
+    if (!verified || !this.#pending(operation) || wasAborted(signal) ||
+        !terminal.disclosable() || source.status !== "ready" || operation.expiresAt - Date.now() <= Number(operation.seconds) * 1000 + 1000) {
+      terminal.line("The exact Timer approval expired or could not be verified with enough time left. Nothing was dispatched.");
+      operation.resolve({ status: "denied" });
+      return false;
+    }
+    operation.granted = true;
+    terminal.line("Approved once for this Timer. The runner must save its claim before dispatch; completion is still pending.");
+    return true;
+  }
+
+  #observed(operation: Operation, found: IndependentInboxLookup): void {
+    const entry = found.entries.find((candidate) => candidate.job === operation.job && candidate.requestId === operation.requestId &&
+      candidate.currentProcess && candidate.state === "succeeded" && candidate.resultAvailable && candidate.resultId !== null);
+    if (!this.#current(operation) || !operation.granted || entry === undefined || operation.saved) return;
+    operation.saved = true;
+    operation.finished = true;
+    operation.resolve({ status: "confirmed" });
+    void operation.source?.close();
+  }
+
+  #allowed(): boolean { return !this.#closed && this.#options.desktop.available(); }
+  #current(operation: Operation): boolean { return this.#operation === operation && !operation.abort.signal.aborted && this.#allowed(); }
+  #pending(operation: Operation): boolean { return this.#current(operation) && !operation.pending.signal.aborted && Date.now() < operation.expiresAt; }
+
+  revoke(reason: "locked" | "revoked" | "shutdown"): void { void this.#retire(reason); }
+  async close(): Promise<void> {
+    this.#closed = true;
+    await this.#retire("shutdown");
+    await this.#work;
+    await this.#draining;
+  }
+
+  #retire(reason: "locked" | "revoked" | "shutdown"): Promise<void> {
+    this.invalidate();
+    this.#generation++;
+    this.#notices?.close();
+    this.#notices = undefined;
+    const operation = this.#operation;
+    this.#operation = undefined;
+    const inbox = this.#inbox;
+    this.#inbox = undefined;
+    if (operation !== undefined) {
+      operation.abort.abort();
+      operation.pending.abort();
+      clearTimeout(operation.timer);
+      operation.resolve({ status: operation.granted ? "indeterminate" : "denied" });
+    }
+    const opening = this.#opening;
+    this.#draining = Promise.allSettled([this.#draining, this.#work, opening, inbox?.stop(reason), operation?.runner?.stop(reason), operation?.source?.close()]).then(() => undefined);
+    return this.#draining;
+  }
+}
+
+function wasAborted(signal: AbortSignal): boolean { return signal.aborted; }
+
+const DISCOVERY: JobQuestion = {
+  lines: ["Discover the installed reviewed Timer in the Linux sandbox once?", "This starts a bounded local MCP process to check its tool schema. It does not start a countdown.",
+    "Only the reviewed Timer 0.1.0, local timer capability and fixed fingerprint are accepted. No network, provider, account or paid operation is requested.",
+    "A separate question shows the exact countdown, operation, limits and retention. Quit, lock or withdrawal closes discovery."],
+  prompt: "Type discover to check this Timer; anything else declines [decline]: ", word: "discover",
+  accepted: "Discovery selected. Countdown permission is still absent.", declined: "Discovery declined. No countdown was started.", withdrawn: "Timer discovery was withdrawn. No countdown was approved.",
+};
+
+const ALERTS: JobQuestion = {
+  lines: ["Allow a generic local notice and one nonverbal Timer cue for this operation only?", "They may be attempted at a fresh safe pause, including after the conversation ends, while Jarvis remains open and unlocked.",
+    "No module text is spoken or sent to the model. Playback cannot be confirmed and is never retried. This choice is not saved across runs.",
+    "Choose silent with the fresh code to keep alerts off and continue. An unknown answer, timeout, failed display or withdrawal cancels the countdown approval. Stop or mute withdraws pending approval; quit cancels all jobs."],
+  prompt: "Type alerts to allow both; anything else keeps alerts off [off]: ", word: "alerts",
+  accepted: "Alerts selected for this operation only, subject to fresh safety checks.", declined: "Alerts remain off for this Timer.", withdrawn: "The alert question was withdrawn. Nothing was approved.",
+};

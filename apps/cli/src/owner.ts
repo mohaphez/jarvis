@@ -1,4 +1,5 @@
 import { isAbsolute, normalize } from "node:path";
+import { randomInt } from "node:crypto";
 
 import {
   destinationOf,
@@ -7,7 +8,8 @@ import {
   type ProviderSelection,
   SESSION_LIMITS,
 } from "@jarvis/configuration";
-import { ConversationHost, type ConversationStatus } from "@jarvis/conversation";
+import { ConversationHost, type ConversationActionRequest, type ConversationStatus } from "@jarvis/conversation";
+import type { ClientActionResult } from "@jarvis/providers";
 import { effectiveVoiceLimits, type EndReason, validateVoiceUsageOptions, type VoiceUsageOptions } from "@jarvis/core";
 import { voiceCapabilitiesFor } from "@jarvis/providers";
 import { acquireProfileOwnership, type ConnectionConsent, type ConsentPrompt, serveControl } from "@jarvis/security";
@@ -33,6 +35,8 @@ import { locateProfile, readProfile } from "./profile-access.js";
 import { responseLines, routeLabel } from "./render.js";
 import { Screen, type CheckInCue } from "./screen.js";
 import { limitLine } from "./usage.js";
+import { DesktopJobs } from "./desktop-jobs.js";
+import { moduleStorePath } from "./modules/store.js";
 
 export interface RunOptions extends VoiceUsageOptions {
   /** Arm local wake detection at start. Needs `wakeModels`. */
@@ -146,13 +150,22 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
       ports.stderr.line(`${INPUT_PREFERENCES_ERROR_TEXT[inputPreferences.error.code]} Automatic input volume is off.`);
     }
     const source = ports.voice(wake);
+    let desktop: DesktopJobs | undefined;
+    if (ports.jobs === undefined && ports.desktopLock !== undefined && ports.stdout.privateTerminal) {
+      try {
+        desktop = new DesktopJobs(ports.desktopLock(), () => input.interactive && !input.closed && ports.stdout.privateTerminal);
+      } catch {
+        ports.stderr.line("Local desktop observation could not start. Local actions stay off; plain conversation remains available.");
+      }
+    }
     const checkInCue: CheckInCue = source.kind === "linux" && wake.mode === "hey-jarvis" ? "local-hands-free" : "terminal-bell";
     const owner = new Owner(ports, input, {
       voice: profile.voice,
       wakeAvailable: wake.mode !== "manual",
       permissions,
       checkInCue,
-      jobs: { host: ports.stdout.privateTerminal ? ports.jobs : undefined, ownership: owned.ownership, profilePath: location.file },
+      jobs: { host: ports.stdout.privateTerminal ? ports.jobs : undefined, ownership: owned.ownership, profilePath: location.file,
+        ...(desktop === undefined ? {} : { desktop: { authority: desktop, storePath: moduleStorePath(location) } }) },
     });
     const readySource =
       source.kind === "linux"
@@ -191,6 +204,7 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
         : readySource;
     let host: ConversationHost;
     try {
+      const actionsAvailable = await owner.supportsVoiceActions();
       host = new ConversationHost({
         profile: effectiveProfile,
         voice: voiceSource,
@@ -199,6 +213,7 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
         savedConnections: permissions.connections,
         authorizeWakeConversation: () => owner.authorizeWakeConversation(),
         checkIn: options.checkIn ?? false,
+        ...(actionsAvailable ? { clientAction: (request: ConversationActionRequest) => owner.clientAction(request) } : {}),
         ...(options.maxStarts === undefined ? {} : { maxStarts: options.maxStarts }),
         ...(options.maxSessionSeconds === undefined ? {} : { maxSessionSeconds: options.maxSessionSeconds }),
       });
@@ -225,9 +240,15 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
       });
     } catch (error) {
       ports.stderr.line(error instanceof VoiceError ? VOICE_ERROR_TEXT[error.code] : "Jarvis could not start its voice host.");
+      await owner.closeJobs();
+      await desktop?.close();
       return 1;
     }
-    return await owner.serve(host, owned.ownership.controlPath, options.standby);
+    try { return await owner.serve(host, owned.ownership.controlPath, options.standby); }
+    finally {
+      await owner.closeJobs();
+      await desktop?.close();
+    }
   } finally {
     await owned.ownership.release();
   }
@@ -278,6 +299,9 @@ class Owner {
   readonly #wakeAvailable: boolean;
   readonly #permissions: PermissionStore;
   readonly #jobs: OwnerJobs;
+  readonly #protectedJobs: boolean;
+  #pastedInput = false;
+  #pasteTail = "";
   readonly #stopped: Promise<StopCause>;
   #requestStop: (cause: StopCause) => void = () => undefined;
   #stopping = false;
@@ -311,6 +335,7 @@ class Owner {
     this.#voice = options.voice;
     this.#wakeAvailable = options.wakeAvailable;
     this.#permissions = options.permissions;
+    this.#protectedJobs = options.jobs.desktop !== undefined && options.jobs.host === undefined;
     this.#screen = new Screen(ports.stdout, options.voice, options.checkInCue);
     this.#jobs = new OwnerJobs(options.jobs, {
       disclosable: () => this.#jobsDisclosable(),
@@ -321,6 +346,7 @@ class Owner {
       drained: (ms) => this.#screen.drained(ms),
       showPrivate: (texts) => this.#screen.showPrivate(texts),
       pause: () => this.#host?.pause(),
+      timerAlert: (authority) => this.#host?.timerAlert(authority) ?? false,
     });
     this.#stopped = new Promise((resolve) => {
       let requested = false;
@@ -358,6 +384,7 @@ class Owner {
     this.#screen.line(`Jarvis is running with ${routeLabel(this.#voice)}.`);
     this.#screen.line(limitLine(host.usage()));
     this.#screen.line("Press Enter to talk. Type help for commands, or quit to stop. Spoken: “sleep”, “stop talking”.");
+    this.#screen.lines(this.#jobs.guidance());
     if (standby) {
       const result = await this.#enableStandby(host);
       if (result.kind === "refused") {
@@ -478,6 +505,14 @@ class Owner {
 
   voiceStateChanged(): void {
     this.#jobs.invalidate();
+  }
+
+  clientAction(request: ConversationActionRequest): Promise<ClientActionResult> { return this.#jobs.clientAction(request); }
+  supportsVoiceActions(): Promise<boolean> { return this.#jobs.supportsVoiceActions(); }
+
+  async closeJobs(): Promise<void> {
+    this.#jobs.close();
+    await this.#jobs.closed;
   }
 
   turnChanged(): void {
@@ -684,6 +719,10 @@ class Owner {
         return;
       }
     }
+    if (this.#protectedJobs && event.kind === "line" && this.#rejectPaste(event.text)) {
+      this.#answer?.({ kind: "overlong" });
+      return;
+    }
     const answer = this.#answer;
     if (answer !== undefined) {
       if (event.kind === "line" && event.text.trim().toLowerCase() === "usage") {
@@ -714,9 +753,14 @@ class Owner {
       return;
     }
     const word = event.text.trim().toLowerCase();
+    if (/^timer(?:\s|$)/u.test(word)) {
+      this.#jobs.timerCommand(event.text);
+      return;
+    }
     if (word === "help") {
       this.#screen.lines(Object.entries(SESSION_COMMANDS).map(([name, text]) => `  ${name.padEnd(13)} ${text}`));
       this.#screen.lines(this.#jobs.helpLines());
+      this.#screen.lines(this.#jobs.guidance());
       this.#screen.line("  Enter alone starts a conversation; quit stops Jarvis.");
       return;
     }
@@ -726,6 +770,18 @@ class Owner {
       return;
     }
     this.#dispatch(command);
+  }
+
+  #rejectPaste(text: string): boolean {
+    const unsafe = /[\u0000-\u001f\u007f-\u009f]/u.test(text);
+    const marked = this.#pastedInput || unsafe;
+    const joined = this.#pasteTail + text;
+    const start = joined.lastIndexOf("\u001b[200~");
+    const end = joined.lastIndexOf("\u001b[201~");
+    if (start >= 0 || /\u001b(?:\[2?0?0?)?$/u.test(joined)) this.#pastedInput = true;
+    if (end > start) this.#pastedInput = false;
+    this.#pasteTail = this.#pastedInput ? joined.slice(-6) : "";
+    return marked;
   }
 
   /**
@@ -825,40 +881,57 @@ class Owner {
     }
     const asked = AbortSignal.any([signal, AbortSignal.timeout(LOCAL_ANSWER_MS)]);
     return this.#asked(async () => {
-      if (!(await this.#fresh()) || wasAborted(asked)) {
-        this.#screen.line(question.withdrawn);
-        return false;
+      if (this.#protectedJobs) this.#ports.stdout.write("\u001b[?2004h");
+      try {
+        if (this.#protectedJobs && !(await this.#screen.drained(DISPLAY_DRAIN_MS))) {
+          this.#screen.line(JOB_TEXT.notShown);
+          return false;
+        }
+        if (wasAborted(asked) || !(await this.#fresh()) || wasAborted(asked)) {
+          this.#screen.line(question.withdrawn);
+          return false;
+        }
+        const code = this.#protectedJobs ? String(randomInt(100_000, 1_000_000)) : undefined;
+        const lines = code === undefined ? question.lines : [...question.lines,
+          `Positive word: ${question.word}`, `One-use code: ${code}`,
+          ...(question.alternative === undefined ? [] : [`Alternative word: ${question.alternative.word}. Use it with this same code to choose that alternative.`]),
+          "To accept, enter the positive word, one space, then the code. Anything else declines. Do not paste."];
+        const shown = this.#screen.showPrivate(lines, code === undefined ? question.prompt : "Your answer [decline]: ");
+        if (shown !== "written") {
+          this.#screen.line(shown === "partial" ? `\n${JOB_TEXT.partial}` : JOB_TEXT.notShown);
+          return false;
+        }
+        return await new Promise<boolean>((resolve) => {
+          let settled = false;
+          const settle = (confirmed: boolean): void => {
+            if (settled) return;
+            settled = true;
+            this.#clearAnswer();
+            asked.removeEventListener("abort", onAbort);
+            resolve(confirmed);
+          };
+          const onAbort = (): void => {
+            this.#screen.withdrawn(question.withdrawn);
+            settle(false);
+          };
+          this.#answer = (event) => {
+            const confirmed = event.kind === "line" && !wasAborted(asked) && (code === undefined
+              ? event.text.trim().toLowerCase() === question.word
+              : !this.#pastedInput && event.text === `${question.word} ${code}`);
+            if (!confirmed && code !== undefined && event.kind === "line" && !this.#pastedInput &&
+                question.alternative !== undefined && event.text === `${question.alternative.word} ${code}` && !wasAborted(asked)) {
+              question.alternative.select();
+            }
+            this.#screen.answered(confirmed ? question.accepted : question.declined);
+            settle(confirmed);
+            if (event.kind === "end") this.#requestStop("input_closed");
+          };
+          asked.addEventListener("abort", onAbort, { once: true });
+          if (asked.aborted) onAbort();
+        });
+      } finally {
+        if (this.#protectedJobs) this.#ports.stdout.write("\u001b[?2004l");
       }
-      const shown = this.#screen.showPrivate(question.lines, question.prompt);
-      if (shown !== "written") {
-        this.#screen.line(shown === "partial" ? `\n${JOB_TEXT.partial}` : JOB_TEXT.notShown);
-        return false;
-      }
-      return new Promise<boolean>((resolve) => {
-        let settled = false;
-        const settle = (confirmed: boolean): void => {
-          if (settled) {
-            return;
-          }
-          settled = true;
-          this.#clearAnswer();
-          asked.removeEventListener("abort", onAbort);
-          resolve(confirmed);
-        };
-        const onAbort = (): void => {
-          this.#screen.withdrawn(question.withdrawn);
-          settle(false);
-        };
-        this.#answer = (event) => {
-          const confirmed = event.kind === "line" && event.text.trim().toLowerCase() === question.word;
-          this.#screen.answered(confirmed ? question.accepted : question.declined);
-          settle(confirmed);
-          if (event.kind === "end") {
-            this.#requestStop("input_closed");
-          }
-        };
-        asked.addEventListener("abort", onAbort, { once: true });
-      });
     });
   }
 
@@ -1004,6 +1077,7 @@ class Owner {
     let signalled = false;
     const onSignal = (): void => {
       if (signalled) {
+        if (this.#protectedJobs) this.#ports.stdout.write("\u001b[?2004l");
         process.exit(EXIT_FORCED);
       }
       signalled = true;

@@ -7,7 +7,7 @@
 ## What it does and does not do
 
 - Jarvis talks. It answers questions, keeps track of the current conversation for follow-ups and helps with language questions.
-- It cannot browse the web, sign in to or read any account, remember earlier conversations, set timers or run a module tool. The [module manager](#external-modules) installs and configures local artifacts but launches nothing. The terminal-only [background jobs](#background-jobs-trusted-hosts-only) exist only when an embedding application supplies a trusted lock-state host; the `jarvis` command does not, so jobs are unavailable there.
+- The [installed Timer](#installed-timer-in-the-owner-terminal) can run once with exact local permission and verified desktop observation, then retain a private result after voice closes. It is the only production module tool. Jarvis cannot browse the web, sign in to or read any account, or remember earlier conversations. The [module manager](#external-modules) installs and configures local artifacts and launches nothing itself.
 - Local microphone use, wake standby and each exact hosted destination have separate permission questions. Choose `once`, `process` (until Jarvis stops), `always` for that one scope, or `deny`. Legacy `yes` remains temporary. Only `always` is saved, and saved choices can be inspected and revoked.
 - Conversation text is shown in the terminal only when standard output is a terminal. It is never written to a file, pipe or log, and Jarvis keeps no recording.
 
@@ -19,6 +19,7 @@
 - A Secret Service keyring (GNOME Keyring, KWallet or compatible) and libsecret's `secret-tool` at `/usr/bin/secret-tool`, in a session with `DBUS_SESSION_BUS_ADDRESS`. Without them Jarvis cannot store or read a key. There is no plaintext fallback.
 - An API key for the provider you select: OpenCode for the `opencode / hosted` routes, or OpenAI for the `openai / direct` routes. Conversations may be billed by that provider. Jarvis shows no confirmed cost. Optional start and duration limits are local controls, not a monetary budget.
 - Optional, for "Hey Jarvis" standby: the three approved openWakeWord model files in one directory you own. See [Wake model files](../packages/voice/README.md#wake-model-files) for names, digests and licenses. Jarvis does not download them.
+- Optional, for the installed Timer and private job history: Linux `gjs` at `/usr/bin/gjs`, a supported local graphical session, the Linux module sandbox, and one observed lock/unlock cycle in the owner process. Conversation needs none of these local-action permissions.
 
 ## Build
 
@@ -339,15 +340,84 @@ Unmute cannot restore the spent allowance. Saved choices remain unchanged. These
 are not charged calls, and no confirmed monetary totals or zero-cost claim are available.
 Reasoning and job budgets are separate. See [voice usage](milestones/voice-usage.md).
 
+### Installed Timer in the owner terminal
+
+After selecting a supported voice model, run `jarvis run`. A typed `timer 30` works without
+a provider key, microphone permission or an open conversation. Timer must first be installed
+from the independently reviewed pinned artifact, enabled and approved for its exact local
+`timer` capability using the [module commands](#external-modules). Configuration grants no permission
+to execute it. Other modules are not execution choices here.
+
+Local actions and private job history start denied. Keep Jarvis open, lock and unlock your
+local graphical desktop once to establish the observer. The Linux `gjs` helper and a supported
+local session are required. Missing, stale, changed or failed observations deny access; there
+is no override. Plain conversation remains usable. Restart Jarvis after an observer failure.
+
+`timer <seconds>` accepts 1 through 45 seconds using the shared Timer duration parser. Jarvis
+first asks whether it may discover the installed reviewed Timer in the Linux sandbox. Discovery
+checks the exact artifact and tool fingerprint; it does not start a countdown. A separate
+question shows the exact canonical seconds, module, version, tool, capability, local destination,
+one operation, limits, absolute deadline, result retention and cancellation rules. No network,
+account, provider or paid action is requested by the Timer. Only the canonical seconds reach it.
+
+Every positive discovery, countdown, alert, read, cancel or delete choice needs the exact word
+and a fresh one-use numeric code shown separately in that current prompt. Enter the word, one
+space and the code. Bare words, wrong or old codes, control characters and marked paste are
+refused. Queued input is discarded at each fresh boundary. Bracketed paste protection also
+rejects fragmented and multiline marked paste and its remaining lines. Read-only `usage`
+keeps the original question and deadline, drains queued answers and then re-prompts. Stop,
+mute, quit, lock, input closure and expiry withdraw a pending choice. Speech and remote
+commands cannot approve. A local terminal is the trust boundary: unmarked bytes identical to
+a correct fresh answer cannot prove physical typing. No timing heuristic authenticates keys.
+
+The alert question defaults off. Explicitly choose `silent` with its code to continue without
+alerts, or `alerts` with its code to allow one generic notice and one nonverbal cue for this
+operation, including after voice closes. An unknown answer, timeout, withdrawal or failed
+display cancels the pending countdown permission. Nothing is saved as a persistent grant.
+Jarvis re-verifies the installation after these choices and refuses if the remaining 60-second
+absolute budget cannot fit the duration. Source setup and approval consume that same budget.
+
+The countdown runs independently after its durable claim. Saying sleep or typing stop ends
+only voice. `jobs cancel <job-id>`, lock, lost authority and quit cancel the job. A start
+notification is progress only. Success requires the exact elapsed receipt and saved result for
+the same job. An uncertain outcome is never retried and can block another Timer. There is no
+Timer reconciliation service. Normal completion allows a new explicit request with a fresh
+source. Restart never resumes work or replays notices.
+
+For spoken Timer proposals, the live provider must supply a matched delegation for the fresh
+completed local-speech turn. Supported whole phrases are documented in [voice actions](milestones/voice-actions.md#spoken-timer-proposal-data).
+Partial phrases, unsupported languages, negation, overlapping requests and speech-only yes
+cannot grant permission. English terminal questions remain the same in every locale. Ordinary
+conversation does not launch a module. Ending voice during approval withdraws it; ending voice
+after independent permission leaves the job running without another provider connection.
+
+After successful saving, an explicitly allowed generic notice and cue can be attempted once
+at a fresh safe pause in the originating conversation or while no conversation is open. Busy
+output, another conversation, mute, unsafe pauses, lock and expired authority suppress delivery.
+No module text reaches the model or automatic sound. Accepted playback is not proof of audibility,
+and unknown, suppressed or failed output is never retried. A new Timer retires the previous
+operation's pending alert. Notices also expire with that operation's original absolute deadline.
+
+`jobs`, `jobs status`, `jobs topic` and `jobs day` show metadata only. `jobs read <result-id>`
+requires the fresh `show` choice; `jobs delete <job-id>` requires `delete`. Without an active
+Timer these use the restricted source-free inbox, so history remains accessible after module
+removal without launching it. The exclusive writer drains before switching views. Results stay
+private and untrusted, retained for up to 24 hours; metadata stays up to seven days. Redirected
+output or a locked desktop refuses access. See [background work](milestones/background-work.md#production-owner-timer).
+
 ### Background jobs (trusted hosts only)
+
+The production Timer and history path is described above. Embedding applications may still
+supply `CliPorts.jobs` for the existing fixed-source interface below, as used by the offline
+example. These hosts retain their original confirmation words and notice policy.
 
 `jobs` commands let the profile owner approve one fixed local lookup, let it finish after the
 conversation ends, and read its result later in the same terminal. They need facts the
-`jarvis` command cannot supply: a trusted host must report that this computer is unlocked,
+embedding application must supply: a trusted host must report that this computer is unlocked,
 unrevoked and not private, report every change before it applies, and provide the single
 fixed lookup. The lookup is either a read-only adapter with no inputs, or one registered module
 tool of capability kind `local` together with the exact inputs it always receives, both fixed
-by the host. Linux has no such lock monitor here. Without one, `help` does not list jobs
+by the host. Without one or the production desktop observer, `help` does not list jobs
 and every `jobs` command answers that jobs are not available, before reading storage or
 starting work. Redirecting standard output also disables jobs, even with a trusted host.
 No flag, environment variable, setting, provider, module or control-socket
@@ -432,7 +502,7 @@ it.`, with no label, ID or result text:
   a later pause. It is written once, directly; it is never queued, repeated or spoken, and it
   opens no microphone or connection and does not change idle time.
 
-The `jarvis` command supplies no such host, so it shows no notices.
+Production uses only the separately approved per-Timer notice and cue described above.
 
 #### Checking an unknown job (hosts with a status record only)
 

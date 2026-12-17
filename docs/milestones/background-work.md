@@ -1,6 +1,87 @@
 # Independent jobs, result delivery and memory
 
-**M4, M5 and M7 · independent jobs, session tool preference, private inbox library, terminal owner commands, opt-in generic notices and status-only reconciliation of unknown work implemented, synthetic evidence only · checked December 17, 2026.** The [session job runner](../../packages/agents/src/jobs.ts) still forgets work on session end. The separate [independent runner](../../packages/agents/src/independent.ts) can complete one explicitly approved local read-only operation with voice closed, retain a bounded result, expose metadata and optionally offer one generic local notice. A [callback bridge](../../packages/agents/src/independent-callback.ts) lets a trusted lookup answer later through a completion bound to its one call, and an [offline worker double](#offline-worker-double) shows the same reply from an in-process worker in the style of an external one. An [executor-backed tool source](#executor-backed-local-tool) lets the same runner call one registered module tool of capability kind `local` through the shared executor; the terminal client can propose it when a trusted host supplies the tool and its fixed inputs, shown with a synthetic [offline example](../typescript-cli.md#offline-tool-example). The [terminal client](../typescript-cli.md#background-jobs-trusted-hosts-only) exposes jobs through owner-only `jobs` commands and, when the host also reports an opt-in, shows the fixed line “A job result is ready.” at a safe pause. Both need an embedding application that injects a trusted lock-state host. The production `jarvis` command has none, so jobs and notices stay unavailable there. For session jobs, [preferring a tool over reasoning](#preferring-a-tool-over-reasoning) prepares one job from a trusted host's explicit choice: a suitable registered tool always wins, and a separately configured reasoning route is used only after the host declares that no tool suffices. No command or conversation host makes that choice yet. Production lock monitoring, spoken notices, external tools, external workers and memory remain unsupported.
+M4, M5 and M7 capabilities, checked December 17, 2026 with synthetic evidence only. The
+[independent runner](../../packages/agents/src/independent.ts) supports separately approved
+local work, private retained results, metadata and one-time generic notices. The production
+Linux owner now composes the installed reviewed Timer, desktop lock observation and
+source-free history described below. Physical desktop observation, speech and audible
+delivery remain unverified. These checks do not establish a release gate.
+
+Existing injected hosts, the [offline example](../typescript-cli.md#offline-tool-example),
+[callback bridge](../../packages/agents/src/independent-callback.ts),
+[offline worker double](#offline-worker-double) and [session tool preference](#preferring-a-tool-over-reasoning)
+retain their contracts. The [session runner](../../packages/agents/src/jobs.ts) still forgets
+work on session end. Production has no general tool picker, external worker, private spoken
+result or memory integration.
+
+## Production owner Timer
+
+The [owner terminal](../../apps/cli/src/owner.ts) composes one process-owned
+[`DesktopJobs`](../../apps/cli/src/desktop-jobs.ts) policy from `observeDesktopLock`,
+its current private terminal and its profile ownership lifetime. It starts denied, subscribes
+before trust, and requires a fresh literal unlocked sample after a corroborated lock/unlock
+cycle. Missing helpers, unsupported sessions, stale samples, lock and observer failure
+withdraw pending questions and output authority synchronously. Sources and checkpoint
+writers drain before the profile owner releases. Plain voice does not depend on local execution.
+
+[`TimerOwner`](../../apps/cli/src/timer/owner.ts) owns the current operation and the exclusive
+writer handoff. Typed `timer <seconds>` and matched spoken proposals share it. The CLI's
+existing pure parsers supply only canonical durations from 1 through 45 seconds. The shared
+module store locator resolves the private installed source under the existing owner lease.
+No operation is selected by shell arguments, the control socket, model-written commands,
+catalog descriptions or module text. Read [the command journey](../typescript-cli.md#installed-timer-in-the-owner-terminal)
+for installation, local confirmations, retention, history and cancellation.
+
+The state sequence is unavailable, explicit bounded discovery choice, verified reviewed
+source, fresh UUID reservation, exact runner approval, durable claim, at most one dispatch,
+terminal outcome and optional one-time notice. Discovery checks the existing Timer artifact
+pin and fingerprint in [source.ts](../../apps/cli/src/timer/source.ts), without duplicating
+those rules here. The exact frozen intent shows module/tool version, local capability,
+canonical arguments, limits, retention and cancellation. Source re-verification runs after
+owner choices and before approval returns true; elapsed approval time must leave room for
+the countdown inside the same absolute 60-second budget. No per-frame verification or polling
+is added. An uncertain claim is never retried or reset.
+
+The owner retains one line receiver, one question and the existing fresh-input barrier and
+urgent controls. Before checking for fresh input, the desktop owner waits up to one second
+for queued output, including the paste-mode control, to finish. This wait counts against
+the original deadline. A timeout refuses the question without queuing private text.
+New desktop positive choices require the exact word and an unpredictable
+short numeric code generated after the barrier for that one current prompt. The word and
+code are displayed separately and are neither persisted nor sent to providers. Bracketed
+paste rejects marked, fragmented and multiline paste. Stale input, wrong codes, control
+characters, partial display, lock, timeout and withdrawal cannot accept. Identical unmarked
+input cannot prove physical typing. The local terminal, rather than a hostile emulator,
+is the trust boundary. Injected hosts keep their existing behavior.
+
+Alerts default off. One explicit choice authorizes only this operation's generic notice and
+nonverbal cue, including with voice closed. Explicit silent mode is required to continue
+without alerts; a failed optional question cancels pending execution permission. Ending voice
+while waiting withdraws the prompt. After independent permission, voice end does not cancel
+the Timer or open another connection. Quit, lock, revocation and explicit job cancellation do.
+
+Reservation, approval, dispatch, correlated start progress, exact elapsed receipt, successful
+durable saving and playback are distinct facts. The unchanged source validates the exact
+receipt. Only a matching current-process succeeded job with its retained result can confirm
+completion. A withdrawn provider response stays withdrawn even if the independent job later
+succeeds. The existing single [`JobNotices`](../../apps/cli/src/job-notices.ts) listener observes
+bounded metadata and filters to that exact job. The runner owns eligibility and its durable
+one-time claim; `ConversationHost.timerAlert` is called only inside a permitted generic
+emission, using revocable operation authority. No result text is read for automatic delivery.
+Busy, suppressed, uncertain and failed output never proves playback and is never retried.
+
+A fresh safe pause must belong to the originating conversation, or to no conversation with
+this operation's explicit offline permission. Mute, a question, another session, expired
+content or authority, and lock withhold delivery. The original operation deadline bounds its
+notice authority. Starting a new Timer retires the previous pending alert. These are deliberate
+safe limits. Private result lookup and explicit read remain available independently of alerts.
+
+When no execution source is active, OwnerJobs opens the restricted inbox. It uses its existing
+grammar for list, status, topic, day, explicit read and deletion, with fresh code-bearing
+confirmations for content or mutation. History after module removal starts no sandbox, loads
+no credential and offers no replay. Active Timer history uses that Timer's runner. Both paths
+use the same checkpoint and exclusive writer, with synchronous invalidation and awaited stop
+before handoff. Timer has no reconciliation service; unknown outcomes block new work.
 
 ## History without an execution source
 
@@ -8,9 +89,9 @@ The [agents library](../../packages/agents/README.md#opening-history-without-a-s
 exports `IndependentInbox` and `IndependentInboxOptions` with
 [`IndependentJobRunner.openInbox`](../../packages/agents/src/independent.ts). It lets a
 trusted owner open retained history after the producer stops or its module disappears.
-Previously, `open` required an adapter or bound tool even to inspect old metadata, and the
-terminal's `OwnerJobs` requires a live source before opening. The existing `open` contract
-still refuses a missing or malformed source. The terminal has not adopted `openInbox` yet.
+Previously, `open` required an adapter or bound tool even to inspect old metadata. The
+production terminal now adopts `openInbox` without inventing a source. The existing `open`
+contract still refuses a missing or malformed source.
 
 The caller supplies authentic profile ownership, its exact normalized path and a synchronous
 literal-true `isAllowed` sample for current unlocked, unrevoked, non-private access, plus
@@ -37,10 +118,9 @@ await stop before opening the other view under the still-held profile owner. A r
 still requires the actual source, its binding and fresh approval. A lifecycle change while
 opening requires the caller to discard and stop that opening result.
 
-The known next consumer is `OwnerJobs` after app restart or when Timer is unavailable. CLI
-composition, lock subscription, confirmations and display remain separate work. There is no
-new store, dependency, grant, polling or automatic result output. This is a library capability
-with synthetic evidence, not production CLI or desktop readiness.
+`OwnerJobs` consumes this facade after restart or when Timer is unavailable. There is no new
+store, dependency, automatic execution grant, polling or automatic result output. Physical
+desktop readiness and release qualification require separate evidence.
 
 ## Terminal owner jobs
 
@@ -56,7 +136,8 @@ either `adapter`, a read-only adapter proposed with no inputs, or `tool`, a
 `TrustedJobTool` pairing one `IndependentToolSource` from `bindIndependentTool` with the
 string inputs it always receives. The host
 calls the listener with `changed`, `locked`, `revoked`, `private` or `emergency_stop` before
-the change applies. `main.ts` supplies no host. With no host, the CLI refuses explicitly.
+the change applies. `main.ts` instead supplies the production desktop observer described
+above. With neither interface, the CLI refuses explicitly.
 When standard output is redirected, the host cannot be subscribed or sampled, or the host
 reports no access, the CLI refuses before reading storage. An invalid adapter is rejected before storage.
 
@@ -597,6 +678,58 @@ Claim work atomically, call the tool outside the transaction, then settle once a
 
 ## Verification
 
+### Production owner synthetic journey
+
+PASS for the exercised software paths on Linux x64 and Node 22.22.3, December 17, 2026.
+Build the CLI, install the independently reviewed Timer artifact through the real module
+commands in a disposable profile, enable it and approve its exact capability. Remove the
+source artifact, then drive the compiled owner in real 40- and 100-column PTYs. For private
+reproduction, substitute only remote signaling/peer transport, lock-helper observation frames
+and PCM media pipes at the existing trusted ports. Keep the actual module store, source
+verification, ModuleLauncher, sandbox, MCP protocol, executor, runner and checkpoint writer.
+Never aim this synthetic reproduction at a live bus, account or audio device.
+
+Observed one typed Timer without credential reads, provider connection, capture or alert.
+A split 30-second completed speech turn with a matching delegation opened no premature
+question. Separate discovery, exact countdown and alert choices led to one sandbox dispatch,
+one exact elapsed receipt and one saved result after voice closed. One generic notice and
+one accepted cue attempt followed, with no second connection or replay. Explicit read worked;
+after restart and module removal, source-free history read and delete launched no module.
+
+Delaying the paste-mode write callback by 120 ms after a successful write used to suppress
+the next private prompt. With the bounded wait, two consecutive Timers completed under
+one owner with a history check between them. Lock during the wait and a callback delayed
+by 1.4 seconds each produced no code and no dispatch. The terminal returned to normal input.
+
+The PTYs rejected bare words, wrong and replayed codes, pretyped and queued answers,
+fragmented marked multiline paste and a failed optional alert answer. Read-only usage
+re-prompted after draining input. Stop, mute, quit, signal, EOF, lock and the actual absolute
+timeout withdrew pending choices and restored bracketed paste. Refused and partial direct
+output could not grant permission. A delayed approval for 45 seconds refused when the
+remaining absolute budget was too short.
+
+Disabled, unapproved and changed installations, stale lock observations and unavailable
+sandbox refused. A different artifact installed and approved through the real module CLI
+failed the reviewed pin before sandbox launch. A file changed after discovery also failed
+the final source re-verification before dispatch. A supported Spanish request used English approval and confirmed only after
+saved success. Negation and speech-only yes did not dispatch. Lock, cancellation and quit
+after correlated start cancelled once without a cue or false success. Malformed and lost
+elapsed receipts never confirmed or retried; a duplicated receipt produced one saved result
+and one cue attempt. An unsafe speaking pause withheld delivery until the explicitly allowed
+offline pause. Lock after saved success withheld read/delete; a fresh unlock allowed explicit
+source-free topic/day/status/read/delete. Each journey drained sandbox and observer processes
+and removed its disposable roots. The original injected weather example retained bare-word
+approval, one dispatch and clean shutdown.
+
+Serial package `check` and `typecheck` commands passed for CLI, agents, conversation, security
+and modules, followed by CLI build and the existing offline routing and worker examples.
+No repository test cases were added. Boundary and concurrency regression coverage remains
+for the reviewed test phase. Physical desktop compatibility, provider speech and billing,
+audibility, power-loss durability and release installation remain NOT VERIFIED. The following
+earlier library evidence retains its original scope.
+
+### Earlier library evidence
+
 **PASS, source-free history journeys, December 17, 2026:** compiled public entries and
 disposable synthetic profiles exercised the following sequence. Save one successful result
 through a genuine injected producer, stop it, open `openInbox` with just owner, path and
@@ -1002,10 +1135,11 @@ The terminal owner consumes `start`, `lookup`, `readResult`, `cancel`, `delete` 
 with the existing owner lease, plus `onInboxReady` and `offerNotice` for opt-in generic
 notices and `reconcile` when the host has a status record. It never infers an OS unlock
 decision or an opt-in. The following remain
-unsupported: a production lock monitor or job host, spoken or detailed result
+unsupported: physical lock-observer qualification, spoken or detailed result
 announcements, automatic microphone or provider
-activation, typed or chosen inputs, more than one source per run, external tool, worker or
-model adapters, persistent grants, tool work other than one host-bound `local` capability,
+activation, arbitrary tool inputs or selection, simultaneous production sources, external
+worker or model adapters, persistent grants, tool work beyond the reviewed Timer or one
+injected host-bound `local` capability,
 reconciliation without a host status record, reset or retry of unknown work, unsealing an
 expired identity, memory archive and history search. Normal
 conversation needs no checkpoint and keeps its lifecycle.

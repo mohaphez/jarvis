@@ -17,7 +17,7 @@ question mark is optional.
 
 The verbs are `set` and `start`. The first form accepts `second` or `seconds`; the second
 requires `-second timer`. `parseTimerSeconds` is the shared duration parser for these
-proposals and the later typed owner command. It accepts ASCII integers 1 through 45 without
+proposals and the typed owner command. It accepts ASCII integers 1 through 45 without
 leading zeroes, English words `one` through `nineteen`, and `twenty`, `thirty` or `forty`
 with a permitted unit, separated by a space or hyphen. It returns a canonical decimal string.
 The proposal returns only a frozen `{ seconds: "30" }`, or `null` on refusal.
@@ -26,8 +26,8 @@ Both parsers bound input to 256 ASCII characters. Negations, quotations, multipl
 fractions, other units, controls, mixed tokens, unsupported languages and incomplete forms
 fail. No translation or language mode exists here. Provider action text remains untrusted
 partial context even when its current text matches a complete form. Parsing cannot determine
-whether the provider has finished a turn. A later model/control integration must establish
-complete client delegation and obtain separate trusted owner approval. These functions
+whether the provider has finished a turn. The [owner terminal](../../../../docs/typescript-cli.md#installed-timer-in-the-owner-terminal) requires
+complete client delegation and separate trusted owner approval. These functions
 grant nothing, make no request identity, retain no transcript and log nothing.
 
 ## Installed source and approval order
