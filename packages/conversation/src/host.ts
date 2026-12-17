@@ -17,7 +17,7 @@ import {
   type VoiceUsage,
   type VoiceUsageOptions,
 } from "@jarvis/core";
-import { CoachSession, type CoachConnection, createVoiceProviderResolver, type Fetch, type LiveAttemptDiagnostics, type SecretReader } from "@jarvis/providers";
+import { CoachSession, type CoachConnection, createVoiceProviderResolver, type Fetch, type LiveAttemptDiagnostics, type LocalCapabilities, type SecretReader } from "@jarvis/providers";
 import { type ConsentPrompt, ConsentPolicy } from "@jarvis/security";
 import {
   armWakeObserved,
@@ -30,7 +30,7 @@ import {
   type VoiceMetrics,
 } from "@jarvis/voice";
 
-import { ActionTurn, type ConversationActionHandler } from "./action-turn.js";
+import { ActionTurn, type ConversationActionHandler, type LocalProposalHandler } from "./action-turn.js";
 import {
   type ControlCounters,
   emptyControlCounters,
@@ -94,6 +94,10 @@ export interface ConversationHostOptions extends VoiceUsageOptions {
   readonly checkIn?: boolean;
   /** Trusted owner approval/execution callback. Only the live provider path can propose a match. */
   readonly clientAction?: ConversationActionHandler;
+  /** Synchronously consume one completed live local turn for trusted owner review only. */
+  readonly localProposal?: LocalProposalHandler;
+  /** Fixed installed capability guidance; no module text or execution authority. */
+  readonly localCapabilities?: LocalCapabilities;
   readonly clock?: MonotonicClock;
 }
 
@@ -253,6 +257,7 @@ export class ConversationHost {
   readonly #engine: SessionEngine;
   readonly #clock: MonotonicClock;
   readonly #clientAction: ConversationActionHandler | undefined;
+  readonly #localProposal: LocalProposalHandler | undefined;
   readonly #liveProviders: boolean;
   readonly #voiceDestination: ProviderDestination | null;
   #startingCoach = false;
@@ -289,6 +294,10 @@ export class ConversationHost {
       throw new TypeError("clientAction must be a trusted host callback");
     }
     this.#clientAction = options.providers.kind === "live" ? options.clientAction : undefined;
+    if (options.localProposal !== undefined && typeof options.localProposal !== "function") {
+      throw new TypeError("localProposal must be a trusted host callback");
+    }
+    this.#localProposal = options.providers.kind === "live" ? options.localProposal : undefined;
     this.#liveProviders = options.providers.kind === "live";
     this.#voiceDestination = destinationOf(profile.value, "voice");
     this.#diagnosticsEnabled = profile.value.diagnostics.enabled;
@@ -326,6 +335,9 @@ export class ConversationHost {
         readSecret: options.providers.credentials.reader(this.consent),
         clock,
         ...(options.providers.fetch === undefined ? {} : { fetch: options.providers.fetch }),
+        ...(this.#localProposal === undefined ? {} : {
+          localCapabilities: options.localCapabilities ?? { timer: false, coach: false },
+        }),
       };
       let nextAttempt = 0;
       providers = (destination) => {
@@ -704,7 +716,7 @@ export class ConversationHost {
         // Session state first, publication last: a listener may end this session, and nothing
         // of it may run after that.
         if (event.speaker === "assistant") {
-          owner.actions?.invalidate();
+          owner.actions?.assistantOutput();
           this.#localVoice?.cancelCue();
           owner.wait.assistantOutput();
         } else {
@@ -761,7 +773,8 @@ export class ConversationHost {
       checkInAt: undefined,
       replyAudio: "none",
       applyingControl: false,
-      actions: this.#clientAction === undefined ? undefined : new ActionTurn(this.#clock, id, this.#clientAction),
+      actions: this.#clientAction === undefined && this.#localProposal === undefined ? undefined :
+        new ActionTurn(this.#clock, id, this.#clientAction, this.#localProposal),
       controls: new PhraseControls(
         this.#clock,
         this.#controlCounters,
@@ -827,7 +840,8 @@ export class ConversationHost {
     const checkInAt = owner.checkInAt;
     if (owner.actions !== undefined) {
       const snapshot = this.#engine.snapshot();
-      if (checkInAt !== undefined || snapshot.state !== "active" || snapshot.playbackPending) owner.actions.invalidate();
+      if (checkInAt !== undefined || snapshot.state !== "active" ||
+          (snapshot.playbackPending && this.#localProposal === undefined)) owner.actions.invalidate();
       owner.actions.complete(turn);
     }
     if (!this.#isCurrent(owner)) return;
@@ -853,19 +867,20 @@ export class ConversationHost {
   #onActivity(owner: HostSession, activity: SessionActivity): void {
     switch (activity) {
       case "user-speech-started":
-        owner.actions?.userActivity();
+        owner.actions?.speechStarted();
         this.#localVoice?.cancelCue();
         owner.controls.speechStarted();
         owner.replyAudio = "none";
         owner.wait.userTurnStarted();
         return;
       case "user-speech-ended":
+        owner.actions?.speechEnded();
         owner.speechBoundaries = true;
         owner.controls.speechEnded();
         owner.wait.userTurnEnded();
         return;
       case "assistant-audible":
-        owner.actions?.invalidate();
+        owner.actions?.assistantOutput();
         this.#localVoice?.cancelCue();
         owner.replyAudio = "playing";
         owner.wait.assistantOutput();

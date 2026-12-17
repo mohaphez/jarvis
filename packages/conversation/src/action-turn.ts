@@ -20,6 +20,17 @@ export type ConversationActionHandler = (
   request: ConversationActionRequest,
 ) => ClientActionResult | Promise<ClientActionResult>;
 
+export type LocalProposalHandler = (request: {
+  readonly session: number;
+  readonly input: string;
+  readonly signal: AbortSignal;
+}) => boolean;
+
+interface LocalProposal {
+  readonly abort: AbortController;
+  readonly timer: Timer;
+}
+
 interface PendingMatch {
   request: ClientActionRequest | undefined;
   readonly signal: AbortSignal;
@@ -36,7 +47,12 @@ interface PendingMatch {
 export class ActionTurn {
   readonly #clock: MonotonicClock;
   readonly #session: number;
-  readonly #handler: ConversationActionHandler;
+  readonly #handler: ConversationActionHandler | undefined;
+  readonly #localProposal: LocalProposalHandler | undefined;
+  #localPending: LocalProposal | undefined;
+  #localAttempted = false;
+  #speaking = false;
+  #revision = 0;
   #closed = false;
   #open = false;
   #blocked = false;
@@ -46,10 +62,16 @@ export class ActionTurn {
   #candidateTimer: Timer | undefined;
   #pending: PendingMatch | undefined;
 
-  constructor(clock: MonotonicClock, session: number, handler: ConversationActionHandler) {
+  constructor(
+    clock: MonotonicClock,
+    session: number,
+    handler: ConversationActionHandler | undefined,
+    localProposal?: LocalProposalHandler,
+  ) {
     this.#clock = clock;
     this.#session = session;
     this.#handler = handler;
+    this.#localProposal = localProposal;
   }
 
   userActivity(): void {
@@ -58,6 +80,7 @@ export class ActionTurn {
       this.#open = true;
       this.#blocked = false;
       this.#claimed = false;
+      this.#localAttempted = false;
     }
     this.#withdraw();
   }
@@ -65,6 +88,21 @@ export class ActionTurn {
   invalidate(): void {
     this.#blocked = true;
     this.#withdraw();
+  }
+
+  speechStarted(): void {
+    this.#speaking = true;
+    this.userActivity();
+  }
+
+  speechEnded(): void {
+    this.#speaking = false;
+  }
+
+  assistantOutput(): void {
+    if (this.#localProposal !== undefined &&
+        (this.#localPending !== undefined || (this.#open && !this.#speaking))) return;
+    this.invalidate();
   }
 
   complete(turn: PhraseTurn): void {
@@ -77,10 +115,11 @@ export class ActionTurn {
       this.#withdraw();
       return;
     }
+    if (this.#proposeLocal(turn)) return;
     if (pending !== undefined) {
       if (pending.request?.input === turn.phrase) this.#invoke(pending);
       else this.#withdraw();
-    } else if (!this.#claimed) {
+    } else if (!this.#claimed && this.#handler !== undefined) {
       this.#candidate = turn;
       this.#candidateExpiresAt = this.#clock.now() + ACTION_TURN_MATCH_MS;
       this.#candidateTimer = this.#clock.setTimer(ACTION_TURN_MATCH_MS, () => {
@@ -90,7 +129,7 @@ export class ActionTurn {
   }
 
   propose(request: ClientActionRequest): Promise<ClientActionResult> {
-    if (this.#closed || request.signal.aborted || this.#blocked || this.#claimed ||
+    if (this.#handler === undefined || this.#closed || request.signal.aborted || this.#blocked || this.#claimed ||
         this.#pending !== undefined || (!this.#open && this.#candidate === undefined) ||
         request.input.length > PHRASE_LIMIT || request.input.trim().length === 0 ||
         (this.#candidate !== undefined && this.#clock.now() >= this.#candidateExpiresAt)) {
@@ -121,7 +160,9 @@ export class ActionTurn {
 
   /** Withdraw pending approval only. Independently granted jobs belong to their own owner. */
   #withdraw(): void {
+    this.#revision++;
     this.#forgetCandidate();
+    this.#forgetLocal();
     const pending = this.#pending;
     if (pending !== undefined) pending.onAbort();
   }
@@ -133,7 +174,8 @@ export class ActionTurn {
 
   #invoke(pending: PendingMatch): void {
     const request = pending.request;
-    if (this.#pending !== pending || request === undefined || request.signal.aborted || pending.invoked) return;
+    const handler = this.#handler;
+    if (handler === undefined || this.#pending !== pending || request === undefined || request.signal.aborted || pending.invoked) return;
     if (this.#clock.now() >= pending.matchUntil) {
       pending.onAbort();
       return;
@@ -144,7 +186,7 @@ export class ActionTurn {
     const proposal = Object.freeze({ ...request, session: this.#session, signal: pending.abort.signal });
     pending.request = undefined;
     try {
-      const result = this.#handler(proposal);
+      const result = handler(proposal);
       void Promise.resolve(result).then(
         (value) => { this.#finish(pending, value); },
         () => { this.#finish(pending, { status: "indeterminate" }); },
@@ -152,6 +194,49 @@ export class ActionTurn {
     } catch {
       this.#finish(pending, { status: "indeterminate" });
     }
+  }
+
+  #proposeLocal(turn: PhraseTurn): boolean {
+    const handler = this.#localProposal;
+    if (handler === undefined || this.#localAttempted) return false;
+    this.#localAttempted = true;
+    const previouslyClaimed = this.#claimed;
+    this.#claimed = true;
+    const proposal: LocalProposal = {
+      abort: new AbortController(),
+      timer: this.#clock.setTimer(SESSION_BOUNDS.workMs, () => {
+        if (this.#localPending === proposal) this.#forgetLocal();
+      }),
+    };
+    this.#localPending = proposal;
+    const revision = this.#revision;
+    let consumed: unknown;
+    try {
+      consumed = handler(Object.freeze({ session: this.#session, input: turn.phrase, signal: proposal.abort.signal }));
+    } catch {
+      this.invalidate();
+      return true;
+    }
+    if (this.#revision !== revision || this.#localPending !== proposal || this.#closed || this.#blocked) return true;
+    if (consumed === true) {
+      this.#forgetCandidate();
+      this.#pending?.onAbort();
+      return true;
+    }
+    if (consumed !== false) {
+      this.invalidate();
+      return true;
+    }
+    this.#claimed = previouslyClaimed;
+    this.#forgetLocal();
+    return this.#revision !== revision;
+  }
+
+  #forgetLocal(): void {
+    const proposal = this.#localPending;
+    this.#localPending = undefined;
+    proposal?.timer.cancel();
+    proposal?.abort.abort();
   }
 
   #finish(pending: PendingMatch, result: ClientActionResult): void {
