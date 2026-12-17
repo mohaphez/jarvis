@@ -2,6 +2,13 @@
 
 `createVoiceProviderResolver` connects the engine to the existing closed voice routes over WebRTC. Plain conversation uses no tools. Without `VoiceProviderOptions.clientAction`, instructions and the fixed no-action reply are unchanged. The production CLI does not supply an action host yet.
 
+Both session modes share language guidance in `instructions.ts`: follow the speaker and explicit
+language switches where the selected model supports them, explain unsupported languages and
+give lessons only when asked. This adds no model call or permission. Actual model language
+quality remains unverified. Local [control phrases](../conversation/README.md#supported-control-phrases)
+and the CLI's [Timer proposal adapter](../../docs/milestones/voice-actions.md#spoken-timer-proposal-data)
+have their own exact coverage; fluent conversation does not make arbitrary spoken actions available.
+
 ## Trusted local action proposals
 
 An embedding host may explicitly supply a `ClientActionHandler` as `clientAction`. This enables fixed generic client-delegation guidance. It adds no model, tool schema, destination, module description or Responses delegation. Structured provider calls remain unsupported.
