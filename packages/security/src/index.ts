@@ -9,6 +9,12 @@ export {
 } from "./credentials.js";
 export { privateRuntimeDirectory, type LocalPathError, type PathResult } from "./local-paths.js";
 export {
+  observeDesktopLock,
+  type DesktopLockObserver,
+  type DesktopLockSample,
+  type DesktopLockReason,
+} from "./desktop-lock.js";
+export {
   acquireProfileOwnership,
   claimIndependentWriter,
   claimMemoryWriter,
