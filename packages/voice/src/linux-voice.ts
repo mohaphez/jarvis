@@ -4,7 +4,7 @@ import { isAbsolute, normalize } from "node:path";
 
 import type { ActivitySink, AudioCapture, AudioPlayback, LocalVoice, Releasable } from "@jarvis/core";
 
-import { renderCue, type VoiceCue } from "./cues.js";
+import { renderCue, type LocalCue, type VoiceCue } from "./cues.js";
 import { VoiceError, type VoiceFault, type VoiceFaultHandler } from "./errors.js";
 import {
   InputVolumeAutomation,
@@ -88,6 +88,12 @@ export interface LinuxVoice extends LocalVoice {
   replay(frames: readonly Int16Array[], signal: AbortSignal): Promise<ReplayOutcome>;
   /** Play one current local cue. It never opens a provider connection or feeds provider input. */
   cue(cue: VoiceCue): void;
+  /**
+   * Accept one fixed nonverbal Timer pattern while authority is live and no cue or replay
+   * owns output. Optional for existing adapters. `true` is acceptance, never delivery proof.
+   * The trusted caller owns permission, expiry and the one-time claim, and aborts on revocation.
+   */
+  timerAlert?(authority: AbortSignal): boolean;
   /** Invalidate pending synthesis and local cue playback before a lifecycle transition. */
   cancelCue(): void;
   /**
@@ -240,12 +246,14 @@ class LinuxVoiceAdapter implements LinuxVoice {
   readonly #listeners = new Set<WakeListener>();
   readonly #exits = new Set<Promise<void>>();
   readonly #replayExits = new Set<Promise<void>>();
+  readonly #retiringPlayers = new Set<Promise<void>>();
   #session: SessionAudio | undefined;
   #replaying = false;
   #cueGeneration = 0;
   #cueOwner: object | undefined;
   #cueAbort: AbortController | undefined;
-  #cueKind: VoiceCue | undefined;
+  #cueKind: LocalCue | undefined;
+  #cueCleanup: (() => void) | undefined;
   #outsideCue = false;
   #outsidePlayerExit: Promise<void> | undefined;
   #outsideCueDone: Promise<void> | undefined;
@@ -360,6 +368,10 @@ class LinuxVoiceAdapter implements LinuxVoice {
           this.#report({ source, code }, metrics);
         },
         onClosed: (closed) => {
+          const [, playbackExit] = closed.exited();
+          if (playbackExit !== undefined && this.#exits.has(playbackExit)) {
+            this.#retiringPlayers.add(playbackExit);
+          }
           if (this.#session === closed) {
             // Freeze the scoped view before releasing its owner. A late device callback can never
             // mutate the latest-completed snapshot or a replacement conversation.
@@ -437,6 +449,22 @@ class LinuxVoiceAdapter implements LinuxVoice {
     }
   }
 
+  timerAlert(authority: AbortSignal): boolean {
+    if (
+      !(authority instanceof AbortSignal) ||
+      authority.aborted ||
+      this.#closed ||
+      this.#replaying ||
+      this.#cueKind !== undefined ||
+      this.#replayExits.size > 0 ||
+      this.#retiringPlayers.size > 0
+    ) {
+      return false;
+    }
+    this.#startCue("timer-expired", this.#session ?? this, authority);
+    return true;
+  }
+
   cancelCue(): void {
     this.#cancelCue();
   }
@@ -454,7 +482,7 @@ class LinuxVoiceAdapter implements LinuxVoice {
     });
   }
 
-  #startCue(cue: VoiceCue, owner: object): void {
+  #startCue(cue: LocalCue, owner: object, authority?: AbortSignal): void {
     const currentSession = this.#session;
     if (currentSession !== undefined && this.#cueKind === "wake-detected" && cue !== "wake-detected") {
       const generation = this.#cueGeneration;
@@ -477,6 +505,17 @@ class LinuxVoiceAdapter implements LinuxVoice {
     this.#cueAbort = abort;
     this.#cueKind = cue;
     this.#outsideCue = session === undefined;
+    if (authority !== undefined) {
+      const revoke = (): void => {
+        if (this.#cueGeneration === generation) {
+          this.#cancelCue();
+        }
+      };
+      authority.addEventListener("abort", revoke, { once: true });
+      this.#cueCleanup = () => {
+        authority.removeEventListener("abort", revoke);
+      };
+    }
     const running = this.#runCue(cue, session, sessionCue, generation, abort.signal)
       .catch(() => undefined)
       .finally(() => {
@@ -491,7 +530,7 @@ class LinuxVoiceAdapter implements LinuxVoice {
   }
 
   async #runCue(
-    cue: VoiceCue,
+    cue: LocalCue,
     session: SessionAudio | undefined,
     sessionCue: number | undefined,
     generation: number,
@@ -505,7 +544,7 @@ class LinuxVoiceAdapter implements LinuxVoice {
     if (target !== undefined) {
       // A fast saved wake may open capture while detection feedback is still being rendered.
       const drained = target.playCue(frames, sessionCue ?? target.beginCue());
-      if (cue === "wake-detected") {
+      if (cue === "wake-detected" || cue === "timer-expired") {
         await drained;
       }
       return;
@@ -519,7 +558,7 @@ class LinuxVoiceAdapter implements LinuxVoice {
     const deferred = this.#session;
     if (deferred !== undefined) {
       const drained = deferred.playCue(frames, deferred.beginCue());
-      if (cue === "wake-detected") {
+      if (cue === "wake-detected" || cue === "timer-expired") {
         await drained;
       }
       return;
@@ -558,6 +597,8 @@ class LinuxVoiceAdapter implements LinuxVoice {
   }
 
   #clearCue(): void {
+    this.#cueCleanup?.();
+    this.#cueCleanup = undefined;
     this.#cueAbort = undefined;
     this.#cueOwner = undefined;
     this.#cueKind = undefined;
@@ -615,6 +656,7 @@ class LinuxVoiceAdapter implements LinuxVoice {
     this.#exits.add(exit);
     void exit.then(() => {
       this.#exits.delete(exit);
+      this.#retiringPlayers.delete(exit);
     });
   }
 

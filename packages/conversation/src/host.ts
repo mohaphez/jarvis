@@ -249,6 +249,7 @@ export class ConversationHost {
   readonly #voiceMetrics: (() => VoiceMetrics) | undefined;
   readonly #voiceConversationMetrics: (() => ConversationVoiceMetrics | null) | undefined;
   readonly #voiceCues: CueVoice | undefined;
+  readonly #localVoice: LinuxVoice | undefined;
   readonly #listeners = new Set<ConversationListener>();
   readonly #hooks = new Set<SessionEndHook>();
   readonly #feed = new EventFeed<ConversationEvent>();
@@ -286,6 +287,7 @@ export class ConversationHost {
         },
       });
       voice = linux;
+      this.#localVoice = linux;
       this.#closeVoice = () => linux.close();
       this.#voiceMetrics = () => linux.metrics();
       this.#voiceConversationMetrics = () => linux.conversationMetrics();
@@ -345,7 +347,7 @@ export class ConversationHost {
 
   /** Open a session now. Progress arrives as events. */
   start(): HostStartResult {
-    this.#voiceCues?.cancelCue();
+    this.#localVoice?.cancelCue();
     return this.#shutdown === undefined ? this.#engine.start() : { accepted: false, reason: "shut_down" };
   }
 
@@ -360,7 +362,7 @@ export class ConversationHost {
 
   /** Enter local standby: wake detection only (none with manual wake), nothing leaves the device. */
   standby(): boolean {
-    this.#voiceCues?.cancelCue();
+    this.#localVoice?.cancelCue();
     return this.#shutdown === undefined && this.#engine.arm();
   }
 
@@ -372,7 +374,7 @@ export class ConversationHost {
 
   /** End the session (also the spoken "sleep"). Standby stays as it was. Repeated calls share one end. */
   stop(): Promise<void> {
-    this.#voiceCues?.cancelCue();
+    this.#localVoice?.cancelCue();
     return this.#engine.stop();
   }
 
@@ -436,6 +438,16 @@ export class ConversationHost {
       safe: kind === "ready" || kind === "resting",
       conversation: snapshot.state === "active" ? (owner?.origin ?? null) : null,
     });
+  }
+
+  /**
+   * Trusted in-process request for one fixed nonverbal Timer expiration pattern. Only a
+   * current safe pause on Linux may accept it, including manual mode after a conversation.
+   * The caller claims once and validates opt-in, expiry and privacy before calling, then
+   * aborts authority synchronously on lock or revocation. `true` never proves delivery.
+   */
+  timerAlert(authority: AbortSignal): boolean {
+    return this.pause().safe && (this.#localVoice?.timerAlert?.(authority) ?? false);
   }
 
   /** Numeric diagnostics, or `null` while the profile has diagnostics off. */
@@ -536,7 +548,7 @@ export class ConversationHost {
 
   #revokeCues(): void {
     this.#endCueSession = undefined;
-    this.#voiceCues?.cancelCue();
+    this.#localVoice?.cancelCue();
   }
 
   async #shutDown(): Promise<void> {
@@ -592,6 +604,9 @@ export class ConversationHost {
     switch (event.type) {
       case "state":
         if (event.state === "connecting" && event.session !== null) {
+          if (this.#voiceCues === undefined) {
+            this.#localVoice?.cancelCue();
+          }
           this.#endCueSession = event.session;
           this.#live = this.#openSession(event.session);
         } else if (event.state === "active" && event.session !== null) {
@@ -611,7 +626,7 @@ export class ConversationHost {
         // Session state first, publication last: a listener may end this session, and nothing
         // of it may run after that.
         if (event.speaker === "assistant") {
-          this.#voiceCues?.cancelCue();
+          this.#localVoice?.cancelCue();
           owner.wait.assistantOutput();
         } else {
           owner.controls.userText(event.text);
@@ -637,6 +652,7 @@ export class ConversationHost {
         const owner = this.#owner(event.session);
         if (owner !== undefined) {
           owner.checkInAt = this.#clock.now();
+          this.#localVoice?.cancelCue();
           this.#voiceCues?.cue("check-in");
           this.#emit({ type: "check-in", session: owner.id }, owner);
         }
@@ -715,6 +731,7 @@ export class ConversationHost {
       return;
     }
     owner.replyAudio = "none";
+    this.#localVoice?.cancelCue();
     owner.wait.userTurnStarted();
     owner.wait.userTurnEnded();
   }
@@ -748,7 +765,7 @@ export class ConversationHost {
   #onActivity(owner: HostSession, activity: SessionActivity): void {
     switch (activity) {
       case "user-speech-started":
-        this.#voiceCues?.cancelCue();
+        this.#localVoice?.cancelCue();
         owner.controls.speechStarted();
         owner.replyAudio = "none";
         owner.wait.userTurnStarted();
@@ -759,7 +776,7 @@ export class ConversationHost {
         owner.wait.userTurnEnded();
         return;
       case "assistant-audible":
-        this.#voiceCues?.cancelCue();
+        this.#localVoice?.cancelCue();
         owner.replyAudio = "playing";
         owner.wait.assistantOutput();
         return;
@@ -775,7 +792,7 @@ export class ConversationHost {
    * or its replacement.
    */
   #sessionInvalidated(session: number, reason: StateReason): void {
-    this.#voiceCues?.cancelCue();
+    this.#localVoice?.cancelCue();
     this.consent.endSession();
     const owner = this.#owner(session);
     this.#live = undefined;
@@ -814,13 +831,13 @@ export class ConversationHost {
   }
 
   #stopTalking(owner: HostSession): boolean {
-    this.#voiceCues?.cancelCue();
+    this.#localVoice?.cancelCue();
     owner.wait.cancel();
     return this.#isCurrent(owner) && this.#engine.silenceReply();
   }
 
   #onVoiceFault(fault: VoiceFault): void {
-    this.#voiceCues?.cancelCue();
+    this.#localVoice?.cancelCue();
     this.#voiceFaults++;
     // Act before publishing, so a listener cannot redirect the fault to another session.
     if (fault.source === "wake") {

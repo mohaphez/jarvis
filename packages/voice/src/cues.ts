@@ -4,6 +4,7 @@ import { type CueSpeech, synthesizeCue } from "./cue-speech.js";
 import { FRAME_SAMPLES, isSilent, toSample } from "./pcm.js";
 
 export type VoiceCue = "wake-ready" | "wake-detected" | "connected" | "check-in" | "start-failed" | "ended";
+export type LocalCue = VoiceCue | "timer-expired";
 
 interface Tone {
   readonly frequency: number;
@@ -11,7 +12,7 @@ interface Tone {
 }
 
 /** Short, distinguishable nonverbal patterns; all audio is generated locally once per cue kind. */
-const PATTERNS: Readonly<Record<VoiceCue, readonly Tone[]>> = {
+const PATTERNS: Readonly<Record<LocalCue, readonly Tone[]>> = {
   "wake-ready": [{ frequency: 880, milliseconds: 100 }],
   "wake-detected": [
     { frequency: 660, milliseconds: 70 },
@@ -37,13 +38,20 @@ const PATTERNS: Readonly<Record<VoiceCue, readonly Tone[]>> = {
     { frequency: 440, milliseconds: 90 },
     { frequency: 330, milliseconds: 120 },
   ],
+  "timer-expired": [
+    { frequency: 1_200, milliseconds: 120 },
+    { frequency: 0, milliseconds: 80 },
+    { frequency: 1_200, milliseconds: 120 },
+    { frequency: 0, milliseconds: 80 },
+    { frequency: 1_600, milliseconds: 200 },
+  ],
 };
 
-const fallback = new Map<VoiceCue, readonly Int16Array[]>();
+const fallback = new Map<LocalCue, readonly Int16Array[]>();
 
 /** Render fixed speech when available, otherwise a distinct generated PCM pattern. */
 export async function renderCue(
-  cue: VoiceCue,
+  cue: LocalCue,
   signal: AbortSignal,
   speech: CueSpeech = synthesizeCue,
 ): Promise<readonly Int16Array[]> {
@@ -66,7 +74,7 @@ export async function renderCue(
   return signal.aborted ? [] : fallbackCue(cue);
 }
 
-function fallbackCue(cue: VoiceCue): readonly Int16Array[] {
+function fallbackCue(cue: LocalCue): readonly Int16Array[] {
   const cached = fallback.get(cue);
   if (cached !== undefined) {
     return cached;

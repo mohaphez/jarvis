@@ -70,8 +70,33 @@ The constructor throws a `TypeError` for an invalid profile and lets `VoiceError
 | `mute(): Promise<void>` / `unmute(): void` | Mute closes capture, wake included, and ends any session. Unmute never starts one. |
 | `stopTalking(): boolean` | Stop the reply that is playing, which is also what the spoken "stop talking" does. The session continues. |
 | `interact(): void` | Count a client interaction as activity. |
+| `timerAlert(authority: AbortSignal): boolean` | Trusted in-process request for one fixed nonverbal Timer pattern at a safe pause. Linux only, including manual mode. Acceptance is not delivery proof. |
 | `usage(): VoiceUsage` | Read accepted starts, allowance/remaining or uncapped, effective limits, cumulative connected time including live time and latest closure. Works with diagnostics off; no provider work or persistence. |
 | `shutdown(): Promise<void>` | Leave standby and end the session synchronously (revocation is not deferred), wait for provider close within its deadlines (at most 3 s), close voice exactly once (waiting at most 4 s; a hung or failed close is counted), then close the event feed and drop listeners and hooks. The shared completion is published before any callback runs, so a nested call from a listener, session-end hook or voice close returns the same promise. |
+
+## Trusted local Timer alert
+
+`host.timerAlert(authority: AbortSignal): boolean` is available only to a trusted in-process
+host. No remote command, CLI command, module, job scheduler or execution grant exposes it.
+It accepts a live revocation signal and requests only the [fixed Linux Timer pattern](../voice/README.md#trusted-local-timer-alert).
+It accepts no text, numbers, resource paths, duration or supplied audio.
+
+Before calling, the owner must opt in, verify the exact elapsed Timer receipt, check current
+privacy and lock state and claim its notification once outside this layer. Abort the signal
+synchronously when that authority is revoked, including lock. The method reuses `pause()` and
+accepts only `resting` or `ready`. It refuses unsupported injected sources, muted, shutdown,
+startup, revoking, unanswered, speaking and playback states, and existing cue/replay conflicts.
+Manual mode can accept after the conversation ends while the host remains open. Ordinary
+transition tones remain limited to Linux hey-jarvis mode.
+
+`true` means only that the current request was accepted. An unavailable output, cancellation
+or replacement can prevent all sound. The method never claims successful delivery, retries,
+starts capture or a provider, opens a session or schedules another alert. The existing voice
+generation owns the bounded playback. Mute, disarm, shutdown, session invalidation and a new
+session cancel before lifecycle awaits. Fresh speech, provider output and ordinary local cues
+take priority. Finished or cancelled work never resumes; an old signal cannot cancel its
+replacement. The future installed Timer caller must supply permission, eligibility and
+at-most-once claims. No production caller is connected yet.
 
 ## State, events and hooks
 
