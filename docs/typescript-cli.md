@@ -1,13 +1,13 @@
 # Jarvis on the Linux terminal
 
-`jarvis` is the command-line client of the TypeScript engine (`apps/cli`). It sets up a voice model and runs plain voice conversation in the languages that model supports, with no modules. The terminal interface is English in every locale. It also controls a running Jarvis from another terminal.
+`jarvis` is the command-line client of the TypeScript engine (`apps/cli`). It sets up a voice model, runs plain voice conversation in the languages that model supports and manages pinned local external modules. The terminal interface is English in every locale. It also controls a running Jarvis from another terminal.
 
 **Status: early development.** Users have reported live English conversation on `opencode / hosted / gpt-live-1.1` and local microphone playback. Automated checks used synthetic audio, a fake provider and a stub keyring. Live wake accuracy, billing and reliable recovery on physical speakers remain unverified. See the [feature records](milestones/README.md) and [live transport decision](providers/typescript-live.md).
 
 ## What it does and does not do
 
 - Jarvis talks. It answers questions, keeps track of the current conversation for follow-ups and helps with language questions.
-- It cannot browse, sign in to or read any account, remember earlier conversations, set timers or run any action or tool. Modules and MCP servers are not part of this client yet. The terminal-only [background jobs](#background-jobs-trusted-hosts-only) exist only when an embedding application supplies a trusted lock-state host; the `jarvis` command does not, so jobs are unavailable there.
+- It cannot browse the web, sign in to or read any account, remember earlier conversations, set timers or run a module tool. The [module manager](#external-modules) installs and configures local artifacts but launches nothing. The terminal-only [background jobs](#background-jobs-trusted-hosts-only) exist only when an embedding application supplies a trusted lock-state host; the `jarvis` command does not, so jobs are unavailable there.
 - Local microphone use, wake standby and each exact hosted destination have separate permission questions. Choose `once`, `process` (until Jarvis stops), `always` for that one scope, or `deny`. Legacy `yes` remains temporary. Only `always` is saved, and saved choices can be inspected and revoked.
 - Conversation text is shown in the terminal only when standard output is a terminal. It is never written to a file, pipe or log, and Jarvis keeps no recording.
 
@@ -42,7 +42,7 @@ In a terminal, the bare command opens [Home and settings](milestones/terminal-me
 setup offers a supported voice model without asking for a key or opening a device. Once a
 model is saved, the primary action opens the owner terminal through `jarvis run`. A saved
 selection does not establish a working key, provider entitlement or device. Home also offers
-settings, local diagnostics and help. In a pipe, the bare command prints help and
+settings, modules, local diagnostics and help. In a pipe, the bare command prints help and
 does not read input or inspect configuration.
 
 Use Up/Down and Enter, or the displayed number shortcuts from `1` to `9`.
@@ -102,6 +102,113 @@ Setup introduces Jarvis and lists the voice models with how well each is establi
 Answering anything but `y` or `yes` skips the key, and setup still succeeds. If you asked to store a key and the keyring refused it or you cancelled the entry, setup keeps the selected model, says that no key was stored and exits with status 1. Run `jarvis key set` to try again.
 
 Without a terminal, select a model with `jarvis select` and add the key later from a terminal with `jarvis key set`. Keys are never accepted as arguments, files or environment variables.
+
+## External modules
+
+Open Modules from Home, from Settings, or with `jarvis modules`. Browse one explicit local
+catalog path, search its id/name/summary, inspect an exact release and choose installation.
+The manager shows both the measured catalog SHA-256 and the artifact SHA-256 in full. You
+can compare them with values obtained independently from a trusted source before pressing
+`2` at the final review. You do not need to type a catalog artifact's digest. Catalogs contain
+local relative artifact paths only. Nothing downloads, crawls directories or runs npm.
+Large result lists use pages with at most seven entries and two navigation choices. Search
+shows at most 100 matches; narrow the query to find other entries. Empty catalogs and stores
+give a next step rather than an empty picker.
+
+Installation is disabled with no approvals. Enabling makes verified skills eligible for a
+future host; it approves no capability. Approve names exactly one declared capability for
+the installed id, version and full artifact digest. Requested network origins are shown at
+review. Every capability's execution support is unavailable in this command. An enabled
+skill, approved capability or store status of `active` is not permission to run a tool or
+contact a provider. No module executable or script is loaded by the manager. Voice module
+wiring, runtime grants and desktop lock enforcement remain separate host work.
+
+Direct commands use the same validation, review and store transitions as the menu:
+
+```sh
+jarvis modules help
+jarvis modules catalog /absolute/catalog.json
+jarvis modules catalog /absolute/catalog.json --sha256 CATALOG_SHA256 --query timer
+jarvis modules browse /absolute/catalog.json --sha256 CATALOG_SHA256
+jarvis modules install-catalog /absolute/catalog.json timer 0.1.0 --sha256 CATALOG_SHA256
+jarvis modules inspect /absolute/timer-0.1.0.jmod
+jarvis modules inspect /absolute/timer-0.1.0.jmod --sha256 ARTIFACT_SHA256
+jarvis modules install /absolute/timer-0.1.0.jmod --sha256 ARTIFACT_SHA256
+jarvis modules list
+jarvis modules status timer
+jarvis modules enable timer 0.1.0 --sha256 ARTIFACT_SHA256
+jarvis modules approve timer 0.1.0 timer --sha256 ARTIFACT_SHA256
+jarvis modules revoke timer 0.1.0 timer --sha256 ARTIFACT_SHA256
+jarvis modules disable timer 0.1.0 --sha256 ARTIFACT_SHA256
+jarvis modules update /absolute/timer-0.1.1.jmod --sha256 NEW_ARTIFACT_SHA256
+jarvis modules rollback /absolute/timer-0.1.0.jmod --sha256 ARTIFACT_SHA256
+jarvis modules remove timer 0.1.0 --sha256 ARTIFACT_SHA256
+```
+
+Replace the uppercase digest placeholders with the actual 64 lowercase hex characters.
+The optional catalog pin checks its bytes before parsing. Without it, a fresh explicit
+installation review still binds the measured catalog and artifact digests. A checksum
+establishes content identity, not publisher authenticity. Trusting a source remains your
+decision. A changed artifact, catalog, installed version or approval selection refuses the
+change. Update and rollback use exact supplied files, clear all approvals and end disabled.
+They never discover releases or replace the same version. Keep old trusted artifacts if you
+need rollback.
+
+All owner store access holds the same profile ownership lock as `jarvis run`; stop the owner
+before management. The store is `modules` beside the validated local profile file, normally
+`$XDG_CONFIG_HOME/jarvis/modules` or `$HOME/.config/jarvis/modules`. No install destination
+option exists. Unavailable runtime storage, unsafe permissions or an invalid profile refuse
+access. `list` and `status` may initialize or recover this private store, so they are not the
+read-only `doctor` command. Neither an unrelated command nor `doctor` opens a module store
+or catalog. Application uninstall preserves this store with the rest of the profile.
+
+Changes require live terminal input and output. The review shows the exact identity and
+effect; only a fresh `2` confirms it within 30 seconds. Enter, blank input, any other key,
+timeout, end of input and cancellation decline. Bracketed paste and multi-key answers refuse;
+prequeued input is drained before the question. A terminal without bracketed-paste reporting
+cannot distinguish a pasted single key from a typed one. There is no `--yes`, blanket
+approval, shell dispatch or scriptable owner mutation. Paths and error payloads are not
+printed in diagnostics; external display text is bounded and terminal-safe.
+
+For `digest_mismatch`, compare the expected value independently and obtain the exact artifact;
+do not replace the expected pin with whatever a changed file reports. For `stale_approval`,
+reopen status and review the current identity. For `already_installed`, inspect the installed
+version and choose update or rollback. For `incompatible_engine`, obtain a compatible release.
+For `busy`, stop every store user and prevent restart before investigating a stale lock.
+Never delete a live lock or replace corrupt state with an empty file. Restore a verified
+private backup when state is corrupt. Use a new directory or filename after a no-overwrite
+refusal. All module command syntax errors exit 2, refusals exit 1 and completed operations
+exit 0.
+
+### Author a module
+
+Authoring needs no profile, personal settings or terminal. The SDK and
+[`@jarvis/modules`](../packages/modules/README.md) own the manifest, content limits,
+compatibility, artifact format and store policy. These commands delegate to them:
+
+```sh
+jarvis modules scaffold /absolute/practice example.practice --name Practice --summary 'Practice supplied words.'
+jarvis modules validate /absolute/practice
+jarvis modules pack /absolute/practice /absolute/practice-0.1.0.jmod
+jarvis modules inspect /absolute/practice-0.1.0.jmod
+```
+
+Scaffold creates a minimal skill-only module in a missing or empty directory. Pack creates
+a new deterministic `.jmod`; neither overwrites content. Distribute the artifact and its
+digest separately from the engine. A local catalog can refer to it with a relative path,
+exact version, SHA-256 and engine range. The Linux bundle includes the manager through the
+existing workspace dependency graph; artifacts and catalogs remain separate supplied files.
+See [Linux installation](linux-installation.md) for building and installing the real CLI with
+its runtime.
+
+Implementation entry points are `apps/cli/src/modules/commands.ts` for namespace parsing,
+`actions.ts` for shared confirmation and transitions, and `store.ts` for
+`moduleStorePath(location)`. That helper derives the one path solely from the current
+validated `ProfileLocation`; callers hold profile ownership for its entire use. It is the
+same location a future runtime host must use. Menu navigation and wrapping reuse
+`menu-view.ts`; shared Home/Settings copy lives in `MENU_COPY` in `menu-copy.ts`. Module help
+and status copy live in `modules/view.ts`. Extending authoring or store formats belongs in
+the modules package, never a second CLI policy.
 
 ## Check the microphone
 

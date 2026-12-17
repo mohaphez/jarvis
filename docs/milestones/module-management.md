@@ -1,19 +1,37 @@
 # External module management
 
-M7 and M8 support library, checked December 17, 2026 with synthetic local modules on Linux and Node 22.22.3. The engine can author, pin, install and manage external module content through `@jarvis/modules`. No production command or host uses this package yet. Installing a module starts no process and grants no runtime permission. A live Timer, English Coach, module sandbox and marketplace remain separate work.
+M7 and M8 support library and terminal manager, checked December 17, 2026 with synthetic local modules on Linux and Node 22.22.3. The engine can author, pin, install and manage external module content through `@jarvis/modules` and `jarvis modules`. Home and Settings expose the same English manager in every locale. Installing a module starts no process and grants no runtime permission. Production module execution, spoken Timer wiring, a module sandbox and a marketplace remain separate work.
 
 ## Entry points and ownership
 
 - [`@jarvis/modules`](../../packages/modules/README.md) documents the public interface, `.jmod` artifact, pinned local catalog, content limits and executable authoring contract.
 - [`@jarvis/sdk` manifest](../../packages/sdk/src/manifest.ts) remains the sole manifest authority. It declares skills, MCP transports, requested capabilities, settings and limits.
 - [`content.ts`](../../packages/modules/src/content.ts) applies one content rule to author directories, artifacts and installed bytes. [`artifact.ts`](../../packages/modules/src/artifact.ts) owns the canonical encoding. [`store.ts`](../../packages/modules/src/store.ts) owns private state, installation and active snapshots.
-- The next consumers are the owner terminal and engine host. They resolve commands inside `ActiveModule.moduleDirectory`, stop users on its abort signal and obtain actual grants through the existing executor. This package never imports module code into the engine.
+- The next consumer is the runtime host. It must resolve commands inside `ActiveModule.moduleDirectory`, stop users on its abort signal and obtain actual grants through the existing executor. This package never imports module code into the engine.
+- [`modules/commands.ts`](../../apps/cli/src/modules/commands.ts) parses the terminal namespace and delegates authoring to the package. [`modules/actions.ts`](../../apps/cli/src/modules/actions.ts) owns the shared direct/menu confirmation and transition path. [`modules/menu.ts`](../../apps/cli/src/modules/menu.ts) reuses the Home/Settings key picker and wrapping. The full command syntax and authoring examples are in the [CLI guide](../typescript-cli.md#external-modules).
+- [`moduleStorePath`](../../apps/cli/src/modules/store.ts) derives `modules` beside the current validated local profile file. Every CLI store use holds that profile's ownership lock, including opening, recovery, review and mutation. A future host must reuse this helper and enforce runtime permissions and lock state. `doctor` stays read-only and does not inspect module storage.
 
 ## Invariants and decisions
 
 The lifecycle is absent, installed disabled, enabled, and removed. An incompatible or damaged installation is never active. Installation, update and rollback leave the module disabled with no approvals. Enabling exposes bounded untrusted skills. Approving a capability against the exact artifact digest exposes only that capability's declared tools. It does not authorize an invocation. [Permission rules](../security/permission-model.md) still govern every call.
 
-Artifact and catalog digest pins are checked before parsing. Files must pass bounded content validation, path and case-collision checks, reference checks and the SDK schema. Archives contain only regular files, with no lifecycle scripts. Installed directories are owner-only, command files are 0700 and other files are 0600, following the [retention policy](../security/privacy-and-retention.md). Extracted content is verified before committing state. Reverification reconstructs the canonical artifact digest so rewritten file metadata cannot silently preserve a different content identity.
+Library artifact and catalog pin verification compares supplied digests before parsing. CLI file preview validates the bounded artifact and compares its measured digest with the supplied expected value before store access; installation rechecks the full pin. Files must pass bounded content validation, path and case-collision checks, reference checks and the SDK schema. Archives contain only regular files, with no lifecycle scripts. Installed directories are owner-only, command files are 0700 and other files are 0600, following the [retention policy](../security/privacy-and-retention.md). Extracted content is verified before committing state. Reverification reconstructs the canonical artifact digest so rewritten file metadata cannot silently preserve a different content identity.
+
+The terminal shows the full measured catalog and artifact digests before exact-release
+installation. The catalog need not be retyped: its parsed selection stays bound to its
+measured bytes, and those bytes are checked again after confirmation. A changed artifact,
+catalog or installed identity refuses. Independently supplied files require an expected
+artifact SHA-256. Pins establish identity, not publisher authenticity. The manager never
+claims an unverified source is trusted.
+
+Mutations require live private terminal input and output and a fresh `2` after an immediately
+written review of the exact effect, id, version, full digest and named capability when
+applicable. The prompt expires after 30 seconds; blank, cancellation, queued input,
+multi-key answers and bracketed paste cannot confirm. Terminals without bracketed-paste
+reporting cannot distinguish a pasted single key from a typed one. Store changes are
+configuration, not runtime grants. Enabling grants no capability, and approving a capability
+grants no provider or tool consent. The interface states that execution support is unavailable.
+Developer scaffold, validate, pack and inspect need neither a profile nor terminal input.
 
 Layout validation permits up to 256 regular files at the SDK's eight-segment path limit. One shared 2,048-entry budget covers files and directory prefixes in content validation and filesystem enumeration. Traversal also counts empty directories and encountered hidden names, bounding even directories that produce no artifact members. Empty directories and skipped hidden metadata are not retained in artifacts. A supported deep layout must validate, pack, pass artifact inspection and install under the same policy.
 
@@ -39,6 +57,14 @@ The synthetic journey uses a disposable author directory, local artifact and pin
 | File mutation and rewritten per-file digest metadata | Installed verification rejects content that no longer reconstructs the pinned artifact | PASS, synthetic |
 | Deep layouts with 77 and 256 files, a 257-file layout, paths beyond eight segments and directory-entry exhaustion | Supported layouts pass source validation, packing, pinned artifact inspection and installed verification; excessive or unsafe layouts are refused without active access | PASS, synthetic |
 | Locate installed executable after deleting the author directory | Same pinned command bytes and 0700 mode inside the private installation | PASS, synthetic |
+| Compiled CLI, Home and Settings, 40-column PTY under a non-English system locale | English catalog and exact Timer selection; install disabled, enable without approval, approve only timer, reopen status, revoke, disable and remove; arrows, numbers, contextual help, back and nested quit work | PASS, disposable local terminals |
+| Direct authoring and pinned lifecycle | Scaffold, validate, pack and inspect without profile or TTY; no overwrite; update and rollback clear approvals and end disabled | PASS, synthetic CLI |
+| Terminal refusal and stale identity | Blank, cancellation, timeout, pasted/queued/ambiguous confirmation, pipes, malformed options, stale grant, duplicate install, incompatible release, replaced artifact/catalog and unsafe metadata cause no unintended installation change | PASS, synthetic CLI |
+| Unknown module commands with options | `jarvis modules constructor --query example` and other unrecognized commands return usage status 2. A pinned catalog query for Timer still returns one match. | PASS, compiled CLI |
+| Profile ownership and storage | A second manager refuses while the first holds profile ownership; invalid profile, unavailable private runtime and corrupt store refuse without replacing the stored state | PASS, synthetic CLI |
+| Empty and paginated local catalogs | Empty source gives a remedy; multiple pages retain number and back navigation; broken source does not prevent contextual help | PASS, disposable local terminals |
+| Large valid capability display | A bounded manifest with 32 capabilities and 256 declared origins produces all 69,512 output bytes without dropping earlier entries from the terminal queue | PASS, synthetic CLI |
+| Linux bundle without system Node or pnpm on the launched command's PATH | Supplied catalog inspected; Timer installed, enabled, approved and revoked through the installed command; uninstall preserves the store | PASS on build host only |
 | Real process launch, cross-user ownership attack, power loss, maximum-bound profiling and audible delivery | Separate host, platform or stress evidence required | NOT VERIFIED |
 
 To reproduce the smallest author-to-store journey, build the package and run this from `packages/modules` with a disposable Linux temporary directory:
@@ -73,8 +99,12 @@ try {
 JS
 ```
 
-This establishes local library behavior only. The [M7, M8 and M11 release gates](../DEFINITION_OF_DONE.md) still need their host, tutor and distribution evidence.
+The example establishes local library behavior only. Terminal verification also uses real
+compiled CLI processes in disposable PTYs and a separate supplied local catalog containing
+Timer and English Coach. No repository tests were added. Permanent nonvisual coverage is
+deferred to the integrated test phase. The [M7, M8 and M11 release gates](../DEFINITION_OF_DONE.md)
+still need their host, tutor and physical distribution evidence.
 
 ## Extension point
 
-The owner terminal composes `loadCatalog`, `resolveCatalogInstall` and `ModuleStore`. Timer supplies a declared executable and capability; English Coach can begin with a skill-only manifest. Both use the same artifact contract. A new artifact format requires coordinated authoring and store changes. A second manifest schema, automatic download, runtime grant or engine-specific module path would violate this design.
+The owner terminal composes `loadCatalog`, `resolveCatalogInstall` and `ModuleStore`. Timer supplies a declared executable and capability; English Coach supplies skill-only guidance. Both use the same external artifact contract, without copying their implementations into the engine. A new artifact format requires coordinated authoring and store changes. A second manifest schema, automatic download, runtime grant or engine-specific module path would violate this design.
