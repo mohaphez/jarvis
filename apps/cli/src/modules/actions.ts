@@ -82,7 +82,7 @@ export async function changeModule(ports: CliPorts, store: ModuleStore, action: 
   return 0;
 }
 
-async function confirmChange(ports: CliPorts, review: string): Promise<boolean> {
+export async function confirmChange(ports: CliPorts, review: string): Promise<boolean> {
   if (!trustedTerminal(ports) || !(await ports.stdout.drain(1000)) || !(await ports.stdin().fresh())) return false;
   const signal = AbortSignal.timeout(30_000);
   const prompt = menuText(`${review}\n${MODULE_NOTICE}\nPress 2 to confirm this exact change. Any other key cancels. Expires in 30 seconds.`, ports.stdout.columns);

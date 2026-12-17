@@ -13,6 +13,34 @@ M7 and M8 support library and terminal manager, checked December 17, 2026 with s
 
 ## Invariants and decisions
 
+### Guided starter configuration
+
+[`offerStarterModules`](../../apps/cli/src/modules/starter.ts) accepts the caller's validated,
+owned profile store path, an absolute staged directory and reviewed artifact pins. The owner
+terminal must call it while holding profile ownership. This helper is available for that
+integration; it does not itself add a command or change startup wiring.
+
+For a missing Timer or English Coach, it offers one English review with the exact id, version
+and full digest. A fresh `2` installs and enables that package. Timer also approves only its
+declared `timer` local capability. Enter skips. No module runs, and every later job or Coach
+session still requires its own review. Provider and voice permissions remain separate.
+
+The helper reuses the module manager's private-terminal confirmation and bounded artifact
+reader, then rechecks the artifact pin, store directory identity and installed state before
+each configuration step. A missing sidecar or noninteractive terminal does not open or
+create a store. Fully configured installations produce no setup question. Existing versions,
+disabled modules and revoked capabilities remain unchanged, with directions to inspect
+status and use the module manager. Starter setup does not update versions. Partial failure
+stops that module, reports that earlier steps may have completed and requires manual review;
+the sequence is not an atomic transaction and is never automatically retried.
+
+A disposable real-terminal journey with the supplied Timer and Coach 0.1.0 artifacts verified
+skip, explicit configuration, a quiet repeat and preservation of a revoked Timer approval.
+A separate non-TTY run and missing-sidecar check verified that no store was created. CLI
+build, lint and type checking passed on Node 22.22.3. Startup integration, changed-input
+refusals in this helper and physical use are NOT VERIFIED by this focused journey. No new
+repository tests were added.
+
 The lifecycle is absent, installed disabled, enabled, and removed. An incompatible or damaged installation is never active. Installation, update and rollback leave the module disabled with no approvals. Enabling exposes bounded untrusted skills. Approving a capability against the exact artifact digest exposes only that capability's declared tools. It does not authorize an invocation. [Permission rules](../security/permission-model.md) still govern every call.
 
 Library artifact and catalog pin verification compares supplied digests before parsing. CLI file preview validates the bounded artifact and compares its measured digest with the supplied expected value before store access; installation rechecks the full pin. Files must pass bounded content validation, path and case-collision checks, reference checks and the SDK schema. Archives contain only regular files, with no lifecycle scripts. Installed directories are owner-only, command files are 0700 and other files are 0600, following the [retention policy](../security/privacy-and-retention.md). Extracted content is verified before committing state. Reverification reconstructs the canonical artifact digest so rewritten file metadata cannot silently preserve a different content identity.
