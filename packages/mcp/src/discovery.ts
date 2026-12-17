@@ -202,8 +202,11 @@ export function describeTools(
  * Send one `tools/call` and turn its answer into the executor's report. Only a call that was
  * never written is "not applied"; no answer, a JSON-RPC error or a malformed result is unknown.
  */
-export async function callTool(connection: McpConnection, name: string, args: unknown, signal: AbortSignal): Promise<DispatchResult> {
-  const response = await connection.request("tools/call", { name, arguments: args }, signal);
+export async function callTool(
+  connection: McpConnection, name: string, args: unknown, signal: AbortSignal,
+  onStarted?: (total: number) => void | Promise<void>,
+): Promise<DispatchResult> {
+  const response = await connection.request("tools/call", { name, arguments: args }, signal, onStarted);
   switch (response.kind) {
     case "unsent":
       return { applied: false, code: "server_unavailable" };
