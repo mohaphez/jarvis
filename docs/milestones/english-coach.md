@@ -34,7 +34,8 @@ refuses practice without changing ordinary conversation availability. There is n
 
 `--hands-free` authorizes only the spoken switch without a code. On 18 December 2026,
 synthetic speech switched the ordinary session to one verified 3,571-character Coach
-session on a fake route. A simulated desktop lock ended it. No provider was contacted.
+session on a fake route. A repeated “Hey Jarvis, start English Coach” also switched
+successfully. A simulated desktop lock ended it. No provider was contacted.
 
 For typed commands and ordinary runs the owner shows the reviewed module, version and full artifact digest, the exact voice
 provider, environment and model, data sent, possible charges, the one-session scope and

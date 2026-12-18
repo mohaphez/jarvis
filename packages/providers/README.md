@@ -9,6 +9,8 @@ An available Timer accepts proposals from 1 second to 24 hours, including minute
 The host can advertise hands-free handling instead of terminal review for Timer and explicit
 English Coach requests. Ordinary tutoring remains conversation. Absent modules are not offered.
 These flags install no tools, create no proposal callback and grant no permission.
+They describe availability at connection time, not live status. The model receives no
+Timer receipts and should ask for a complete command rather than a duration alone.
 The conversation host owns the completed-turn `localProposal` callback. Existing hosts
 that omit the flags retain their plain or delegated instruction selection.
 

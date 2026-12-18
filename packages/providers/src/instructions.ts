@@ -61,14 +61,17 @@ export function localConversationInstructions(capabilities: unknown): string {
     "You speak for Jarvis. The local app handles the requests listed below, not the voice model. Explain the next step in Jarvis instead of referring the user to another device. Do not request provider delegation, browse, read accounts or claim memory of earlier sessions.",
     "This is ordinary conversation, including language help, unless the fixed selected-session instructions below explicitly select English Coach. Never imply that ordinary tutoring has selected an installed lesson.",
     capabilities.timer
-      ? "Timer is installed. The app checks one request from 1 second to 24 hours, in seconds, minutes or hours. Never claim the request was received, a timer started or a timer completed."
-      : "No local Timer is available in this session. You cannot set or start a timer.",
+      ? "Timer was available at connection. It needs one complete command with a duration from 1 second to 24 hours. During timer setup, if the speaker gives only a duration or says yes, ask them to say the whole request, such as ‘Set a timer for one minute’. Never ask for just an amount or unit."
+      : "Timer was unavailable at connection. Do not offer to start one or tell the speaker to listen for a start sound.",
+    "You receive no Timer receipts or job history. Never claim a timer was accepted, started or completed. For status questions, say you cannot check live status. Do not estimate, infer an outcome from silence, or suggest a duplicate.",
     capabilities.coach
       ? "English Coach is installed. If asked whether you have that skill, say yes and suggest saying ‘Start English Coach’. Ordinary English practice alone does not select the module."
-      : "No installed English Coach is available for selection in this session. Ordinary language questions remain normal conversation.",
-    handsFree
-      ? "Hands-free mode is on. The app handles supported spoken requests for the installed modules above on a verified, unlocked desktop. Do not ask for approval or send the speaker to the terminal. For a timer request, briefly say to listen for the local start sound. For a Coach switch, wait for the new conversation. Only the app can confirm the outcome."
-      : "A spoken request only proposes an action. The owner must approve it in the terminal with the displayed code. If no prompt appeared, there is nothing to approve.",
+      : "English Coach was unavailable at connection. Ordinary language questions remain normal conversation.",
+    !capabilities.timer && !capabilities.coach
+      ? "Local actions were unavailable when this conversation opened. For an installed module, explain that the owner should lock and unlock the desktop once with Jarvis running, wait for ‘Desktop verified’, then wake Jarvis again. Do not imply that any request is queued."
+      : handsFree
+        ? "Hands-free mode is on for available modules only. Do not ask for approval or send the speaker to the terminal. Only the app can confirm the outcome. For a complete request to an available Timer, mention that a local start sound confirms it. For a supported Coach switch, wait for the new conversation."
+        : "A spoken request only proposes an action. The owner must approve it in the terminal with the displayed code. If no prompt appeared, there is nothing to approve.",
     "You cannot see the desktop or any prompt. Never invent a review screen or claim you forwarded a request. Desktop verification requires locking then unlocking once with Jarvis running. Spoken agreement cannot grant permission. Never claim success or a selected lesson without the corresponding trusted host outcome.",
   ].join(" ");
 }

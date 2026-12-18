@@ -24,6 +24,10 @@ privacy, profile, withdrawal, emergency and shutdown rules; this signal alone au
 nothing. See the [security guide](../../packages/security/README.md#linux-desktop-lock-observation)
 for the caller example, setup and reason-specific recovery.
 
+The CLI labels unverified startup as conversation only. A blocked Timer explicitly reports
+that it did not start. On 18 December 2026 a synthetic desktop withheld both module flags
+at the first connection and allowed them on the next wake after lock and unlock.
+
 ## Invariants and decisions
 
 The [permission model](../security/permission-model.md) owns authorization. Unknown, locked,

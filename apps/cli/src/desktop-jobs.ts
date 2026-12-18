@@ -33,7 +33,7 @@ export class DesktopJobs {
     const reason = this.#observer.sample().reason;
     if (reason === "unlocked" && this.available()) return "Desktop verified. Type jobs help for private history.";
     if (reason === "starting" || reason === "verification_required" || reason === "locked" || reason === "changed") {
-      return "To use local modules and job history, lock and unlock this desktop once with Jarvis open. You can talk without unlocking modules.";
+      return "Conversation only. Local actions and job history are blocked. Lock and unlock this desktop with Jarvis open, then wait for “Desktop verified”.";
     }
     return "Local actions and job history are unavailable. A verified local graphical session and the Linux gjs lock helper are required. Check your desktop setup, then restart Jarvis; there is no override. Plain conversation remains available.";
   }

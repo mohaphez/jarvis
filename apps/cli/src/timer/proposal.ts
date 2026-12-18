@@ -1,3 +1,5 @@
+import { withoutJarvisAddress } from "../spoken-prefix.js";
+
 const ENGLISH_SMALL = [
   "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
   "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
@@ -58,9 +60,8 @@ export interface TimerProposal {
 export function parseTimerProposal(input: unknown): TimerProposal | null {
   const text = normalized(input);
   if (text === null) return null;
-  const whole = text.replace(/[.!?]$/, "").trim()
-    .replace(/^(?:great|okay|ok),? +/, "")
-    .replace(/^jarvis,? +/, "")
+  const request = text.replace(/[.!?]$/, "").trim().replace(/^(?:great|okay|ok),? +/, "");
+  const whole = withoutJarvisAddress(request)
     .replace(/^(?:please +|(?:could|can|would) you (?:please +)?)/, "");
   const english = /^(?:set(?: up)?|start) (?:(?:a|the) )?timer for (.+ (?:seconds?|minutes?|hours?))$/.exec(whole)
     ?? /^timer(?: for)? (.+)$/.exec(whole);

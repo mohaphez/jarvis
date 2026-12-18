@@ -97,8 +97,8 @@ export interface ConversationHostOptions extends VoiceUsageOptions {
   readonly clientAction?: ConversationActionHandler;
   /** Synchronously consume one completed live local turn for trusted owner review only. */
   readonly localProposal?: LocalProposalHandler;
-  /** Fixed installed capability guidance; no module text or execution authority. */
-  readonly localCapabilities?: LocalCapabilities;
+  /** Local capability guidance sampled at each connection; no module text or execution authority. */
+  readonly localCapabilities?: LocalCapabilities | (() => LocalCapabilities);
   readonly clock?: MonotonicClock;
 }
 
@@ -336,9 +336,6 @@ export class ConversationHost {
         readSecret: options.providers.credentials.reader(this.consent),
         clock,
         ...(options.providers.fetch === undefined ? {} : { fetch: options.providers.fetch }),
-        ...(this.#localProposal === undefined ? {} : {
-          localCapabilities: options.localCapabilities ?? { timer: false, coach: false },
-        }),
       };
       let nextAttempt = 0;
       providers = (destination) => {
@@ -348,6 +345,10 @@ export class ConversationHost {
         let attemptId = 0;
         const resolver = createVoiceProviderResolver({
           ...settings,
+          ...(this.#localProposal === undefined ? {} : {
+            localCapabilities: typeof options.localCapabilities === "function"
+              ? options.localCapabilities() : options.localCapabilities ?? { timer: false, coach: false },
+          }),
           ...(coach === undefined ? {} : { coach }),
           ...(this.#clientAction === undefined ? {} : {
             clientAction: (request) => {

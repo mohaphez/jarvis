@@ -30,6 +30,11 @@ user fragments; assistant output during local speech refuses the ambiguous turn.
 controls, session end and the bounded 60-second proposal deadline withdraw local UI. An
 independent countdown must retain its own grant and lifetime after approval.
 
+The CLI samples `localCapabilities` at each voice connection. Before desktop verification
+it advertises neither action, even with both modules installed. A later wake samples again.
+This only chooses fixed instructions. It sends no lock events, private job data or outcome
+to the voice model, and does not replace the per-request checks.
+
 Optional `localCapabilities` flags select fixed live-provider guidance for available Timer
 proposals from 1 second to 24 hours, including minutes and hours, and explicit English Coach
 requests under the selected run policy. Ordinary language help does not select Coach. No module
@@ -95,7 +100,7 @@ Translated forms accept ASCII numeric durations only.
 
 | Language | Exact forms |
 | --- | --- |
-| English | `Set a timer for one minute`, `Could you set timer for 1 minute`, `Okay, timer for 55 second`, `Start a two-hour timer`, `Timer 30`. Seconds, minutes and hours are whole units. |
+| English | `Set a timer for one minute`, `Hey Jarvis, could you set timer for one minute`, `Okay, timer for 55 second`, `Start a two-hour timer`, `Timer 30`. Seconds, minutes and hours are whole units. |
 | Spanish | `pon un temporizador de <number> segundo(s)`, `inicia un temporizador de <number> segundo(s)` |
 | French | `règle un minuteur de <number> seconde(s)`, `démarre un minuteur de <number> seconde(s)` |
 | German | `stelle einen timer auf <number> sekunde(n)`, `starte einen timer für <number> sekunde(n)` |
@@ -148,6 +153,13 @@ The trusted host must follow the [permission model](../security/permission-model
 Only fixed commentary reaches the provider. A losing identity cannot replace a pending call. Late completion cannot speak into a closed or later session. Abort, failure and either close path release the pending timer and ticket, clear input and revoke the call signal. Settlement also aborts that signal. Input is session memory only under the [retention rules](../security/privacy-and-retention.md); numeric diagnostics hold no transcript or host text. Capture and playback never wait for the host promise. Trusted host code must return promptly because JavaScript timers cannot interrupt synchronous code.
 
 ## Verification
+
+On 18 December 2026 the previous installed parser rejected “Hey Jarvis, could you set
+timer for one minute” but accepted the same request without “Hey”. Replaying that
+three-fragment turn in a disposable terminal with a synthetic provider and desktop
+refused before verification and started one real sandbox countdown after verification.
+“One minute” alone started nothing. The local sink received 18 start frames, then 30
+alarm frames after sleep and a saved result. No room audio or live route was used.
 
 PASS, synthetic direct local proposals, 17 December 2026. A disposable Node driver loaded
 the compiled conversation host, live resolver, signaling validation and live session with

@@ -165,7 +165,7 @@ export class TimerOwner {
     const origin = terminal.pause()?.conversation ?? null;
     if (mode === "hands-free" && (origin === null || proposalSignal?.aborted !== false)) return Promise.resolve({ status: "denied" });
     if (!this.#allowed() || !terminal.disclosable() || (this.#operation !== undefined && !this.#operation.finished)) {
-      terminal.line(!this.#allowed() ? this.#options.desktop.guidance() : "A Timer or question is already active. Nothing new was started.");
+      terminal.line(!this.#allowed() ? `Timer not started. ${this.#options.desktop.guidance()}` : "A Timer or question is already active. Nothing new was started.");
       return Promise.resolve({ status: "unavailable" });
     }
     const previous = this.#retire("revoked");

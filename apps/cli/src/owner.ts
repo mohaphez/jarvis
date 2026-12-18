@@ -41,6 +41,7 @@ import { moduleStorePath } from "./modules/store.js";
 import { coachAvailable, openReviewedCoach } from "./coach/source.js";
 import { offerStarterModules } from "./modules/starter.js";
 import { parseSpokenTimerProposal } from "./spoken-action.js";
+import { withoutJarvisAddress } from "./spoken-prefix.js";
 import { REVIEWED_TIMER } from "./timer/source.js";
 
 export interface RunOptions extends VoiceUsageOptions {
@@ -239,7 +240,10 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
         savedConnections: permissions.connections,
         authorizeWakeConversation: () => owner.authorizeWakeConversation(),
         checkIn: options.checkIn ?? false,
-        ...(desktop === undefined ? {} : { localCapabilities: capabilities, localProposal: owner.localProposal }),
+        ...(desktop === undefined ? {} : {
+          localCapabilities: () => desktop.available() ? capabilities : { timer: false, coach: false, handsFree: capabilities.handsFree === true },
+          localProposal: owner.localProposal,
+        }),
         ...(options.maxStarts === undefined ? {} : { maxStarts: options.maxStarts }),
         ...(options.maxSessionSeconds === undefined ? {} : { maxSessionSeconds: options.maxSessionSeconds }),
       });
@@ -566,8 +570,8 @@ class Owner {
 
   #moduleGuidance(): void {
     if (this.#desktop === undefined) return;
-    if (this.#capabilities.timer) this.#screen.line('Timer: say “Set a timer for one minute” or type timer 55. Range: 1 second to 24 hours.');
-    if (this.#capabilities.coach) this.#screen.line('English Coach: say “Start English Coach” or type coach while idle.');
+    if (this.#capabilities.timer) this.#screen.line('Timer after desktop verification: say “Set a timer for one minute” or type timer 55. Range: 1 second to 24 hours.');
+    if (this.#capabilities.coach) this.#screen.line('English Coach after desktop verification: say “Start English Coach” or type coach while idle.');
     if (this.#capabilities.timer || this.#capabilities.coach) {
       if (this.#handsFree) {
         this.#screen.line("Hands-free until quit: anyone near the microphone can use these voice commands on a verified, unlocked desktop.");
@@ -590,8 +594,8 @@ class Owner {
       return true;
     }
     if (!this.#capabilities.coach || input.length > 160 || /[\p{Cc}\p{Cf}]/u.test(input)) return false;
-    const phrase = input.trim().toLowerCase().replace(/ +/gu, " ");
-    if (!/^(?:jarvis,? )?(?:(?:can|could|would) you )?(?:please )?(?:start|use|select|switch to|open) (?:the )?english coach(?: (?:mode|session))?(?:,? please)?[.!?]?$/u.test(phrase)) return false;
+    const phrase = withoutJarvisAddress(input.trim().toLowerCase().replace(/ +/gu, " "));
+    if (!/^(?:(?:can|could|would) you )?(?:please )?(?:start|use|select|switch to|open) (?:the )?english coach(?: (?:mode|session))?(?:,? please)?[.!?]?$/u.test(phrase)) return false;
     this.#requestCoach({ session, signal });
     return true;
   };

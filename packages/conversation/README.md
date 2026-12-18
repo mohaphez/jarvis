@@ -59,7 +59,8 @@ const host = new ConversationHost({
 - `localProposal`: an optional synchronous callback for completed local-speech turns on live
   sessions. Return `true` only when an exact supported request was consumed for local review;
   return `false` for ordinary or unsupported input. See [local-only proposals](#local-only-proposals).
-- `localCapabilities`: fixed `{ timer: boolean, coach: boolean }` guidance for `localProposal`.
+- `localCapabilities`: `{ timer: boolean, coach: boolean, handsFree?: boolean }` or a synchronous
+  function returning these flags at each connection for `localProposal`.
   Both default to false. These flags describe available local review paths, never permission
   to run a module. They are ignored without a live local callback.
 - `maxStarts` and `maxSessionSeconds`: the [engine's run-local limits](../core/README.md).

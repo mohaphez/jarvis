@@ -12,6 +12,7 @@ question mark is optional.
 
 - `Set a timer for 30 seconds.`
 - `Could you set timer for 1 minute?`
+- `Hey Jarvis, could you set timer for one minute?`
 - `Start a timer for one second`
 - `Start a thirty-second timer`
 - `Set a forty-five-second timer`
@@ -34,7 +35,7 @@ fractions, mixed duration units, controls, mixed tokens, unsupported languages a
 fail. No translation or language mode exists here. Provider action text remains untrusted
 partial context even when its current text matches a complete form. Parsing cannot determine
 whether the provider has finished a turn. The [owner terminal](../../../../docs/typescript-cli.md#installed-timer-in-the-owner-terminal) requires
-complete client delegation and separate trusted owner approval. These functions
+a completed local speech turn and a separate run grant or exact approval. These functions
 grant nothing, make no request identity, retain no transcript and log nothing.
 
 ## Installed source and approval order

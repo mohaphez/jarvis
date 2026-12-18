@@ -35,7 +35,9 @@ for installation, local confirmations, retention, history and cancellation.
 With `--hands-free`, the run choice covers discovery, one exact countdown and alerts for
 each recognized spoken request. The pending grant stays bound to its original conversation.
 On 18 December 2026 a synthetic turn started a real three-second sandbox Timer without a
-prompt. Its result was saved and announced to a silent sink after sleep. Regular standby
+prompt. A second offline journey using “Hey Jarvis, could you set timer for one minute”
+confirmed a 60-second start only after desktop verification. Both results were saved and
+announced to a silent sink after sleep. Regular standby
 requested discovery and honored denial. The following prompt sequence describes the default.
 
 The state sequence is unavailable, explicit bounded discovery choice, verified reviewed
