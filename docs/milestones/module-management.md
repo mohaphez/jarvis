@@ -2,6 +2,20 @@
 
 M7 and M8 support library and terminal manager, checked December 17, 2026 with synthetic local modules on Linux and Node 22.22.3. The engine can author, pin, install and manage external module content through `@jarvis/modules` and `jarvis modules`. Home and Settings expose the same English manager in every locale. Installing a module starts no process and grants no runtime permission. The [owner terminal](background-work.md#production-owner-timer) separately checks permission to run the reviewed Timer in the local sandbox. There is no marketplace.
 
+## Hands-free verification
+
+Checked 18 December 2026. In Installed modules choose the exact installation, then
+Hands-free desktop verification. The [policy](../../apps/cli/src/modules/verification.ts)
+binds overrides to the reviewed module ID and digest. An action setting overrides the
+module setting, then the built-in default applies. See the [permission model](../security/permission-model.md).
+The next owner process reads the choices. Register additional supported actions here
+only when the owner can enforce them. Arbitrary installations cannot opt themselves in.
+
+In a disposable terminal, set Timer verification on at module level and off for
+`start_timer`. Both changes required confirmation. The action ran under a simulated
+unverified desktop, a detected lock stopped it, and malformed preferences returned no
+exception policy. Physical lock behavior remains unverified.
+
 ## Entry points and ownership
 
 - [`@jarvis/modules`](../../packages/modules/README.md) documents the public interface, `.jmod` artifact, pinned local catalog, content limits and executable authoring contract.

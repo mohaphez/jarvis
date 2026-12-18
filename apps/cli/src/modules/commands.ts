@@ -40,7 +40,7 @@ export async function modulesCommand(ports: CliPorts, args: readonly string[]): 
   if (values.help === true || command === "help") { MODULE_HELP.forEach((line) => { say(ports, line); }); return 0; }
   if (command === undefined) {
     if (!trustedTerminal(ports)) return terminalRefusal(ports);
-    return withModuleStore(ports, (store) => moduleMenu(ports, store));
+    return withModuleStore(ports, (store, profile) => moduleMenu(ports, store, profile));
   }
   const [first, second, third] = rest;
   if (command === "scaffold" && rest.length === 2 && localPath(first) && second !== undefined && values.name !== undefined && values.summary !== undefined) {

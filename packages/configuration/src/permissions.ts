@@ -19,7 +19,7 @@ const DUPLICATE_CONNECTION = "duplicate_connection";
  * endpoint environment and model, for the voice role only. A reasoning model, a tool or any
  * other route can never be saved here.
  */
-const connection = z.strictObject({ role: z.literal("voice"), ...selection.shape });
+export const voiceDestination = z.strictObject({ role: z.literal("voice"), ...selection.shape });
 
 /**
  * What this user allowed Jarvis to do on this computer without asking again ("always").
@@ -38,7 +38,7 @@ const permissionsSchema = z.strictObject({
   wake: z.boolean().default(false),
   /** Exact hosted voice destinations a conversation may connect to without asking. */
   connections: z
-    .array(connection)
+    .array(voiceDestination)
     .max(MAX_SAVED_CONNECTIONS)
     .default([])
     .refine((entries) => entries.every((entry, index) => entries.findIndex((other) => sameDestination(other, entry)) === index), {

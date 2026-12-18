@@ -38,6 +38,9 @@ import { Screen, type CheckInCue } from "./screen.js";
 import { limitLine } from "./usage.js";
 import { DesktopJobs } from "./desktop-jobs.js";
 import { moduleStorePath } from "./modules/store.js";
+import { verificationPolicy } from "./modules/verification.js";
+import { ConversationMemory } from "./memory/conversations.js";
+import { memoryData } from "./memory/review.js";
 import { coachAvailable, openReviewedCoach } from "./coach/source.js";
 import { offerStarterModules } from "./modules/starter.js";
 import { parseSpokenTimerProposal } from "./spoken-action.js";
@@ -81,6 +84,7 @@ interface PendingUsageRead {
 type SpokenOrigin = Pick<Parameters<LocalProposalHandler>[0], "session" | "signal">;
 
 interface CoachRequest {
+  readonly handsFree: boolean;
   origin: SpokenOrigin | undefined;
   readonly abort: AbortController;
   readonly expiresAt: number;
@@ -179,13 +183,18 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
     let desktop: DesktopJobs | undefined;
     if (ports.jobs === undefined && ports.desktopLock !== undefined && ports.stdout.privateTerminal) {
       try {
-        desktop = new DesktopJobs(ports.desktopLock(), () => input.interactive && !input.closed && ports.stdout.privateTerminal);
+        const verification = options.handsFree === true && options.standby ? await verificationPolicy(location.file) : undefined;
+        if (verification === null) ports.stderr.line("Invalid verification settings. All actions require desktop verification.");
+        desktop = new DesktopJobs(ports.desktopLock(), () => input.interactive && !input.closed && ports.stdout.privateTerminal, verification ?? undefined);
       } catch {
         ports.stderr.line("Local desktop observation could not start. Local actions stay off; plain conversation remains available.");
       }
     }
     const checkInCue: CheckInCue = source.kind === "linux" && wake.mode === "hey-jarvis" ? "local-hands-free" : "terminal-bell";
+    const memory = ports.stdout.privateTerminal && ports.jobs === undefined
+      ? await ConversationMemory.open(location.file, destination, (text) => { ports.stderr.line(text); }) : undefined;
     const owner = new Owner(ports, input, {
+      memory,
       voice: profile.voice,
       wakeAvailable: wake.mode !== "manual",
       handsFree: options.handsFree === true && options.standby && desktop !== undefined,
@@ -240,14 +249,20 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
         savedConnections: permissions.connections,
         authorizeWakeConversation: () => owner.authorizeWakeConversation(),
         checkIn: options.checkIn ?? false,
-        ...(desktop === undefined ? {} : {
-          localCapabilities: () => desktop.available() ? capabilities : { timer: false, coach: false, handsFree: capabilities.handsFree === true },
+        ...(desktop === undefined && memory === undefined ? {} : {
+          localCapabilities: () => ({
+            ...memory?.context(),
+            timer: capabilities.timer && desktop?.allowsVoice("timer") === true,
+            coach: capabilities.coach && desktop?.allowsVoice("coach") === true,
+            handsFree: capabilities.handsFree === true,
+          }),
           localProposal: owner.localProposal,
         }),
         ...(options.maxStarts === undefined ? {} : { maxStarts: options.maxStarts }),
         ...(options.maxSessionSeconds === undefined ? {} : { maxSessionSeconds: options.maxSessionSeconds }),
       });
       host.subscribe((event) => {
+        memory?.receive(event);
         if (event.type !== "state") {
           // Turn facts for a pending notice; the display loop offers the pause afterwards.
           owner.turnChanged();
@@ -271,6 +286,7 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
     } catch (error) {
       ports.stderr.line(error instanceof VoiceError ? VOICE_ERROR_TEXT[error.code] : "Jarvis could not start its voice host.");
       await owner.closeJobs();
+      memory?.close();
       await desktop?.close();
       return 1;
     }
@@ -278,6 +294,7 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
     finally {
       pendingCoach = owner.pendingCoach;
       await owner.closeJobs();
+      memory?.close();
       await desktop?.close();
     }
   } finally {
@@ -331,6 +348,7 @@ class Owner {
   readonly #voice: ProviderSelection;
   readonly #wakeAvailable: boolean;
   readonly #handsFree: boolean;
+  readonly #memory: ConversationMemory | undefined;
   readonly #permissions: PermissionStore;
   readonly #jobs: OwnerJobs;
   readonly #protectedJobs: boolean;
@@ -364,6 +382,7 @@ class Owner {
       readonly voice: ProviderSelection;
       readonly wakeAvailable: boolean;
       readonly handsFree: boolean;
+      readonly memory: ConversationMemory | undefined;
       readonly permissions: PermissionStore;
       readonly checkInCue: CheckInCue;
       readonly jobs: OwnerJobsOptions;
@@ -374,6 +393,7 @@ class Owner {
     this.#voice = options.voice;
     this.#wakeAvailable = options.wakeAvailable;
     this.#handsFree = options.handsFree;
+    this.#memory = options.memory;
     this.#permissions = options.permissions;
     this.#protectedJobs = options.jobs.desktop !== undefined && options.jobs.host === undefined;
     this.#desktop = options.jobs.desktop;
@@ -425,6 +445,9 @@ class Owner {
     const removeSignals = this.#watchProcess();
     this.#screen.line(`Jarvis is running with ${routeLabel(this.#voice)}.`);
     this.#screen.line(limitLine(host.usage()));
+    if (this.#memory !== undefined) this.#screen.line(this.#memory.sharing
+      ? `Conversation memory on. Text saved locally. Relevant excerpts shared with ${routeLabel(this.#voice)}. Manage with jarvis conversations.`
+      : "Conversation memory on. Text saved locally only. Manage with jarvis conversations.");
     this.#screen.line(standby
       ? "Wait for the ready tone, then say “Hey Jarvis”. Wait for the connected sound before speaking."
       : "Press Enter to talk. For wake listening and sounds, restart with jarvis run --standby.");
@@ -570,11 +593,16 @@ class Owner {
 
   #moduleGuidance(): void {
     if (this.#desktop === undefined) return;
-    if (this.#capabilities.timer) this.#screen.line('Timer after desktop verification: say “Set a timer for one minute” or type timer 55. Range: 1 second to 24 hours.');
-    if (this.#capabilities.coach) this.#screen.line('English Coach after desktop verification: say “Start English Coach” or type coach while idle.');
+    const desktop = this.#desktop.authority;
+    if (this.#capabilities.timer) this.#screen.line(desktop.requiresVerification("timer")
+      ? 'Timer requires desktop verification. Say “Set a timer for one minute” or type timer 55.'
+      : 'Say “Set a timer for one minute”. Voice Timer needs no desktop verification.');
+    if (this.#capabilities.coach) this.#screen.line(desktop.requiresVerification("coach")
+      ? 'English Coach requires desktop verification. Say “Start English Coach” or type coach while idle.'
+      : 'Say “Start English Coach”. Voice Coach needs no desktop verification.');
     if (this.#capabilities.timer || this.#capabilities.coach) {
       if (this.#handsFree) {
-        this.#screen.line("Hands-free until quit: anyone near the microphone can use these voice commands on a verified, unlocked desktop.");
+        this.#screen.line("Hands-free until quit. Anyone nearby can request enabled voice actions. A detected lock stops them.");
         if (this.#capabilities.timer) this.#screen.line("Timers include a start sound and an alarm. Keep Jarvis running.");
         if (this.#capabilities.coach) this.#screen.line(`Coach sends lesson instructions to ${routeLabel(this.#voice)} for one new conversation. Charges may apply.`);
       } else this.#screen.line("Review requests here in the terminal. Restart with jarvis run --hands-free to allow these voice commands without codes.");
@@ -588,9 +616,15 @@ class Owner {
   readonly localProposal: LocalProposalHandler = ({ session, input, signal }) => {
     const status = this.#host?.status();
     if (signal.aborted || status?.session !== session || status.state !== "active" || !this.#jobsDisclosable()) return false;
+    const recall = this.#memory?.recall(input, signal);
+    if (recall !== undefined) {
+      if (recall === null) this.#screen.line("No matching saved conversation.");
+      else this.#screen.showPrivate([`Conversation · ${recall.day} · ${recall.category}`, memoryData((recall.request || recall.title).slice(0, 500))]);
+      return true;
+    }
     const timer = parseSpokenTimerProposal(input);
     if (timer !== null && this.#capabilities.timer) {
-      this.#jobs.localProposal(timer.seconds, signal, this.#handsFree ? "hands-free" : "review");
+      this.#jobs.localProposal(timer.seconds, signal, this.#handsFree ? "hands-free" : "review", this.#memory?.timerOutcome(session));
       return true;
     }
     if (!this.#capabilities.coach || input.length > 160 || /[\p{Cc}\p{Cf}]/u.test(input)) return false;
@@ -743,7 +777,8 @@ class Owner {
     const status = this.#host?.status();
     return this.#coach === request && !request.abort.signal.aborted && Date.now() < request.expiresAt &&
       !this.#stopping && this.#input.interactive && !this.#input.closed && this.#ports.stdout.privateTerminal &&
-      this.#desktop?.authority.available() === true && status !== undefined && !status.shutDown && !status.muted &&
+      this.#desktop !== undefined && (request.handsFree ? this.#desktop.authority.allowsVoice("coach") : this.#desktop.authority.available()) &&
+      status !== undefined && !status.shutDown && !status.muted &&
       (request.claiming || (request.origin !== undefined
         ? !request.origin.signal.aborted && status.state === "active" && status.session === request.origin.session
         : request.session === undefined
@@ -763,7 +798,8 @@ class Owner {
   #requestCoach(origin?: SpokenOrigin): void {
     const host = this.#host;
     const desktop = this.#desktop;
-    if (desktop?.authority.available() !== true) {
+    const handsFree = this.#handsFree && origin !== undefined;
+    if (desktop === undefined || !(handsFree ? desktop.authority.allowsVoice("coach") : desktop.authority.available())) {
       this.#screen.line(desktop?.authority.guidance() ?? "Coach needs a verified local graphical desktop and private terminal. Check the Linux gjs lock helper and restart Jarvis; there is no override.");
       return;
     }
@@ -774,7 +810,7 @@ class Owner {
       this.#screen.line("Coach needs an idle, unmuted owner with remaining voice starts and no pending question. Review status and usage, then try again.");
       return;
     }
-    const request: CoachRequest = { origin, abort: new AbortController(), expiresAt: Date.now() + 120_000,
+    const request: CoachRequest = { origin, handsFree, abort: new AbortController(), expiresAt: Date.now() + 120_000,
       approved: false, claiming: false, session: undefined, selection: undefined, dispose: () => undefined };
     this.#coach = request;
     const changed = (): void => { if (this.#coach === request && !this.#coachCurrent(request)) this.#retireCoach(); };
@@ -796,13 +832,13 @@ class Owner {
   async #prepareCoach(host: ConversationHost, request: CoachRequest, storePath: string): Promise<void> {
     if (!this.#coachCurrent(request)) return;
     const destination: ProviderDestination = Object.freeze({ role: "voice", ...this.#voice });
-    const approved = (this.#handsFree && request.origin !== undefined) || await this.#askJob({
+    const approved = request.handsFree || await this.#askJob({
       lines: [request.origin === undefined ? "Start one English Coach practice conversation?" : "End this conversation and start one English Coach practice conversation?",
         `Module: ${REVIEWED_COACH.id}`, `Version: ${REVIEWED_COACH.version}`, `Artifact SHA-256: ${REVIEWED_COACH.sha256}`,
         `Destination: ${destination.role} / ${routeLabel(destination)}`,
         "The reviewed teaching instructions and normal voice session data will be sent to this exact destination. Provider charges may apply.",
         "This choice covers one session, at most 120 seconds including preparation and approval. Ordinary shorter limits still apply.",
-        "Memory is not read or saved. This gives no action permission, lesson consent or future Coach default.",
+        "Your current conversation memory settings apply. This grants no future Coach default.",
         "Microphone permission and hosted connection permission apply separately, including their ordinary saved policies. Neither approves Coach.",
         "Stop, mute, quit, desktop lock or withdrawal cancels this practice. Data already sent cannot be recalled."],
       prompt: "", word: "coach", accepted: "Coach selected once. Installation verification and ordinary voice permissions still apply.",

@@ -7,19 +7,18 @@
 ## What it does and does not do
 
 - Jarvis talks. It answers questions, keeps track of the current conversation for follow-ups and helps with language questions.
-- The optional [English Coach](#english-coach) adds reviewed practice instructions to one voice conversation. It neither reads nor saves lesson history.
-- The [installed Timer](#installed-timer-in-the-owner-terminal) can run once with exact local permission and verified desktop observation, then retain a private result after voice closes. It is the only production module tool. Jarvis cannot browse the web, sign in to or read any account, or remember earlier conversations. The [module manager](#external-modules) installs and configures local artifacts and launches nothing itself.
+- The optional [English Coach](#english-coach) adds reviewed practice instructions to one voice conversation. Your conversation memory settings also apply to practice sessions.
+- The [installed Timer](#installed-timer-in-the-owner-terminal) can run with local permission and retain a private result after voice closes. It is the only production module tool. Jarvis cannot browse or access accounts. The [module manager](#external-modules) installs and configures local artifacts and launches nothing itself.
 - Local microphone use, wake standby and each exact hosted destination have separate permission questions. Choose `once`, `process` (until Jarvis stops), `always` for that one scope, or `deny`. Legacy `yes` remains temporary. Only `always` is saved, and saved choices can be inspected and revoked.
-- Conversation text is shown in the terminal only when standard output is a terminal. It is never written to a file, pipe or log, and Jarvis keeps no recording.
+- Conversation text is shown in the terminal only when standard output is a terminal. Local transcript storage is opt-in. Jarvis keeps no audio recording.
 
 ## Hands-free voice actions
 
 With [wake files](#standby) installed, run `jarvis run --hands-free`. This enables standby
 and authorizes the following spoken requests for this run. Anyone the microphone picks up
-can make them. Only when the terminal asks, choose **Lock Screen** on your computer (usually Super+L).
-Wait three seconds on the lock screen, sign back in and wait for “Desktop verified”.
-If the desktop check fails, locking again cannot fix that run. Type `help` for the current status.
-“Standby ready” means wake listening works, not that modules can run. Say “Hey Jarvis”,
+can make them. Voice Timer works by default even if Linux cannot verify this terminal.
+A detected lock stops work. If the detector fails, Jarvis cannot see new locks.
+At “Standby ready”, say “Hey Jarvis”,
 wait for the connection sound and then give the request. Repeating “Hey Jarvis” at the
 start of a connected English command is fine.
 
@@ -32,6 +31,38 @@ start of a connected English command is fine.
 After sleep or inactivity, wait for the ready sound and say “Hey Jarvis” again. Quit to
 end hands-free access. Use `jarvis run --standby` instead to require a code for each request.
 Typed commands still need review in either mode. This is local wake listening, not remote access.
+
+### Change desktop verification
+
+Quit Jarvis and run `jarvis modules`. Choose Installed modules → select Timer or English Coach →
+Hands-free desktop verification. Choose the module default or one action, then On, Off or
+Reset and confirm. An action overrides the module. The shipped defaults are off for Timer
+and on for Coach. Choices follow the exact package digest. Protected actions need a working
+desktop observer. Only when prompted, lock the screen for three seconds and sign back in.
+Repeating a screen lock cannot repair a failed observer.
+
+## Conversation memory
+
+Quit Jarvis and open `jarvis conversations` or Home → Conversations. Saving starts off.
+Choose **Save future conversations locally** for local history alone, or **Set up spoken
+recall** to save text and let the selected voice model use excerpts. The next run shows
+which option is active. Each conversation with transcript text becomes a dated, titled
+session with categories and time-stamped turns. Search titles and text by topic, category,
+`yesterday`, `last week`, `one week ago`, `7 days ago` or a date like `2026-12-10`.
+Select a session to read it, see related sessions in its thread, or delete it.
+
+With spoken recall enabled, try “What was my last request?” on the next wake. For an older
+session say “Continue our conversation about Mercury one week ago”. A recognized match
+links the current conversation to that thread. The model receives a short recent exchange
+at connection. A live search also needs the model to request the lookup. If it misses,
+wake again for the selected context or use the terminal search. Recall never repeats an action.
+
+The unencrypted archive includes both sides of future conversations, including Coach, and
+local events for spoken Timers. It keeps text until deleted. No audio is stored. Sharing
+covers only matching sessions on the approved provider, environment and model. Anyone
+nearby may hear recalled text. Turn off spoken recall to keep saving locally, or stop saving
+to disable both. Existing records remain until deleted. Backups and provider copies can
+outlive local deletion. A crash before session end can lose that session.
 
 ## Private reviewed memory
 
@@ -83,7 +114,7 @@ memory](milestones/reviewed-memory.md) for verified scope and remaining M4 relea
 - A Secret Service keyring (GNOME Keyring, KWallet or compatible) and libsecret's `secret-tool` at `/usr/bin/secret-tool`, in a session with `DBUS_SESSION_BUS_ADDRESS`. Without them Jarvis cannot store or read a key. There is no plaintext fallback.
 - An API key for the provider you select: OpenCode for the `opencode / hosted` routes, or OpenAI for the `openai / direct` routes. Conversations may be billed by that provider. Jarvis shows no confirmed cost. Optional start and duration limits are local controls, not a monetary budget.
 - Optional, for "Hey Jarvis" standby: the three approved openWakeWord model files in one directory you own. See [Wake model files](../packages/voice/README.md#wake-model-files) for names, digests and licenses. Jarvis does not download them.
-- Timer, private job history and English Coach require Linux `gjs` at `/usr/bin/gjs`, a supported local graphical session and one observed lock/unlock cycle in the owner process. Timer execution also needs the Linux module sandbox. Ordinary conversation needs none of these local-action permissions.
+- Typed actions, private job history and voice actions with verification on require Linux `gjs` at `/usr/bin/gjs`, a supported local graphical session and one observed lock/unlock cycle in the owner process. Timer execution also needs the Linux module sandbox. Ordinary conversation needs none of these local-action permissions.
 
 ## Build
 
@@ -455,7 +486,7 @@ from the independently reviewed pinned artifact, enabled and approved for its ex
 `timer` capability using starter setup or the [module commands](#external-modules). Configuration grants no permission
 to execute it. Other modules are not execution choices here.
 
-Local actions and private job history start denied. Keep Jarvis open, lock and unlock your
+Typed actions and private job history start denied. Keep Jarvis open, lock and unlock your
 local graphical desktop once to establish the observer. The Linux `gjs` helper and a supported
 local session are required. Missing, stale, changed or failed observations deny access; there
 is no override. Plain conversation remains usable. Restart Jarvis after an observer failure.

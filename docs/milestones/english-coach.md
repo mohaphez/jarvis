@@ -10,7 +10,7 @@ quality and actual provider support are NOT VERIFIED. This does not pass the
 [M8 tutor or M11 release gates](../DEFINITION_OF_DONE.md).
 
 The skill is an external artifact, not bundled engine instructions. There is no learning
-website, account, persistent progress, memory or second inference call. The engine and
+website, account, skill-owned progress store or second inference call. The engine and
 terminal remain English. Spoken explanations and language switches depend on the selected
 model's support, with no special language mode.
 
@@ -28,9 +28,10 @@ reviewed artifact. `jarvis modules status english-coach` shows its installed ide
 Installation and enablement alone never approve a practice conversation.
 
 Coach requires the current private terminal, an unmuted owner, remaining voice starts
-and the process's existing [verified desktop observation](desktop-lock.md). Lock and unlock
-the graphical desktop once while Jarvis remains open. Unsupported or stale observation
-refuses practice without changing ordinary conversation availability. There is no override.
+and, by default, [verified desktop observation](desktop-lock.md). Only a spoken hands-free
+switch can use the [module or action override](module-management.md#hands-free-verification).
+With a missing login session the default policy denied Coach while allowing voice Timer
+in the 18 December 2026 offline run. Live switching remains unverified.
 
 `--hands-free` authorizes only the spoken switch without a code. On 18 December 2026,
 synthetic speech switched the ordinary session to one verified 3,571-character Coach
@@ -120,8 +121,9 @@ store changes. The owner must retain the existing single-profile lease disciplin
 
 Only the verified skill reaches the provider, once, within explicit untrusted teaching-data
 delimiters. Original plain or client-action constraints and language guidance remain intact.
-Skill text grants no tools, execution, memory or account access. No summaries, descriptions,
-settings or history are added. Diagnostics contain no skill text, credentials or paths.
+Skill text grants no tools, execution, memory or account access. The host's separate
+[conversation archive](reviewed-memory.md#conversation-archive) choices apply to lessons,
+including route-bound recall. The skill itself supplies no prior history. Diagnostics contain no skill text, credentials or paths.
 After signaling, withdrawal ends the local session; it cannot recall data already sent.
 Ordinary conversations perform no module reads.
 

@@ -15,8 +15,9 @@ allows access. Setup explains the separate [hands-free launch](../typescript-cli
 Neither setup nor the Settings standby choice enables hands-free actions.
 
 This is the terminal portion of [M6](../DEFINITION_OF_DONE.md#m6-desktop), not completion of
-that gate. There is no tray, device readiness guarantee, monetary estimate, new module,
-memory control or installer in this change. Settings can request wake options and limits
+that gate. Home also opens the [Conversations menu](reviewed-memory.md#conversation-archive).
+On 18 December 2026 a disposable terminal exercised its direct command for opt-in,
+search, thread display, deletion and sharing withdrawal. Settings can request wake options and limits
 for one reviewed run during the current menu visit. Conversation can use languages the selected model actually
 supports. That does not expand the exact local spoken-control matcher or grant permission.
 

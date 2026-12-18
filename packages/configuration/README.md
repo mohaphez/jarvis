@@ -3,6 +3,11 @@
 Validated profiles, permission choices and input preferences. Public pure contracts come from
 the package root; Node private-file operations come from `@jarvis/configuration/files`.
 
+The CLI uses `readPreferenceFile` and `writePreferenceFile` for owner-only verification
+and conversation settings beside the profile (16 KiB each). The shared `voiceDestination`
+schema validates exact voice consent. `conversationDatabasePath` prepares a private
+directory and owner-only SQLite file under the profile lease.
+
 ## Independent job checkpoint files
 
 `independentCheckpointPath(profilePath)` derives the fixed sibling

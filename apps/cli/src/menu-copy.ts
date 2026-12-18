@@ -3,6 +3,8 @@ export const MENU_COPY = {
   settings: "Settings",
   modules: "Modules",
   memory: "Memory",
+  conversations: "Conversations",
+  conversationsHelp: "Manage automatic conversation memory and search saved transcripts by date, category or topic.",
   memoryHelp: "Review your local notes in a separate private visit. Access starts off every time. Selecting Memory grants no access and never starts recording, a lesson, sharing or automatic recall.",
   modulesHelp: "Browse local catalogs and manage exact installed versions. Install, enable and capability approval are separate choices. No module is launched and no provider or tool permission is granted.",
   first: "First setup: choose a voice model. No key or permission is needed to choose.",

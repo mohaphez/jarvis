@@ -11,14 +11,14 @@ export function moduleStorePath(location: ProfileLocation): string {
   return join(dirname(location.file), "modules");
 }
 
-export async function withModuleStore(ports: CliPorts, use: (store: ModuleStore) => number | Promise<number>): Promise<number> {
+export async function withModuleStore(ports: CliPorts, use: (store: ModuleStore, profile: string) => number | Promise<number>): Promise<number> {
   const location = await locateProfile(ports.environment);
   if (!location.ok) { say(ports, location.message); return 1; }
   const result = await whileOwned(location, async () => {
     const profile = await readProfile(location.file);
     if (!profile.ok) { say(ports, profile.message); return 1; }
     const opened = await ModuleStore.open(moduleStorePath(location));
-    return opened.ok ? use(opened.value) : moduleFailure(ports, opened.error.code);
+    return opened.ok ? use(opened.value, location.file) : moduleFailure(ports, opened.error.code);
   });
   if (typeof result === "number") return result;
   say(ports, result.message);

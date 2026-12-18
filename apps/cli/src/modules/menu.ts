@@ -6,12 +6,13 @@ import { type MenuItem, pickMenu } from "../menu-view.js";
 import type { CliPorts } from "../ports.js";
 import { changeModule } from "./actions.js";
 import { isSha256 } from "./input.js";
+import { verificationMenu } from "./verification.js";
 import { describeInstalled, describeManifest, identity, moduleFailure, MODULE_HELP, say } from "./view.js";
 
 const signal = (): AbortSignal => AbortSignal.timeout(120_000);
 const item = (id: string, label: string, help = label): MenuItem => ({ id, label, help });
 
-export async function moduleMenu(ports: CliPorts, store: ModuleStore): Promise<number> {
+export async function moduleMenu(ports: CliPorts, store: ModuleStore, profile: string): Promise<number> {
   const input = ports.stdin();
   say(ports, MENU_COPY.modulesHelp);
   while (!input.closed) {
@@ -23,7 +24,7 @@ export async function moduleMenu(ports: CliPorts, store: ModuleStore): Promise<n
     ]);
     if (selected === undefined) return 0;
     if (selected === "help") MODULE_HELP.forEach((line) => { say(ports, line); });
-    else if (selected === "installed") await installedMenu(ports, store);
+    else if (selected === "installed") await installedMenu(ports, store, profile);
     else if (selected === "file") await fileInstall(ports, store, "install");
     else {
       const path = await ask(ports, "Absolute local catalog file (blank cancels):");
@@ -62,7 +63,7 @@ export async function browseCatalog(ports: CliPorts, store: ModuleStore, catalog
   return changeModule(ports, store, { kind, request: resolved.value, catalogFile: file });
 }
 
-async function installedMenu(ports: CliPorts, store: ModuleStore): Promise<void> {
+async function installedMenu(ports: CliPorts, store: ModuleStore, profile: string): Promise<void> {
   const refreshed = await store.refresh();
   if (!refreshed.ok) { moduleFailure(ports, refreshed.error.code); return; }
   const entries = store.list();
@@ -76,7 +77,9 @@ async function installedMenu(ports: CliPorts, store: ModuleStore): Promise<void>
     item("approve", "Approve one requested capability", "Bound to the displayed id, version and full artifact digest. Still no runtime permission."),
     item("revoke", "Revoke one capability approval"), item("disable", "Disable"),
     item("update", "Update from pinned local file"), item("rollback", "Roll back from pinned local file"), item("remove", "Remove installation"),
+    item("verification", "Hands-free desktop verification", "Change the module default or override one voice action."),
   ]);
+  if (kind === "verification") return verificationMenu(ports, profile, entry);
   if (kind === "update" || kind === "rollback") { await fileInstall(ports, store, kind, entry); return; }
   if (kind !== "enable" && kind !== "disable" && kind !== "remove" && kind !== "approve" && kind !== "revoke") return;
   const pin: ArtifactPin = { module: entry.id, version: entry.version, sha256: entry.sha256 };

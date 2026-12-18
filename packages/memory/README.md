@@ -8,6 +8,10 @@ uses this library after explicit opt-in and desktop verification. Access ends wh
 closes or the desktop locks. Voice conversations and provider requests do not use the vault.
 The library never calls a provider, speaks, records audio or captures transcripts.
 
+The separate [ConversationArchive](src/conversations.ts) stores opted-in dated sessions,
+turns, thread links and local Timer events in SQLite. The caller owns consent and the
+profile lease. See [Conversations](../../docs/typescript-cli.md#conversation-memory).
+
 Feature record: [Reviewed memory](../../docs/milestones/reviewed-memory.md).
 
 ## Use

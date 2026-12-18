@@ -12,15 +12,15 @@ Existing injected hosts, the [offline example](../typescript-cli.md#offline-tool
 [offline worker double](#offline-worker-double) and [session tool preference](#preferring-a-tool-over-reasoning)
 retain their contracts. The [session runner](../../packages/agents/src/jobs.ts) still forgets
 work on session end. Production has no general tool picker, external worker, private spoken
-result or memory integration.
+result or general job-history sharing. The [conversation archive](reviewed-memory.md#conversation-archive) can record local spoken Timer events.
 
 ## Production owner Timer
 
 The [owner terminal](../../apps/cli/src/owner.ts) composes one process-owned
 [`DesktopJobs`](../../apps/cli/src/desktop-jobs.ts) policy from `observeDesktopLock`,
 its current private terminal and its profile ownership lifetime. It starts denied, subscribes
-before trust, and requires a fresh literal unlocked sample after a corroborated lock/unlock
-cycle. Missing helpers, unsupported sessions, stale samples, lock and observer failure
+before trust, and requires a fresh unlocked sample after a corroborated lock/unlock
+cycle for typed requests and history. Hands-free speech uses the [action policy](module-management.md#hands-free-verification). Missing helpers, unsupported sessions, stale samples, lock and observer failure
 withdraw pending questions and output authority synchronously. Sources and checkpoint
 writers drain before the profile owner releases. Plain voice does not depend on local execution.
 
@@ -34,7 +34,10 @@ for installation, local confirmations, retention, history and cancellation.
 
 With `--hands-free`, the run choice covers discovery, one exact countdown and alerts for
 each recognized spoken request. The pending grant stays bound to its original conversation.
-On 18 December 2026 a synthetic turn started a real three-second sandbox Timer without a
+On 18 December 2026, with a missing login session and verification off, a real sandbox
+countdown triggered one start cue and one alarm at a silent sink about 60 seconds apart.
+Reopening the disposable conversation archive returned both events with their original
+request. The typed Timer and history stayed blocked. With verification required a synthetic turn started a real three-second sandbox Timer without a
 prompt. A second offline journey using “Hey Jarvis, could you set timer for one minute”
 confirmed a 60-second start only after desktop verification. Both results were saved and
 announced to a silent sink after sleep. Regular standby
@@ -667,7 +670,7 @@ Keep three lifetimes separate. A voice session owns the live connection and temp
 | Voice engine | Standby or disarmed → connecting → active → revoking → rest. Mute takes priority. | A completion event cannot open a hosted session or restore capture. |
 | Job runner | Queued → awaiting approval if needed → running → succeeded, failed, cancelled or timed out. Reconcile uncertain external outcomes before retry. | Require a separate local job grant, fixed deadline and resource budget to continue after sleep. Session work still ends with its session. |
 | Local inbox | Pending → claimed → delivered, deferred or expired. Keep notification state distinct from job success. | Check profile, current grants and privacy at delivery. Deduplicate by job and result version. Do not replay an uncertain announcement automatically. |
-| Optional memory | Proposed → reviewed and saved → edited, expired or forgotten. | No automatic archive of requests, transcripts or results. Private sessions bypass retrieval, drafts and writes. |
+| Optional memory | Proposed → reviewed and saved → edited, expired or forgotten. | Reviewed notes are separate from opt-in conversation archiving. Private sessions bypass retrieval, drafts and writes. |
 
 For durable work, require explicit retention choices before accepting the job. The current local library stores the minimum format above; it stores no inputs or reusable grant reference. Future external adapters must freeze their additional approved identities without retaining credentials or conversation content. If retention is declined, refuse independent execution; a host may separately offer session-bound work through the existing runner.
 

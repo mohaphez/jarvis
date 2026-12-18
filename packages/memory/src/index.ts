@@ -23,3 +23,4 @@ export {
   type MemorySourceKind,
 } from "./summary.js";
 export type { VaultFileError } from "./files.js";
+export { ConversationArchive, type ConversationRecord, type ConversationTurn } from "./conversations.js";

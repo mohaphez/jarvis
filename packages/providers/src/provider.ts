@@ -1,4 +1,4 @@
-import type { ProviderDestination } from "@jarvis/configuration";
+import { sameDestination, type ProviderDestination } from "@jarvis/configuration";
 import {
   type MonotonicClock,
   SESSION_BOUNDS,
@@ -13,7 +13,7 @@ import type { ClientActionHandler } from "./client-action.js";
 import { claimCoachConnection, type CoachConnection, currentCoach, reviewedCoachGuidance } from "./coach.js";
 import {
   CLIENT_ACTION_INSTRUCTIONS, coachInstructions, CONVERSATION_INSTRUCTIONS,
-  type LocalCapabilities, localConversationInstructions,
+  type LocalCapabilities, localConversationInstructions, withConversationMemory,
 } from "./instructions.js";
 import { type DiagnosticsSink, LiveSession } from "./live-session.js";
 import { PeerProcess } from "./peer-process.js";
@@ -74,6 +74,8 @@ export function createVoiceProviderResolver(options: VoiceProviderOptions): Voic
   };
   return (destination) => {
     const resolved = resolveRoute(destination);
+    const memory = settings.localCapabilities?.memory;
+    if (memory !== undefined && !sameDestination(memory.destination, destination)) return undefined;
     return resolved === undefined ? undefined : new LiveVoiceProvider(resolved, settings);
   };
 }
@@ -139,7 +141,10 @@ export class LiveVoiceProvider implements VoiceProvider {
     try {
       if (coach !== undefined && !claimCoachConnection(coach, request.destination)) throw new Error("Coach unavailable");
       check();
-      const original = this.#settings.instructions;
+      const memory = this.#settings.localCapabilities?.memory;
+      if (memory !== undefined && !sameDestination(memory.destination, request.destination)) throw new Error("conversation_destination_changed");
+      const original = memory === undefined ? this.#settings.instructions :
+        withConversationMemory(this.#settings.instructions, memory.previous);
       if (coach !== undefined) {
         reviewedCoachGuidance(await guard(coach.readGuidance(attempt.signal), attempt.signal));
         check();

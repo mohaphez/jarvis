@@ -8,8 +8,36 @@ memory. [`@jarvis/memory`](../../packages/memory/README.md) is a library with a 
 example. `jarvis memory`, Home > Memory and Settings > Access and permissions > Memory open an
 English terminal visit. Access starts off every time. Opt-in is for that visit only and is
 not stored in the profile. Conversation hosts, provider context and spoken recall do not use
-the vault. Export, sharing with a provider and memory of tutoring
-lessons are not implemented.
+the vault. Export remains unavailable.
+
+## Conversation archive
+
+M4, checked 18 December 2026 on Linux with Node 22.22.3. The separate
+[Conversations menu and voice listener](../../apps/cli/src/memory/conversations.ts)
+use [ConversationArchive](../../packages/memory/src/conversations.ts) under exclusive
+profile ownership. Both saving and spoken recall start off. See the [CLI guide](../typescript-cli.md#conversation-memory)
+for English recall phrases, scope and deletion, and [retention rules](../security/privacy-and-retention.md)
+for disclosure. No old transcripts are imported. Titles come from user text and categories
+from local keyword rules. Search uses word prefixes, not semantic similarity.
+
+The SQLite transaction saves each dated session, its turns and FTS5 entry. A local event
+can append to the originating turn after voice closes. A matching spoken search associates
+the new session with the earlier thread. Voice lookup uses only the approved route.
+The provider receives at most 2,500 bytes of previous context at connection. A client
+delegation can consume a fresh local search result once, within five seconds, up to 1,500 bytes
+including its label. No tool authority flows from saved text. A missed delegation can leave
+an older lookup visible only in the terminal until the next wake.
+
+Offline verification used a disposable profile. Save a synthetic software conversation
+seven days ago, record a Timer session, close and reopen, then ask for the last request
+and continue the project from one week ago. The restart supplied the Timer request and
+its local result. A simulated provider received one matching reply despite duplicate
+delegation. The continuation shared the project thread and retained its own title.
+A different model received no context. Terminal search, reading turns, browsing the thread,
+deleting a conversation and disabling sharing succeeded. Deletion removed turns and
+search hits. Node emitted its experimental SQLite warning. Live model selection of
+delegation, recognition accuracy and physical voice are NOT VERIFIED. Extend recall
+phrases in the CLI and ranking in the archive independently.
 
 ## Entry points and ownership
 
@@ -152,8 +180,7 @@ when a nonempty topic search first loads `node:sqlite`.
 ## Extension point
 
 The terminal visit composes the existing `MemoryScope` and `MemoryReviewer`; the vault remains
-the only writer. Persistent opt-in or conversation memory needs a separate design and consent,
-including session-end and private-mode events. Check the job owner commands in
+the only writer of reviewed Markdown. The conversation archive has separate consent and storage. Check the job owner commands in
 [background work](background-work.md) so memory
 and jobs keep separate commands and slots. Sharing excerpts with a provider needs a separate
 destination consent and a `confirm` immediately before sending. Replacing per-lookup indexing

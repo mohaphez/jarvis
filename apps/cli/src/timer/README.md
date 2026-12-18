@@ -70,11 +70,13 @@ authority and does not extend an existing session ticket.
 The independent content-retention ceiling includes that same minute, so a 24-hour timer's
 receipt can remain available when it finishes. The exact retention is shown for approval.
 
-`TimerOwner.localProposal(seconds, signal, mode)` synchronously reserves a validated canonical
+`TimerOwner.localProposal(seconds, signal, mode, outcome?)` synchronously reserves a validated canonical
 local proposal through the same request path. The default is `review`. The CLI only passes
 `hands-free` for a completed local speech turn under explicit run authorization. Withdrawal
 cancels a pending question; after the exact grant the independent operation keeps its own
-lifetime. Lock, revocation and shutdown still abort it.
+lifetime. A detected lock, revocation and shutdown still abort it. Desktop verification
+defaults off only for hands-free voice Timer. The optional outcome callback ties local
+events to the original request in the opted-in conversation archive.
 
 On success, pass `source.tool` directly to `IndependentJobRunner.open({ tool, ... })`.
 It fixes adapter `timer`, version `v1`, input field `seconds` and one opaque binding on a
@@ -87,7 +89,7 @@ For each exact approval, the owner must:
 1. Freeze its own job request with fresh local request and operation UUIDs and the parser's
    canonical seconds. Validate the runner's exact intent, limits and deadline in both modes.
 2. Check hands-free scope or obtain exact terminal approval, await `source.reverify()`, then recheck the same pending
-   intent, current unlocked authority and approval signal before returning literal `true`.
+   intent, current action-specific authority and approval signal before returning literal `true`.
    A successful re-verification is installation evidence, not consent.
 3. Keep the runner and source alive after voice ends. Read `source.status` for current
    process and authority liveness. `reverify()` performs bounded disk verification only at

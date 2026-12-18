@@ -169,6 +169,7 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
           item("settings", "settings", "settingsHelp"), item("doctor", "doctor", "doctorHelp"),
           item("help", "help", "helpText"), item("quit", "quit"), item("modules", "modules", "modulesHelp"),
           item("memory", "memory", "memoryHelp"),
+          item("conversations", "conversations", "conversationsHelp"),
         ]);
         switch (choice) {
           case undefined:
@@ -186,6 +187,7 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
           case "help": say(copy.helpText); break;
           case "modules": await dispatch(["modules"], ports); break;
           case "memory": await dispatch(["memory"], ports); break;
+          case "conversations": await dispatch(["conversations"], ports); break;
         }
       }
     }

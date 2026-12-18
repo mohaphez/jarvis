@@ -152,6 +152,8 @@ export class LiveSession implements VoiceConnection {
   readonly #attempt: number;
   readonly #actions: ClientActionSession | undefined;
   readonly #noActionCommentary: string;
+  readonly #recall: (() => string | undefined) | undefined;
+  #waitingRecall: Timer | undefined;
   #stage = 0;
   #outcome: AttemptOutcome | undefined;
   #httpStatus = 0;
@@ -183,6 +185,8 @@ export class LiveSession implements VoiceConnection {
     this.#clock = clock;
     this.#diagnostics = diagnostics;
     this.#onFailure = onFailure;
+    this.#recall = localCapabilities?.memory?.takeRecall;
+    request.signal.addEventListener("abort", () => { this.#waitingRecall?.cancel(); }, { once: true });
     this.#attempt = attempt;
     this.#noActionCommentary = localCapabilities?.timer === true || localCapabilities?.coach === true
       ? LOCAL_PROPOSAL_COMMENTARY : NO_ACTION_COMMENTARY;
@@ -448,6 +452,18 @@ export class LiveSession implements VoiceConnection {
     this.#delegations.add(id);
     if (this.#actions !== undefined && this.#sessionId !== undefined) {
       this.#actions.propose(this.#sessionId, id);
+      return;
+    }
+    if (this.#recall !== undefined && this.#waitingRecall === undefined) {
+      const answer = (): void => {
+        this.#waitingRecall = undefined;
+        if (this.#phase !== "active" || this.#halted || this.#request.signal.aborted) return;
+        const excerpt = this.#recall?.();
+        const reply = excerpt !== undefined && Buffer.byteLength(excerpt) <= 1500 ? excerpt : this.#noActionCommentary;
+        if (reply === this.#noActionCommentary) this.counters.delegationsDeclined++;
+        this.#send((eventId) => encodeCommentary(eventId, id, reply));
+      };
+      this.#waitingRecall = this.#clock.setTimer(900, answer);
       return;
     }
     this.counters.delegationsDeclined++;

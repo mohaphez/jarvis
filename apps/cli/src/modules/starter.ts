@@ -53,7 +53,7 @@ export async function offerStarterModules(ports: CliPorts, storePath: string, di
     const root = await lstat(storePath).catch(() => undefined);
     if (root === undefined || !root.isDirectory() || root.isSymbolicLink()) return;
     const review = `Set up ${timer ? "Timer" : "English Coach"}?\n${identity(pin)}\n${timer
-      ? "Install and enable Timer. Approve only timer [local]. Hands-free runs allow spoken countdowns with alerts."
+      ? "Install and enable Timer. Approve only timer [local]. By default, hands-free voice can start countdowns with alerts even if desktop checks fail."
       : "Install and enable English Coach. No capabilities requested. Hands-free runs allow spoken lesson requests."}\nOnly accept a package you trust. Press Enter to skip.`;
     if (!(await confirmChange(ports, review))) {
       if (ports.stdin().closed) return;

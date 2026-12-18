@@ -271,7 +271,7 @@ at-most-once claims. No production caller is connected yet.
 `ConversationEvent` types:
 
 - `state`: the engine state and its reason.
-- `transcript`: private text. Keep it in memory only.
+- `transcript`: private text. Keep it volatile unless the owner has opted into the [conversation archive](../../docs/typescript-cli.md#conversation-memory).
 - `activity`: `user-speech-started`, `user-speech-ended`, `assistant-audible` or
   `assistant-drained`. Emitted once per transition.
 - `check-in`: the local idle check-in is due. It contains no conversation text and occurs at most

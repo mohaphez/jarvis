@@ -24,10 +24,16 @@ privacy, profile, withdrawal, emergency and shutdown rules; this signal alone au
 nothing. See the [security guide](../../packages/security/README.md#linux-desktop-lock-observation)
 for the caller example, setup and reason-specific recovery.
 
+The [verification policy](module-management.md#hands-free-verification) distinguishes
+protected actions from opted-out hands-free requests. The latter can run with a missing
+session or unavailable observer. A detected lock stops them and remains binding if the
+observer subsequently fails. With a simulated lock during a two-second sandbox Timer,
+the start cue arrived, the alarm was withheld and only verified unlock restored access.
+
 The CLI waits for a valid session snapshot before asking the user to lock the computer
 for three seconds and sign back in. A failed observer cannot recover from another screen lock.
 The owner prints the failure when the private terminal can display it. Type `help` for current status. A blocked
-Timer proposal explicitly reports that it did not start. On 18 December 2026 a synthetic desktop withheld both module flags
+Timer proposal explicitly reports that it did not start. On 18 December 2026 a synthetic desktop with verification required withheld both module flags
 at the first connection and allowed them on the next wake after lock and unlock.
 In an offline owner replay, each of the five simulated observer failures denied access
 and printed the same recovery text shown by `help`. A private D-Bus service returning

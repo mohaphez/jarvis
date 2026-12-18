@@ -4,7 +4,10 @@
 
 M3/M5, checked 18 December 2026 on Linux with Node 22.22.3. The CLI handles fresh local
 speech directly, without provider delegation. [Hands-free mode](../typescript-cli.md#hands-free-voice-actions)
-preauthorizes the two pinned voice actions, not arbitrary tools. In a disposable terminal a
+preauthorizes only the two pinned voice actions. Verification follows the
+[per-action settings](module-management.md#hands-free-verification). With the default Timer
+setting and a missing login session, a synthetic command ran the actual one-minute Timer
+and delivered an alarm to an offline sink after simulated sleep. With verification required, a
 synthetic request before desktop verification was refused. After verification, a three-second
 sandbox Timer ran without codes, rang into an offline sink after sleep, and the next wake
 allowed one Coach switch. Regular standby still asked for discovery. Physical speech, audible
@@ -36,8 +39,8 @@ user fragments; assistant output during local speech refuses the ambiguous turn.
 controls, session end and the bounded 60-second proposal deadline withdraw local UI. An
 independent countdown must retain its own grant and lifetime after approval.
 
-The CLI samples `localCapabilities` at each voice connection. Before desktop verification
-it advertises neither action, even with both modules installed. A later wake samples again.
+The CLI samples `localCapabilities` separately for each installed action at every connection.
+The provider can also receive separately authorized [recall excerpts](reviewed-memory.md#conversation-archive).
 When both actions are unavailable, the instructions ask the model to say so briefly.
 The model must never diagnose the desktop or send the speaker through a lock loop.
 When it has no earlier context it must acknowledge that gap and exclude the recall
@@ -160,7 +163,7 @@ Transcript text never authorizes or dispatches anything. A new client delegation
 
 The trusted host must follow the [permission model](../security/permission-model.md). It chooses and validates the operation, freezes exact arguments, obtains trusted local owner confirmation and an independent grant, dispatches through the existing executor, and withdraws pending approvals on lock or signal abort. Raw transcript text must never reach a module. Returning `confirmed` means successful completion acknowledged by that host, not consent or dispatch alone. A denied or unavailable result means no execution for that delegation. Any unknown outcome, timeout, malformed result, throw or rejection stays indeterminate without automatic retry.
 
-Only fixed commentary reaches the provider. A losing identity cannot replace a pending call. Late completion cannot speak into a closed or later session. Abort, failure and either close path release the pending timer and ticket, clear input and revoke the call signal. Settlement also aborts that signal. Input is session memory only under the [retention rules](../security/privacy-and-retention.md); numeric diagnostics hold no transcript or host text. Capture and playback never wait for the host promise. Trusted host code must return promptly because JavaScript timers cannot interrupt synchronous code.
+Action delegations return only fixed commentary. A losing identity cannot replace a pending call. Late completion cannot speak into a closed or later session. Abort, failure and either close path release the pending timer and ticket, clear input and revoke the call signal. Settlement also aborts that signal. Input is session memory only under the [retention rules](../security/privacy-and-retention.md); numeric diagnostics hold no transcript or host text. Capture and playback never wait for the host promise. Trusted host code must return promptly because JavaScript timers cannot interrupt synchronous code.
 
 ## Verification
 

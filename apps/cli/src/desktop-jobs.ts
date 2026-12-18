@@ -1,6 +1,7 @@
 import type { DesktopLockObserver, DesktopLockSample } from "@jarvis/security";
 
 import type { JobHostChange } from "./ports.js";
+import type { VoiceAction } from "./modules/verification.js";
 
 /** Process-owned policy shared by execution, history, questions and local output. */
 export class DesktopJobs {
@@ -12,12 +13,17 @@ export class DesktopJobs {
   #closed = false;
   #closing: Promise<void> | undefined;
   #sample: DesktopLockSample = { available: false, reason: "starting" };
+  #locked = false;
+  readonly #verification: Readonly<Record<VoiceAction, boolean>>;
 
-  constructor(observer: DesktopLockObserver, terminal: () => boolean) {
+  constructor(observer: DesktopLockObserver, terminal: () => boolean, verification: Readonly<Record<VoiceAction, boolean>> = { timer: true, coach: true }) {
     this.#observer = observer;
+    this.#verification = verification;
     this.#terminal = terminal;
     this.#unsubscribe = observer.subscribe((sample) => {
       this.#sample = sample;
+      if (sample.reason === "locked") this.#locked = true;
+      if (sample.reason === "unlocked" && sample.available) this.#locked = false;
       for (const listener of this.#listeners) listener((sample.available as unknown) === true && sample.reason === "unlocked" ? "changed" : "locked");
     });
     this.#subscribed = true;
@@ -29,18 +35,29 @@ export class DesktopJobs {
       (sample.available as unknown) === true && sample.reason === "unlocked";
   }
 
+  requiresVerification(action: VoiceAction): boolean { return (this.#verification[action] as unknown) !== false; }
+
+  allowsVoice(action: VoiceAction): boolean {
+    if (this.requiresVerification(action)) return this.available();
+    const sample = this.#observer.sample();
+    return this.#subscribed && !this.#closed && !this.#locked && this.#terminal() && sample === this.#sample &&
+      (sample.reason === "verification_required" || sample.reason === "observer_unavailable" ||
+       sample.reason === "stale" || sample.reason === "invalid_observation" ||
+       sample.reason === "session_unavailable" || (sample.reason === "unlocked" && sample.available));
+  }
+
   actionGuidance(): string | undefined {
     switch (this.#sample.reason) {
       case "verification_required":
-        return "For private actions, use Lock Screen on your computer (usually Super+L). Wait 3 seconds, sign back in and look for “Desktop verified”.";
+        return "Desktop verification is pending for protected actions and history. Type help for details.";
       case "observer_unavailable":
-        return "Desktop check failed. Locking again cannot fix this run. Check the Linux login session and gjs before restarting Jarvis.";
+        return "Desktop checks unavailable. Protected actions and history are off. Screen locks cannot be monitored.";
       case "session_unavailable":
-        return "Jarvis could not verify this terminal’s desktop session. Restart Jarvis in the active local graphical session.";
+        return "No verified desktop session for this terminal. Protected actions and history are off. Screen locks cannot be monitored.";
       case "stale":
       case "invalid_observation":
       case "subscriber_failed":
-        return "Desktop verification stopped receiving reliable lock updates. Restart Jarvis and verify the desktop again.";
+        return "Desktop checks stopped. Protected actions and history are off. Screen locks cannot be monitored.";
       case "starting":
       case "locked":
       case "changed":
@@ -55,6 +72,7 @@ export class DesktopJobs {
     if (reason === "unlocked" && this.available()) return "Desktop verified. Type jobs help for private history.";
     if (reason === "starting" || reason === "changed") return "Checking the desktop for private actions…";
     if (reason === "locked") return "Desktop locked. Private actions are paused.";
+    if (reason === "verification_required") return "For protected actions and history, lock the desktop for 3 seconds and sign back in.";
     return this.actionGuidance() ?? "Private actions require a verified desktop and a private terminal.";
   }
 

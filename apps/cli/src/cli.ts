@@ -13,6 +13,7 @@ import { doctor } from "./doctor.js";
 import { MENU_COPY as copy } from "./menu-copy.js";
 import { menu } from "./menu.js";
 import { memoryCommand } from "./memory/menu.js";
+import { conversationsCommand } from "./memory/conversations.js";
 import { modulesCommand } from "./modules/commands.js";
 import { run } from "./owner.js";
 import { permissionSettings } from "./permission-settings.js";
@@ -37,11 +38,11 @@ const HELP = [
   "Jarvis: a voice assistant for the Linux terminal. Conversation languages depend on the selected model.",
   "Run jarvis run and press 2 for each starter module you want. Enter skips it.",
   "Say ‘Set a timer for one minute’ or type timer 55. Type jobs help for private history.",
-  "Both require a verified unlocked desktop. Typed Timer needs no provider key.",
+  "Hands-free voice Timer needs no desktop verification by default. Typed Timer and jobs require it.",
   "Timer accepts 1 second to 24 hours. Install, enable and approve its local capability first.",
   "By default, confirm each operation locally with a fresh code and choose alerts for that countdown.",
   "For English practice, enable English Coach. Say ‘Start English Coach’ or type coach while idle.",
-  "Each lesson needs a verified desktop and ordinary voice permissions.",
+  "Coach requires desktop verification by default. Change voice action settings under modules > Installed modules.",
   "",
   "Usage: jarvis <command>",
   "  (no arguments)            Open Home in a terminal; show this help in a pipe.",
@@ -49,6 +50,7 @@ const HELP = [
   "  doctor                    Read-only local configuration diagnostics; no key, network or devices.",
   "  modules [help]            Browse local catalogs, manage pinned modules or author new modules.",
   "  memory [help]             Review local notes in a private terminal visit; access starts off.",
+  "  conversations             Save, search and delete local voice transcripts.",
   "",
   "Set up (refused while Jarvis is running):",
   "  setup                     Introduction, voice model choice and optional key entry.",
@@ -109,6 +111,7 @@ const HELP = [
  * back: a usage error names the problem, not the text that caused it.
  */
 export async function runCli(args: readonly string[], ports: CliPorts): Promise<number> {
+  if (args[0] === "conversations" && args.length === 1) return conversationsCommand(ports);
   if (args[0] === "modules") return modulesCommand(ports, args.slice(1));
   if (args[0] === "memory") return memoryCommand(ports, args.slice(1));
   let parsed;

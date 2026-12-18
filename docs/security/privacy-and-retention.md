@@ -4,10 +4,16 @@
 | --- | --- | --- |
 | Standby frames | Volatile bounded local detector buffer, no pre-wake upload | Mute releases capture and discards buffered frames. |
 | Active audio and turn text | Session memory only; send approved input only to the selected provider | Sleep closes streams and clears buffers. No local recording. |
+| Conversation archive | Off by default. When enabled, save local unencrypted session text, titles, categories, timestamps, route, thread links and spoken Timer events until deletion. | `jarvis conversations` manages saving, per-session deletion and separate spoken recall consent for one voice destination. |
 | Preferences and summaries | Off until enabled, private user directory outside Git | Inspect, correct, export or forget by record or collection. |
 | Search index and caches | Derived locally, same access restrictions as notes | Invalidate deleted entries before the next retrieval and rebuild safely. |
 | Credentials | OS credential store only | Revoke with issuer and clear local reference. No plaintext fallback. |
 | Audit | Local event type, opaque operation ID, outcome and time only | Set a finite retention period before enabling persistence. No personal payloads. |
+
+Spoken recall shares a bounded previous exchange at connection and a matching excerpt for
+a requested lookup. Both can include earlier lesson text and local Timer outcomes. The
+owner-only SQLite archive and full-text index are separate from reviewed notes. Turning
+saving off also turns sharing off. It leaves local history available for inspection or deletion.
 
 Private mode bypasses persistent memory reads and writes, including pending summary jobs. It does not make cloud conversation offline. Show the provider and relevant data policy before consent. Changing providers requires a fresh decision; do not copy previous history automatically.
 

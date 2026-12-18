@@ -20,9 +20,14 @@ has no turn-completion or patience control; no speculative session field is sent
 patience and filler reduction remain unverified. Local stop controls keep their existing
 timing and replies are not suppressed.
 
+The optional `localCapabilities.memory` supplies an exact voice destination, a bounded
+previous exchange and a one-use lookup callback. Only [opted-in recall](../../docs/typescript-cli.md#conversation-memory)
+can include historical local Timer events. A client lookup waits 900 ms for a completed
+spoken query. It has no job or tool access. Unmatched requests get the ordinary refusal.
+
 ## Voice connections
 
-`createVoiceProviderResolver` connects the engine to the existing closed voice routes over WebRTC. Plain conversation uses no tools. Without `VoiceProviderOptions.clientAction` or an explicit Coach selection, instructions and the fixed no-action reply are unchanged. The CLI handles [Timer proposals](../../docs/typescript-cli.md#installed-timer-in-the-owner-terminal) separately from [one-session English Coach selection](../../docs/typescript-cli.md#english-coach).
+`createVoiceProviderResolver` connects the engine to the existing closed voice routes over WebRTC. Plain conversation uses no tools. Without local capabilities, `VoiceProviderOptions.clientAction` or an explicit Coach selection, instructions and the fixed no-action reply are unchanged. The CLI handles [Timer proposals](../../docs/typescript-cli.md#installed-timer-in-the-owner-terminal) separately from [one-session English Coach selection](../../docs/typescript-cli.md#english-coach).
 
 Both session modes share language guidance in `instructions.ts`: follow the speaker and explicit
 language switches where the selected model supports them, explain unsupported languages and

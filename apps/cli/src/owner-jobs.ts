@@ -271,9 +271,9 @@ export class OwnerJobs {
     return this.#host instanceof DesktopJobs ? [this.#host.guidance()] : [];
   }
 
-  localProposal(seconds: string, signal: AbortSignal, mode: "review" | "hands-free"): void {
+  localProposal(seconds: string, signal: AbortSignal, mode: "review" | "hands-free", outcome?: (event: string) => void): void {
     if (this.#busy || !this.#terminal.disclosable()) { this.#terminal.line(JOB_TEXT.busy); return; }
-    this.#timer?.localProposal(seconds, signal, mode);
+    this.#timer?.localProposal(seconds, signal, mode, outcome);
   }
 
   timerCommand(text: string): void {

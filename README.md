@@ -12,7 +12,7 @@ Jarvis is a voice assistant for the Linux desktop. Conversation follows your lan
 >
 > **You:** What causes tides? … What about on the Moon?
 
-Jarvis keeps track of the current conversation for follow-ups. It cannot browse, sign in to accounts or remember earlier conversations. A spoken Timer request is a proposal, not permission to run it.
+For follow-ups across wakes, open [Conversations](docs/typescript-cli.md#conversation-memory) with `jarvis conversations`. You can save future conversations as separate titled sessions, search by date or topic and enable spoken recall for your selected voice model. Jarvis cannot browse or sign in to accounts.
 
 To keep a note yourself, stop the running assistant and open [Memory](docs/typescript-cli.md#private-reviewed-memory) from Home or run `jarvis memory`. Access starts off each visit. Jarvis saves only text you review, as local plaintext Markdown. It does not send these notes to a model or use them in conversation.
 
@@ -31,7 +31,7 @@ node apps/cli/dist/main.js setup
 node apps/cli/dist/main.js run
 ```
 
-For hands-free conversation and voice actions with the [local wake files](docs/typescript-cli.md#standby) installed, run `jarvis run --hands-free`. If Jarvis requests a screen lock, choose **Lock Screen** on your computer (usually Super+L), wait three seconds and sign back in. A failed desktop check cannot recover by locking again. **Wait for “Desktop verified” before requesting a module.** “Standby ready” means only that the microphone is listening for “Hey Jarvis”. Wait for the connected sound before speaking. After sleep or idle disconnect, say “Hey Jarvis” again when ready.
+For hands-free conversation and voice actions with the [local wake files](docs/typescript-cli.md#standby) installed, run `jarvis run --hands-free`. The installed voice Timer works by default even if Linux cannot verify the desktop. Coach still requires verification by default. Change either setting in `jarvis modules` under Installed modules → choose a module → Hands-free desktop verification. At “Standby ready”, say “Hey Jarvis”. Wait for the connected sound before speaking. After sleep or idle disconnect, say “Hey Jarvis” again when ready.
 
 Anyone near the microphone can use these two enabled modules until you quit. Use `jarvis run --standby` for wake listening with terminal review instead, or `jarvis run` for manual conversation. In the private Linux beta, press `2` for each starter module you want. Enter skips it. If the packages aren't staged, use [module management](docs/typescript-cli.md#external-modules).
 
