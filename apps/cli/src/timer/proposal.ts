@@ -62,7 +62,7 @@ export function parseTimerProposal(input: unknown): TimerProposal | null {
     .replace(/^(?:great|okay|ok),? +/, "")
     .replace(/^jarvis,? +/, "")
     .replace(/^(?:please +|(?:could|can|would) you (?:please +)?)/, "");
-  const english = /^(?:set(?: up)?|start) (?:a|the) timer for (.+ (?:seconds?|minutes?|hours?))$/.exec(whole)
+  const english = /^(?:set(?: up)?|start) (?:(?:a|the) )?timer for (.+ (?:seconds?|minutes?|hours?))$/.exec(whole)
     ?? /^timer(?: for)? (.+)$/.exec(whole);
   const compound = /^(?:set|start) a (.+)-(second|minute|hour) timer$/.exec(whole);
   const amount = compound?.[1];

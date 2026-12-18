@@ -11,13 +11,15 @@ case, surrounding spaces and repeated spaces. A single final period, exclamation
 question mark is optional.
 
 - `Set a timer for 30 seconds.`
+- `Could you set timer for 1 minute?`
 - `Start a timer for one second`
 - `Start a thirty-second timer`
 - `Set a forty-five-second timer`
 
 Natural whole requests also include `Great, could you set up the timer for one minute`,
 `Okay, timer for 55 second`, `Jarvis, set a timer for one minute`, `timer 2 minutes` and
-`set a timer for two hours`. The parser accepts optional listed courtesy prefixes and a
+`set a timer for two hours`. In `set`, `set up` and `start` requests followed by `timer for`,
+the article `a` or `the` is optional. The parser accepts listed courtesy prefixes and a
 single duration; it does not search arbitrary conversation text for a timer substring.
 
 `parseTimerSeconds` is the shared duration parser for proposals and the typed owner command.

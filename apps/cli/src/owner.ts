@@ -416,7 +416,10 @@ class Owner {
     const removeSignals = this.#watchProcess();
     this.#screen.line(`Jarvis is running with ${routeLabel(this.#voice)}.`);
     this.#screen.line(limitLine(host.usage()));
-    this.#screen.line("Press Enter to talk. Type help for commands, or quit to stop. Spoken: “sleep”, “stop talking”.");
+    this.#screen.line(standby
+      ? "Wait for the ready tone, then say “Hey Jarvis”. Wait for the connected sound before speaking."
+      : "Press Enter to talk. For wake listening and sounds, restart with jarvis run --standby.");
+    this.#screen.line("Type help for commands, or quit to stop. Spoken: “sleep”, “stop talking”.");
     this.#screen.lines(this.#jobs.guidance());
     this.#moduleGuidance();
     if (standby) {

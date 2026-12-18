@@ -1,4 +1,4 @@
-import { isAbsolute, normalize } from "node:path";
+import { isAbsolute, join, normalize } from "node:path";
 import { parseArgs } from "node:util";
 
 import { SESSION_LIMITS } from "@jarvis/configuration";
@@ -62,7 +62,8 @@ const HELP = [
   "                            Return microphone-check, conversation, wake, connections or all to ask.",
   "",
   "Run:",
-  "  run [--standby --wake-models <directory> --wake-threshold <decimal>] [--idle-seconds <10..60>] [--check-in]",
+  "  run [--standby] [--wake-models <directory>] [--wake-threshold <decimal>] [--idle-seconds <10..60>] [--check-in]",
+  "                            --standby listens for ‘Hey Jarvis’ using ~/.local/share/jarvis/wake-models unless overridden.",
   "                            Start Jarvis. Default idle is 20 s; a shorter profile limit still wins.",
   "                            --check-in gives one local cue 5 s before idle close (off by default).",
   "                            --max-starts <1..10000> caps accepted starts for this run only (default uncapped).",
@@ -221,12 +222,15 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
       if (wakeThreshold === null) {
         return usage(ports, thresholdUsage());
       }
-      if (wakeThreshold !== undefined && values["wake-models"] === undefined) {
+      const home = ports.environment["HOME"];
+      const wakeModels = values["wake-models"] ?? (values.standby === true && home !== undefined && isAbsolute(home)
+        ? join(home, ".local/share/jarvis/wake-models") : undefined);
+      if (wakeThreshold !== undefined && wakeModels === undefined) {
         return usage(ports, "--wake-threshold requires --wake-models.");
       }
       const options = {
         standby: values.standby === true,
-        wakeModels: values["wake-models"],
+        wakeModels,
         ...(wakeThreshold === undefined ? {} : { wakeThreshold }),
         ...(idleSeconds === undefined ? {} : { idleSeconds }),
         ...(values["check-in"] === true ? { checkIn: true } : {}),

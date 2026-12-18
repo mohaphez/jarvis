@@ -670,6 +670,10 @@ in that temporary profile, which the example removes anyway.
 
 ### Standby
 
+Run `jarvis run --standby` to use the files in `$HOME/.local/share/jarvis/wake-models`.
+Use `--wake-models <absolute-directory>` to override that location. Bare `jarvis run`
+starts manually, without wake listening or the local connection and end sounds.
+
 Put the three [approved model files](../packages/voice/README.md#wake-model-files) in one directory. Jarvis does not download them. The “Hey Jarvis” model is for non-commercial use only. If you installed the files elsewhere, change `models` once to point to that directory. Run these commands in the same shell:
 
 ```sh
@@ -698,7 +702,7 @@ jarvis run --standby --wake-models "$models" --check-in
 
 For repeated wakes without pressing Enter, choose **`process`** at the wake microphone prompt. This lasts until Jarvis exits. Choose `always` to remember wake permission across launches. To forget it, quit Jarvis and run `jarvis permissions revoke wake`. Neither choice approves conversation capture or a hosted connection. Those have separate prompts. If either still asks, answer it in the terminal before you speak.
 
-`yes` means `once` at the wake prompt. It expires as soon as the listener releases the microphone, including on activation, mute, disarm or a wake fault. To enable it again, type `standby` in the running Jarvis terminal and choose a new lifetime. Enter starts a manual conversation instead. Standby requires `--wake-models` at launch.
+`yes` means `once` at the wake prompt. It expires as soon as the listener releases the microphone, including on activation, mute, disarm or a wake fault. To enable it again, type `standby` in the running Jarvis terminal and choose a new lifetime. Enter starts a manual conversation instead. Launch with `--standby` or `--wake-models` to make the detector available.
 
 #### What to listen for
 

@@ -9,6 +9,12 @@ Live multilingual conversation quality and language switching are NOT VERIFIED b
 
 ## Current behavior and ownership
 
+`jarvis run --standby` resolves `$HOME/.local/share/jarvis/wake-models` when no directory
+is supplied. An explicit `--wake-models` wins. Bare `run` stays manual. On 18 December
+2026 a disposable terminal with injected audio selected the expected `hey-jarvis` path,
+requested wake permission, and exited after denial without capture or a provider call.
+The ready and connected prompts describe [local cues](voice-cues.md), not proof of playback.
+
 1. [CLI owner](../../apps/cli/src/owner.ts) starts in manual mode unless standby is requested. [Standby setup](../typescript-cli.md#standby) requires a configured voice profile, an interactive terminal and an absolute directory of [approved model files](../../packages/voice/README.md#wake-model-files). No weights are bundled. Do not silently download or redistribute weights. The listed wake model has a non-commercial restriction.
 2. [Wake detection](../../packages/voice/src/wake.ts) verifies the files and runs locally. Standby capture feeds only the detector. A wake stops that recorder. The conversation uses fresh capture, never the wake buffer. A user who speaks the whole request in one breath may lose words before connection. For now, wait for the connected prompt.
 3. [Conversation host](../../packages/conversation/src/host.ts) and the CLI enforce separate wake, conversation microphone and exact destination choices. A wake is not consent. Before a new wake choice, the terminal explains that `yes`/`once` ends when that listener is released, `process` can rearm until the run exits, and `always` remembers only wake across launches; deny is the default and saved wake has a specific revoke command. Approval and saving are reported only after authorization succeeds. A spent once-only wake choice does not rearm. After a normal session end it explains that standby is off, `standby` requests a fresh wake choice, and Enter starts manually. That guidance is keyed to the ended session ID and suppressed for mute, shutdown, pending approval, unavailable wake configuration and failed sessions. Mute closes even local wake capture. A repeated wake must not create concurrent conversations.

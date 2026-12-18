@@ -177,7 +177,7 @@ export class Screen {
         this.line("Connected. Talk now. Say “sleep” to end, or “stop talking” to interrupt.");
         return;
       case "standby":
-        this.line("Standby is warming up; the detector is not ready to score yet. Press Enter to talk.");
+        this.line("Standby is warming up. Wait for the ready tone.");
         return;
       case "muted":
         this.line("Microphone muted. Type unmute to turn it back on.");
@@ -199,7 +199,7 @@ export class Screen {
   }
 
   wakeReady(): void {
-    this.line("Standby ready. Say “Hey Jarvis”, or press Enter to talk.");
+    this.line("Standby ready. Say “Hey Jarvis”.");
   }
 
   wakeReleased(): void {

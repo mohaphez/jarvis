@@ -134,6 +134,11 @@ correlated start, await the terminal record, offer its generic notice once and e
 read its result. Close both owners, reopen and inspect the saved job without starting it.
 Finally await sandbox exits and remove the disposable profile and artifact copies.
 
+On 18 December 2026 the packaged parser returned `"60"` for “Could you set timer for
+1 minute” with or without the article. The previous build refused the article-free form.
+Negation, a second clause, 25 hours and “I approve it” all returned `null`. This checks
+proposal data only, not a live spoken turn or a grant.
+
 Timer 0.2.0 was checked on 17 December 2026 on Linux x64 and Node 22.22.3:
 
 | Journey | Observed result | Status |

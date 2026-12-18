@@ -28,7 +28,10 @@ Optional `localCapabilities` flags select fixed live-provider guidance for avail
 proposals from 1 second to 24 hours, including minutes and hours, and explicit English Coach
 requests with terminal approval. Ordinary language help does not select Coach. No module
 description enters instructions and absent modules are not offered. The flags describe
-owner review, not execution or delegated tools.
+owner review, not execution or delegated tools. The voice model cannot see a prompt or the
+desktop. Its instructions prohibit claiming a handoff, inventing a review screen or advising
+scrolling. On 18 December 2026 the packaged instructions were inspected offline. Whether a
+live model follows them remains unverified.
 
 The style guidance now explicitly asks for silence during word searches and self-correction.
 The supported GPT-Live protocol has no final-transcript, turn-complete or patience control.
@@ -86,7 +89,7 @@ Translated forms accept ASCII numeric durations only.
 
 | Language | Exact forms |
 | --- | --- |
-| English | `Set a timer for one minute`, `Okay, timer for 55 second`, `Start a two-hour timer`, `Timer 30`. Seconds, minutes and hours are whole units. |
+| English | `Set a timer for one minute`, `Could you set timer for 1 minute`, `Okay, timer for 55 second`, `Start a two-hour timer`, `Timer 30`. Seconds, minutes and hours are whole units. |
 | Spanish | `pon un temporizador de <number> segundo(s)`, `inicia un temporizador de <number> segundo(s)` |
 | French | `règle un minuteur de <number> seconde(s)`, `démarre un minuteur de <number> seconde(s)` |
 | German | `stelle einen timer auf <number> sekunde(n)`, `starte einen timer für <number> sekunde(n)` |
