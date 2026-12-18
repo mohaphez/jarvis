@@ -110,8 +110,9 @@ claim and delivery. The independent job ceiling and manifest ceiling now permit 
 plus that margin. The source explicitly narrows its MCP call limit to its remaining
 lifetime. Default MCP calls, session work and the owner's pending approval window remain
 60 seconds. Longer declarations are requests, never automatic permission. The synchronous
-`TimerOwner.localProposal(seconds, signal)` entry point validates canonical seconds and
-uses the existing exact-approval path; it creates no fake conversation delegation.
+`TimerOwner.localProposal(seconds, signal, mode)` entry point validates canonical seconds and
+uses the same exact intent, source verification and claim for reviewed and [hands-free
+requests](background-work.md#production-owner-timer). It creates no fake delegation.
 The maximum content-retention window also includes the one-minute margin, preventing a
 24-hour countdown from expiring its result before completion. Approval shows the exact window.
 

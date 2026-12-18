@@ -31,12 +31,12 @@ node apps/cli/dist/main.js setup
 node apps/cli/dist/main.js run
 ```
 
-For hands-free conversation with the [local wake files](docs/typescript-cli.md#standby) in their usual directory, run `jarvis run --standby`. After the ready tone, say “Hey Jarvis”. Wait for the connected sound before speaking. After sleep or idle disconnect, wait for the next ready tone and say “Hey Jarvis” again. Bare `jarvis run` uses Enter and has no wake or connection sounds.
+For hands-free conversation and voice actions with the [local wake files](docs/typescript-cli.md#standby) installed, run `jarvis run --hands-free`. Lock and unlock the desktop once with Jarvis open. After the ready tone, say “Hey Jarvis”. Wait for the connected sound before speaking. After sleep or idle disconnect, say “Hey Jarvis” again when ready.
 
-In the private Linux beta, press `2` for each starter module you want. Enter skips it. Local modules need a lock and unlock once with Jarvis open, then separate approval for each request. If the packages aren't staged, use [module management](docs/typescript-cli.md#external-modules).
+Anyone near the microphone can use these two enabled modules until you quit. Use `jarvis run --standby` for wake listening with terminal review instead, or `jarvis run` for manual conversation. In the private Linux beta, press `2` for each starter module you want. Enter skips it. If the packages aren't staged, use [module management](docs/typescript-cli.md#external-modules).
 
-- Say “Set a timer for one minute” or type `timer 55`. Review the prompts in the terminal. Keep Jarvis open after ending voice. If you choose alerts, Jarvis can try one local cue at a safe pause.
-- Say “Start English Coach” or type `coach` while idle. Review what Jarvis will send to your voice provider for [one practice conversation](docs/typescript-cli.md#english-coach). Asking for language help alone doesn't select the module.
+- Say “Set a timer for one minute”. Listen for the local start sound. Keep Jarvis open and unlocked for the alarm, even after ending voice.
+- Say “Start English Coach” to send the reviewed lesson instructions to your voice provider for [one practice conversation](docs/typescript-cli.md#english-coach). Charges may apply. Asking for language help alone doesn't select the module.
 
 Live speech recognition, tutoring quality and physical alerts remain unverified.
 

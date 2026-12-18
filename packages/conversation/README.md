@@ -106,9 +106,9 @@ It runs synchronously once per fresh, completed bounded local-speech turn, witho
 for a provider delegation. `session` is the local numeric identity; there are no fabricated
 provider session or delegation IDs. `input` is the exact untrusted phrase. Parse it using
 the owner's existing authoritative grammar and return `true` only after consuming an exact
-request for trusted terminal review. Return `false` for ordinary conversation, unsupported
+request for trusted local handling. Return `false` for ordinary conversation, unsupported
 phrases and ordinary language tutoring. This callback must not execute a module or approve
-anything. Schedule nonblocking owner UI and return immediately.
+anything. Schedule nonblocking owner processing and return immediately.
 
 The host reuses the same 400 ms quiet gap, 96-code-unit and 32-fragment bounds, local-speech
 provenance and 15-second freshness limit as delegated matching. Partial, pre-speech,
@@ -127,8 +127,8 @@ proposal deadline abort outstanding local review. Abort must withdraw unanswered
 an independently approved countdown keeps its own grant and lifetime.
 
 `localCapabilities` supplies only fixed provider instructions: Timer requests from 1 second
-to 24 hours, including minutes and hours, and explicit English Coach selection require
-terminal review. Ordinary tutoring stays ordinary conversation until a separate reviewed
+to 24 hours, including minutes and hours, and explicit English Coach selection use
+terminal review unless the host advertises hands-free mode. Ordinary tutoring stays ordinary conversation until a separate reviewed
 Coach start. Absent modules are not offered. Local-only guidance never advertises delegated
 tools, and neither a reply nor a spoken yes confirms permission or execution.
 
@@ -209,18 +209,19 @@ separate verification. The production CLI does not supply this callback yet.
 | `mute(): Promise<void>` / `unmute(): void` | Mute closes capture, wake included, and ends any session. Unmute never starts one. |
 | `stopTalking(): boolean` | Stop the reply that is playing, which is also what the spoken "stop talking" does. The session continues. |
 | `interact(): void` | Count a client interaction as activity. |
-| `timerAlert(authority: AbortSignal): boolean` | Trusted in-process request for one fixed nonverbal Timer pattern at a safe pause. Linux only, including manual mode. Acceptance is not delivery proof. |
+| `timerAlert(authority: AbortSignal, cue?: TimerCue): boolean` | Request a fixed start or expiration sound at a safe pause. Linux only. Acceptance is not delivery proof. |
 | `usage(): VoiceUsage` | Read accepted starts, allowance/remaining or uncapped, effective limits, cumulative connected time including live time and latest closure. Works with diagnostics off; no provider work or persistence. |
 | `shutdown(): Promise<void>` | Leave standby and end the session synchronously (revocation is not deferred), wait for provider close within its deadlines (at most 3 s), close voice exactly once (waiting at most 4 s; a hung or failed close is counted), then close the event feed and drop listeners and hooks. The shared completion is published before any callback runs, so a nested call from a listener, session-end hook or voice close returns the same promise. |
 
 ## Trusted local Timer alert
 
-`host.timerAlert(authority: AbortSignal): boolean` is available only to a trusted in-process
+`host.timerAlert(authority: AbortSignal, cue?: TimerCue): boolean` is available only to a trusted in-process
 host. No remote command, CLI command, module, job scheduler or execution grant exposes it.
 It accepts a live revocation signal and requests only the [fixed Linux Timer pattern](../voice/README.md#trusted-local-timer-alert).
 It accepts no text, numbers, resource paths, duration or supplied audio.
 
-Before calling, the owner must opt in, verify the exact elapsed Timer receipt, check current
+`timer-started` requires a verified start in the original active session. For the default
+`timer-expired` cue, the owner must opt in, verify the exact elapsed Timer receipt, check current
 privacy and lock state and claim its notification once outside this layer. Abort the signal
 synchronously when that authority is revoked, including lock. The method reuses `pause()` and
 accepts only `resting` or `ready`. It refuses unsupported injected sources, muted, shutdown,

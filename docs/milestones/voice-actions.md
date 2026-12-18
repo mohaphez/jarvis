@@ -2,7 +2,13 @@
 
 ## Status and scope
 
-M3/M5 capability, checked 17 December 2026 with synthetic data on Node 22.22.3 and Linux. An opt-in `ConversationHost` can propose one fresh, completed local-speech turn directly for owner review or match it to an explicit live client delegation. The production CLI uses the direct callback for installed Timer and English Coach proposals. A spoken switch requires one separate terminal approval before the ordinary conversation ends. The pure proposal adapters still grant nothing. Exact local questions, desktop observation, independent grants and the runner remain separate authorities. Live provider delegation, physical speech and audible commentary remain NOT VERIFIED. Structured calls and Responses delegation remain unsupported.
+M3/M5, checked 18 December 2026 on Linux with Node 22.22.3. The CLI handles fresh local
+speech directly, without provider delegation. [Hands-free mode](../typescript-cli.md#hands-free-voice-actions)
+preauthorizes the two pinned voice actions, not arbitrary tools. In a disposable terminal a
+synthetic request before desktop verification was refused. After verification, a three-second
+sandbox Timer ran without codes, rang into an offline sink after sleep, and the next wake
+allowed one Coach switch. Regular standby still asked for discovery. Physical speech, audible
+output and live model behavior remain NOT VERIFIED.
 
 ## Entry points and ownership
 
@@ -11,8 +17,8 @@ M3/M5 capability, checked 17 December 2026 with synthetic data on Node 22.22.3 a
 `ConversationHostOptions.localProposal` lets a trusted live host consume an exact completed
 local-speech turn for owner review without requesting provider delegation. The callback
 receives only the local numeric `session`, untrusted `input` and revocable `signal`; it
-returns synchronously `true` only for an exact recognized request consumed for terminal
-review. It starts no module, approves nothing and invents no provider identity. Returning
+returns synchronously `true` only for an exact recognized request consumed by the local
+owner. It invents no provider identity. Returning
 false allows a separately supplied legacy `clientAction` path. Returning true consumes that
 turn and blocks duplicate delegation. Clients without the option keep delegated matching.
 
@@ -26,9 +32,9 @@ independent countdown must retain its own grant and lifetime after approval.
 
 Optional `localCapabilities` flags select fixed live-provider guidance for available Timer
 proposals from 1 second to 24 hours, including minutes and hours, and explicit English Coach
-requests with terminal approval. Ordinary language help does not select Coach. No module
+requests under the selected run policy. Ordinary language help does not select Coach. No module
 description enters instructions and absent modules are not offered. The flags describe
-owner review, not execution or delegated tools. The voice model cannot see a prompt or the
+availability and mode, not execution or delegated tools. The voice model cannot see a prompt or the
 desktop. Its instructions prohibit claiming a handoff, inventing a review screen or advising
 scrolling. On 18 December 2026 the packaged instructions were inspected offline. Whether a
 live model follows them remains unverified.
@@ -101,8 +107,8 @@ non-ASCII digits and other units refuse. A parser refusal means the host must of
 typed input or explain the supported form, never guess or dispatch.
 
 The trusted CLI host consumes the conversation host's completed-turn callback to
-validate and freeze the exact operation, show the English canonical action in trusted terminal
-UI, obtain explicit owner approval and an independent grant, recheck lock and revocation,
+validate and freeze the exact operation, check the run authorization or request local
+approval, obtain an independent grant, recheck lock and revocation,
 and use the existing executor once. Parsing a complete-looking fragment cannot prove intent.
 Speech, including a spoken yes, supplies no permission. The [production owner](../../apps/cli/src/timer/owner.ts)
 uses this function only after completed-turn matching. It neither listens to transcript deltas
@@ -113,8 +119,9 @@ nor sends transcript text to the installed module. Only the canonical duration r
 The [owner terminal](../typescript-cli.md#installed-timer-in-the-owner-terminal) supplies the
 local callback only through its trusted in-process composition. It checks the current session
 and cancellation signal, refuses consumed or overlapping proposals, and
-shares one operation path with typed Timer. Discovery needs its own fresh local permission.
-Exact execution approval and the separately chosen alert policy are bound to one new request
+shares one operation path with typed Timer. The default path asks about discovery, execution
+and alerts. Hands-free authorization covers those choices for the spoken request only.
+Execution approval and the alert policy are bound to one new request
 and operation UUID. No transcript or spoken yes grants discovery or countdown permission.
 
 Each positive question requires the exact word plus a fresh prompt-local numeric code, shown

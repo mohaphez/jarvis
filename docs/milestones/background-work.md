@@ -32,6 +32,12 @@ No operation is selected by shell arguments, the control socket, model-written c
 catalog descriptions or module text. Read [the command journey](../typescript-cli.md#installed-timer-in-the-owner-terminal)
 for installation, local confirmations, retention, history and cancellation.
 
+With `--hands-free`, the run choice covers discovery, one exact countdown and alerts for
+each recognized spoken request. The pending grant stays bound to its original conversation.
+On 18 December 2026 a synthetic turn started a real three-second sandbox Timer without a
+prompt. Its result was saved and announced to a silent sink after sleep. Regular standby
+requested discovery and honored denial. The following prompt sequence describes the default.
+
 The state sequence is unavailable, explicit bounded discovery choice, verified reviewed
 source, fresh UUID reservation, exact runner approval, durable claim, at most one dispatch,
 terminal outcome and optional one-time notice. Discovery checks the existing Timer artifact

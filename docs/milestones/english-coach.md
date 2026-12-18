@@ -19,8 +19,8 @@ model's support, with no special language mode.
 The [`owner terminal`](../../apps/cli/src/owner.ts) accepts `coach` only from its existing
 local input receiver. It takes no arguments and has no socket equivalent. A fresh completed
 speech turn can instead propose a switch. The existing session stays open during review.
-New speech, session loss or withdrawal invalidates the pending proposal. After terminal
-approval and installation verification, the owner ends that session before requesting the
+New speech, session loss or withdrawal invalidates the pending proposal. After checking run
+authorization or terminal approval and verifying installation, the owner ends that session before requesting the
 new one. A question about English or ordinary practice does not request the switch. Enter,
 `start` and wake remain ordinary conversations. Quit Jarvis before using the
 [module manager](../typescript-cli.md#external-modules) to install and enable the exact
@@ -32,7 +32,11 @@ and the process's existing [verified desktop observation](desktop-lock.md). Lock
 the graphical desktop once while Jarvis remains open. Unsupported or stale observation
 refuses practice without changing ordinary conversation availability. There is no override.
 
-The owner shows the reviewed module, version and full artifact digest, the exact voice
+`--hands-free` authorizes only the spoken switch without a code. On 18 December 2026,
+synthetic speech switched the ordinary session to one verified 3,571-character Coach
+session on a fake route. A simulated desktop lock ended it. No provider was contacted.
+
+For typed commands and ordinary runs the owner shows the reviewed module, version and full artifact digest, the exact voice
 provider, environment and model, data sent, possible charges, the one-session scope and
 maximum lifetime. Approve with the exact positive word and fresh code shown in the terminal.
 Anything else declines. The prompt drains queued input and refuses marked paste and reused

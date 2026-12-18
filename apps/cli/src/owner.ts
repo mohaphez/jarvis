@@ -44,6 +44,7 @@ import { parseSpokenTimerProposal } from "./spoken-action.js";
 import { REVIEWED_TIMER } from "./timer/source.js";
 
 export interface RunOptions extends VoiceUsageOptions {
+  readonly handsFree?: boolean;
   /** Arm local wake detection at start. Needs `wakeModels`. */
   readonly standby: boolean;
   /** Absolute directory with the approved "Hey Jarvis" model files. */
@@ -186,6 +187,7 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
     const owner = new Owner(ports, input, {
       voice: profile.voice,
       wakeAvailable: wake.mode !== "manual",
+      handsFree: options.handsFree === true && options.standby && desktop !== undefined,
       permissions,
       checkInCue,
       jobs: { host: ports.stdout.privateTerminal ? ports.jobs : undefined, ownership: owned.ownership, profilePath: location.file,
@@ -324,6 +326,7 @@ class Owner {
   readonly #screen: Screen;
   readonly #voice: ProviderSelection;
   readonly #wakeAvailable: boolean;
+  readonly #handsFree: boolean;
   readonly #permissions: PermissionStore;
   readonly #jobs: OwnerJobs;
   readonly #protectedJobs: boolean;
@@ -356,6 +359,7 @@ class Owner {
     options: {
       readonly voice: ProviderSelection;
       readonly wakeAvailable: boolean;
+      readonly handsFree: boolean;
       readonly permissions: PermissionStore;
       readonly checkInCue: CheckInCue;
       readonly jobs: OwnerJobsOptions;
@@ -365,6 +369,7 @@ class Owner {
     this.#input = input;
     this.#voice = options.voice;
     this.#wakeAvailable = options.wakeAvailable;
+    this.#handsFree = options.handsFree;
     this.#permissions = options.permissions;
     this.#protectedJobs = options.jobs.desktop !== undefined && options.jobs.host === undefined;
     this.#desktop = options.jobs.desktop;
@@ -378,7 +383,7 @@ class Owner {
       drained: (ms) => this.#screen.drained(ms),
       showPrivate: (texts) => this.#screen.showPrivate(texts),
       pause: () => this.#host?.pause(),
-      timerAlert: (authority) => this.#host?.timerAlert(authority) ?? false,
+      timerAlert: (authority, cue) => this.#host?.timerAlert(authority, cue) ?? false,
     });
     this.#stopped = new Promise((resolve) => {
       let requested = false;
@@ -554,7 +559,7 @@ class Owner {
       const timer = await this.#jobs.supportsVoiceActions();
       const opened = await ModuleStore.open(this.#desktop.storePath);
       const coach = opened.ok && await coachAvailable(opened.value);
-      this.#capabilities = Object.freeze({ timer, coach });
+      this.#capabilities = Object.freeze({ timer, coach, handsFree: this.#handsFree });
     }
     return this.#capabilities;
   }
@@ -563,7 +568,13 @@ class Owner {
     if (this.#desktop === undefined) return;
     if (this.#capabilities.timer) this.#screen.line('Timer: say “Set a timer for one minute” or type timer 55. Range: 1 second to 24 hours.');
     if (this.#capabilities.coach) this.#screen.line('English Coach: say “Start English Coach” or type coach while idle.');
-    if (this.#capabilities.timer || this.#capabilities.coach) this.#screen.line("Review requests here in the terminal. Speaking never approves them.");
+    if (this.#capabilities.timer || this.#capabilities.coach) {
+      if (this.#handsFree) {
+        this.#screen.line("Hands-free until quit: anyone near the microphone can use these voice commands on a verified, unlocked desktop.");
+        if (this.#capabilities.timer) this.#screen.line("Timers include a start sound and an alarm. Keep Jarvis running.");
+        if (this.#capabilities.coach) this.#screen.line(`Coach sends lesson instructions to ${routeLabel(this.#voice)} for one new conversation. Charges may apply.`);
+      } else this.#screen.line("Review requests here in the terminal. Restart with jarvis run --hands-free to allow these voice commands without codes.");
+    }
     if (!this.#capabilities.timer || !this.#capabilities.coach) {
       const missing = [!this.#capabilities.timer && "Timer", !this.#capabilities.coach && "English Coach"].filter(Boolean).join(" and ");
       this.#screen.line(`${missing} unavailable. Quit and run jarvis modules help to review setup.`);
@@ -575,7 +586,7 @@ class Owner {
     if (signal.aborted || status?.session !== session || status.state !== "active" || !this.#jobsDisclosable()) return false;
     const timer = parseSpokenTimerProposal(input);
     if (timer !== null && this.#capabilities.timer) {
-      this.#jobs.localProposal(timer.seconds, signal);
+      this.#jobs.localProposal(timer.seconds, signal, this.#handsFree ? "hands-free" : "review");
       return true;
     }
     if (!this.#capabilities.coach || input.length > 160 || /[\p{Cc}\p{Cf}]/u.test(input)) return false;
@@ -781,7 +792,7 @@ class Owner {
   async #prepareCoach(host: ConversationHost, request: CoachRequest, storePath: string): Promise<void> {
     if (!this.#coachCurrent(request)) return;
     const destination: ProviderDestination = Object.freeze({ role: "voice", ...this.#voice });
-    const approved = await this.#askJob({
+    const approved = (this.#handsFree && request.origin !== undefined) || await this.#askJob({
       lines: [request.origin === undefined ? "Start one English Coach practice conversation?" : "End this conversation and start one English Coach practice conversation?",
         `Module: ${REVIEWED_COACH.id}`, `Version: ${REVIEWED_COACH.version}`, `Artifact SHA-256: ${REVIEWED_COACH.sha256}`,
         `Destination: ${destination.role} / ${routeLabel(destination)}`,

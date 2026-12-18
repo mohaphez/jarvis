@@ -12,6 +12,23 @@
 - Local microphone use, wake standby and each exact hosted destination have separate permission questions. Choose `once`, `process` (until Jarvis stops), `always` for that one scope, or `deny`. Legacy `yes` remains temporary. Only `always` is saved, and saved choices can be inspected and revoked.
 - Conversation text is shown in the terminal only when standard output is a terminal. It is never written to a file, pipe or log, and Jarvis keeps no recording.
 
+## Hands-free voice actions
+
+With [wake files](#standby) installed, run `jarvis run --hands-free`. This enables standby
+and authorizes the following spoken requests for this run. Anyone the microphone picks up
+can make them. Lock and unlock once with Jarvis open and wait for “Desktop verified”.
+Say “Hey Jarvis”, wait for the connection sound and then give the request.
+
+- “Set a timer for one minute” starts the approved local Timer. Listen for “Timer started”
+  or two rising notes. The distinct three-note alarm follows a saved result at a safe pause.
+  Leave Jarvis running and the desktop unlocked. A model reply is not confirmation.
+- “Start English Coach” switches to one new conversation with the reviewed lesson instructions
+  on your selected route. Normal voice permissions, charges and the 120-second limit apply.
+
+After sleep or inactivity, wait for the ready sound and say “Hey Jarvis” again. Quit to
+end hands-free access. Use `jarvis run --standby` instead to require a code for each request.
+Typed commands still need review in either mode. This is local wake listening, not remote access.
+
 ## Private reviewed memory
 
 Run `jarvis memory`, choose Memory in Home, or open Settings > Access and permissions > Memory.
@@ -422,8 +439,8 @@ Coach is a skill, not an executable tool. It needs no capability grant.
    cannot be recalled. The limit is 120 seconds including approval and setup, or less
    if your ordinary limits end the conversation sooner.
 
-Each practice session needs fresh approval. Enter at idle, `start` and wake always start
-ordinary conversation. Speech can request review but cannot approve it. Nothing automatically
+The [hands-free option](#hands-free-voice-actions) preauthorizes spoken switches only.
+Enter at idle, `start` and wake always start ordinary conversation. Nothing automatically
 retries a failed request. Live teaching quality and language support remain unverified.
 
 ### Installed Timer in the owner terminal
@@ -447,7 +464,8 @@ question shows the exact canonical seconds, module, version, tool, capability, l
 one operation, limits, absolute deadline, result retention and cancellation rules. No network,
 account, provider or paid action is requested by the Timer. Only the canonical seconds reach it.
 
-Every positive discovery, countdown, alert, read, cancel or delete choice needs the exact word
+Outside a [hands-free spoken Timer](#hands-free-voice-actions), every positive discovery,
+countdown, alert, read, cancel or delete choice needs the exact word
 and a fresh one-use numeric code shown separately in that current prompt. Enter the word, one
 space and the code. Bare words, wrong or old codes, control characters and marked paste are
 refused. Queued input is discarded at each fresh boundary. Bracketed paste protection also

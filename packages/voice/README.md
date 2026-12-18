@@ -78,7 +78,9 @@ awaiting cleanup; cue output failures are contained.
 ### Trusted local Timer alert
 
 The production Linux adapter also implements the optional
-`timerAlert(authority: AbortSignal): boolean` method. It requests one fixed nonverbal Timer
+`timerAlert(authority: AbortSignal, cue?: TimerCue): boolean` method. During the original
+session, `timer-started` requests fixed local speech or two rising tones after verified
+start progress. Expiration can interrupt that sound. The default is one fixed nonverbal Timer
 expiration pattern, 600 ms of generated 48 kHz mono signed-16-bit PCM. It accepts no text,
 duration, resource path or audio. It uses no speech synthesizer, provider or microphone.
 This separate entry point works in manual mode without enabling ordinary transition cues.

@@ -156,7 +156,7 @@ export async function setup(ports: CliPorts): Promise<number> {
       return refused("Voice model saved, but no key was stored. Try again with: jarvis key set");
     }
     out.line();
-    out.line("Next: run `jarvis run`. Review any optional modules, then press Enter to talk.");
+    out.line("Next: run `jarvis run` for manual use. With wake files installed, `jarvis run --hands-free` lets anyone nearby start Timers and English Coach by voice.");
     return 0;
   });
 }

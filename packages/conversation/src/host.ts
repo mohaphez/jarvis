@@ -24,6 +24,7 @@ import {
   createLinuxVoice,
   type LinuxVoice,
   type LinuxVoiceOptions,
+  type TimerCue,
   type VoiceFault,
   type VoiceFaultSource,
   type VoiceCue,
@@ -531,13 +532,15 @@ export class ConversationHost {
   }
 
   /**
-   * Trusted in-process request for one fixed nonverbal Timer expiration pattern. Only a
+   * Trusted in-process request for one fixed Timer cue. Only a
    * current safe pause on Linux may accept it, including manual mode after a conversation.
    * The caller claims once and validates opt-in, expiry and privacy before calling, then
    * aborts authority synchronously on lock or revocation. `true` never proves delivery.
    */
-  timerAlert(authority: AbortSignal): boolean {
-    return this.pause().safe && (this.#localVoice?.timerAlert?.(authority) ?? false);
+  timerAlert(authority: AbortSignal, cue: TimerCue = "timer-expired"): boolean {
+    const pause = this.pause();
+    return pause.safe && (cue === "timer-expired" || pause.conversation !== null) &&
+      (this.#localVoice?.timerAlert?.(authority, cue) ?? false);
   }
 
   /** Numeric diagnostics, or `null` while the profile has diagnostics off. */

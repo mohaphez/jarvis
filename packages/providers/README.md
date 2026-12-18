@@ -3,11 +3,11 @@
 ## Fixed local capability guidance
 
 Trusted hosts may pass `VoiceProviderOptions.localCapabilities` as
-`{ timer: boolean, coach: boolean }`. Both values must be actual booleans. This selects
+`{ timer: boolean, coach: boolean, handsFree?: boolean }`. Each supplied flag must be boolean. This selects
 fixed local-only instructions without module descriptions or delegated-tool advertising.
-An available Timer accepts proposals for terminal review from 1 second to 24 hours,
-including minutes and hours. Explicit English Coach requests require separate terminal
-selection; ordinary tutoring remains conversation. Absent modules are not offered.
+An available Timer accepts proposals from 1 second to 24 hours, including minutes and hours.
+The host can advertise hands-free handling instead of terminal review for Timer and explicit
+English Coach requests. Ordinary tutoring remains conversation. Absent modules are not offered.
 These flags install no tools, create no proposal callback and grant no permission.
 The conversation host owns the completed-turn `localProposal` callback. Existing hosts
 that omit the flags retain their plain or delegated instruction selection.

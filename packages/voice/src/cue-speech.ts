@@ -14,6 +14,7 @@ const SPEECH_TIMEOUT_MS = 1_500;
 const KILL_GRACE_MS = 100;
 const PHRASES = {
   connected: "I'm here",
+  "timer-started": "Timer started",
   "check-in": "Do you want to keep talking?",
 } as const;
 
@@ -21,7 +22,7 @@ export type SpokenCue = keyof typeof PHRASES;
 export type CueSpeech = (cue: SpokenCue, signal: AbortSignal) => Promise<readonly Int16Array[] | undefined>;
 
 /**
- * The one supported offline speech path. eSpeak NG writes a WAV to stdout; only the two fixed
+ * The one supported offline speech path. eSpeak NG writes a WAV to stdout; only the fixed
  * phrases above cross the process boundary. No environment, shell, arbitrary text, recording or
  * device selection is accepted. A missing binary or any bad result selects generated PCM.
  */

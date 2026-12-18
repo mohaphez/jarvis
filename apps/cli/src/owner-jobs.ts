@@ -21,6 +21,7 @@ import {
 import type { ConversationActionRequest, ConversationPause } from "@jarvis/conversation";
 import type { ClientActionResult } from "@jarvis/providers";
 import type { ProfileOwnership } from "@jarvis/security";
+import type { TimerCue } from "@jarvis/voice";
 
 import { JobNotices } from "./job-notices.js";
 import type { DesktopJobs } from "./desktop-jobs.js";
@@ -190,7 +191,7 @@ export interface JobsTerminal {
   showPrivate(texts: readonly string[]): DirectWrite;
   /** The conversation host's in-process turn observation, once the host exists. */
   pause(): ConversationPause | undefined;
-  timerAlert?(authority: AbortSignal): boolean;
+  timerAlert?(authority: AbortSignal, cue?: TimerCue): boolean;
 }
 
 export interface OwnerJobsOptions {
@@ -270,9 +271,9 @@ export class OwnerJobs {
     return this.#timer === undefined ? [] : [(this.#host as DesktopJobs).guidance()];
   }
 
-  localProposal(seconds: string, signal: AbortSignal): void {
+  localProposal(seconds: string, signal: AbortSignal, mode: "review" | "hands-free"): void {
     if (this.#busy || !this.#terminal.disclosable()) { this.#terminal.line(JOB_TEXT.busy); return; }
-    this.#timer?.localProposal(seconds, signal);
+    this.#timer?.localProposal(seconds, signal, mode);
   }
 
   timerCommand(text: string): void {
@@ -523,7 +524,7 @@ export class OwnerJobs {
     if (change === "changed") {
       this.withdrawQuestion();
       if (this.#timer !== undefined && this.#terminal.disclosable() && this.#available()) {
-        this.#terminal.line("Desktop verified. Local requests are ready for review.");
+        this.#terminal.line("Desktop verified. Local requests are available.");
       }
       this.noticeOpportunity();
       return;

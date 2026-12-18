@@ -11,7 +11,8 @@ language selector, interface language flag or locale detection. See the
 
 Setup distinguishes the selected voice model from optional local modules. The installed
 owner offers staged packages before opening voice and reports when desktop verification
-allows review. This status grants no permission to run a tool or start a lesson.
+allows access. Setup explains the separate [hands-free launch](../typescript-cli.md#hands-free-voice-actions).
+Neither setup nor the Settings standby choice enables hands-free actions.
 
 This is the terminal portion of [M6](../DEFINITION_OF_DONE.md#m6-desktop), not completion of
 that gate. There is no tray, device readiness guarantee, monetary estimate, new module,

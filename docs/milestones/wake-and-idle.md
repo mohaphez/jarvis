@@ -9,7 +9,9 @@ Live multilingual conversation quality and language switching are NOT VERIFIED b
 
 ## Current behavior and ownership
 
-`jarvis run --standby` resolves `$HOME/.local/share/jarvis/wake-models` when no directory
+`jarvis run --hands-free` adds [spoken module authorization](voice-actions.md) to standby.
+An offline run on 18 December 2026 rearmed after sleep and accepted a second synthetic wake.
+Both this mode and `jarvis run --standby` resolve `$HOME/.local/share/jarvis/wake-models` when no directory
 is supplied. An explicit `--wake-models` wins. Bare `run` stays manual. On 18 December
 2026 a disposable terminal with injected audio selected the expected `hey-jarvis` path,
 requested wake permission, and exited after denial without capture or a provider call.

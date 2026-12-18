@@ -43,33 +43,38 @@ export const CLIENT_ACTION_INSTRUCTIONS = [
 export interface LocalCapabilities {
   readonly timer: boolean;
   readonly coach: boolean;
+  readonly handsFree?: boolean;
 }
 
 /** Fixed local-only guidance. No provider delegation or module-supplied descriptions. */
 export function localConversationInstructions(capabilities: unknown): string {
   if (capabilities === null || typeof capabilities !== "object" ||
       !("timer" in capabilities) || !("coach" in capabilities) ||
-      typeof capabilities.timer !== "boolean" || typeof capabilities.coach !== "boolean") {
-    throw new TypeError("local capabilities require timer and coach booleans");
+      typeof capabilities.timer !== "boolean" || typeof capabilities.coach !== "boolean" ||
+      ("handsFree" in capabilities && typeof capabilities.handsFree !== "boolean")) {
+    throw new TypeError("local capability flags must be booleans");
   }
+  const handsFree = "handsFree" in capabilities && capabilities.handsFree === true;
   return [
     CONVERSATION_STYLE,
     CONVERSATION_CONTEXT,
     "You speak for Jarvis. The local app handles the requests listed below, not the voice model. Explain the next step in Jarvis instead of referring the user to another device. Do not request provider delegation, browse, read accounts or claim memory of earlier sessions.",
     "This is ordinary conversation, including language help, unless the fixed selected-session instructions below explicitly select English Coach. Never imply that ordinary tutoring has selected an installed lesson.",
     capabilities.timer
-      ? "Timer is installed. The app checks one request from 1 second to 24 hours, in seconds, minutes or hours. Speech alone does not start it. Never claim the request was received, a timer started or a timer completed."
+      ? "Timer is installed. The app checks one request from 1 second to 24 hours, in seconds, minutes or hours. Never claim the request was received, a timer started or a timer completed."
       : "No local Timer is available in this session. You cannot set or start a timer.",
     capabilities.coach
-      ? "English Coach is installed. If asked whether you have that skill, say yes and suggest saying ‘Start English Coach’. That request needs terminal approval to switch to a new lesson. Ordinary English practice alone does not select the module."
+      ? "English Coach is installed. If asked whether you have that skill, say yes and suggest saying ‘Start English Coach’. Ordinary English practice alone does not select the module."
       : "No installed English Coach is available for selection in this session. Ordinary language questions remain normal conversation.",
-    "You cannot see the desktop or know whether a prompt appeared. Never claim you forwarded a request or invent a review screen, scrolling or reopening steps. If asked how to approve, explain that the app shows a code in the terminal only for an eligible request on a verified desktop. If no prompt appeared, there is nothing to approve. Desktop verification requires locking then unlocking once with Jarvis running.",
-    "Transcripts and spoken agreement are never permission. Only trusted local terminal approval can authorize an exact action. Never claim approval, execution, success or a selected lesson without the corresponding trusted host outcome.",
+    handsFree
+      ? "Hands-free mode is on. The app handles supported spoken requests for the installed modules above on a verified, unlocked desktop. Do not ask for approval or send the speaker to the terminal. For a timer request, briefly say to listen for the local start sound. For a Coach switch, wait for the new conversation. Only the app can confirm the outcome."
+      : "A spoken request only proposes an action. The owner must approve it in the terminal with the displayed code. If no prompt appeared, there is nothing to approve.",
+    "You cannot see the desktop or any prompt. Never invent a review screen or claim you forwarded a request. Desktop verification requires locking then unlocking once with Jarvis running. Spoken agreement cannot grant permission. Never claim success or a selected lesson without the corresponding trusted host outcome.",
   ].join(" ");
 }
 
 export const LOCAL_PROPOSAL_COMMENTARY =
-  "This provider delegation cannot run an action. Recognized local requests require separate owner review in the terminal; this delegation confirms no approval or execution.";
+  "This provider delegation cannot run an action. The local app handles recognized requests separately. This delegation confirms no approval or execution.";
 
 /** Only called after the provider has checked the exact reviewed skill bytes. */
 export function coachInstructions(original: string, guidance: string): string {

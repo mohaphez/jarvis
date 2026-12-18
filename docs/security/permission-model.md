@@ -11,6 +11,16 @@ All entry points use the same local authorization decision. A tool declaration d
 | Send, delete, purchase or change remote state | One trusted local confirmation of the exact effect, with OS reauthentication where required |
 | Reveal credentials, arbitrary shell or unsupported operation | Deny |
 
+`jarvis run --hands-free` is explicit local authorization for this process only. Anyone
+within microphone range can trigger the two reviewed voice actions on a verified, unlocked
+desktop. A fresh completed speech turn selects a bounded duration for the pinned, enabled,
+capability-approved local Timer (including discovery, one countdown, private result and
+local alerts), or one new session with the pinned, enabled English Coach on the selected
+voice destination. Recheck the installation and current authority for each request. Keep
+microphone, hosted consent, usage limits and lock withdrawal separate. Quit to revoke.
+This never covers typed requests, delegated calls, arbitrary modules, history, memory or
+remote changes. A wake or spoken yes creates no authority. Other runs keep terminal review.
+
 1. Resolve a known tool and version. Validate types, limits, resource identity and destination. Reject unknown fields and malformed values before coercion.
 2. Freeze the normalized request. Bind its fingerprint to the local user, account, job, session, tool version, arguments, content, destination, expiry and one-time nonce. Display meaningful details using trusted UI, not model-written approval text.
 3. Default to deny on timeout, lock, ambiguity, missing UI or policy error. A spoken yes may express intent but cannot replace trusted confirmation. Never broaden a grant on retry.

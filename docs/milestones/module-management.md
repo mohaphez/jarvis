@@ -23,8 +23,9 @@ Timer 0.2.0 and English Coach 0.1.0 independently of any catalog. No network loo
 
 For a missing Timer or English Coach, it offers one English review with the exact id, version
 and full digest. A fresh `2` installs and enables that package. Timer also approves only its
-declared `timer` local capability. Enter skips. No module runs, and every later job or Coach
-session still requires its own review. Provider and voice permissions remain separate.
+declared `timer` local capability. Enter skips. No module runs. The prompt distinguishes
+installation from [hands-free run authorization](../security/permission-model.md).
+Provider and voice permissions remain separate.
 
 The helper reuses the module manager's private-terminal confirmation and bounded artifact
 reader, then rechecks the artifact pin, store directory identity and installed state before

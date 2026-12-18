@@ -67,8 +67,9 @@ authority and does not extend an existing session ticket.
 The independent content-retention ceiling includes that same minute, so a 24-hour timer's
 receipt can remain available when it finishes. The exact retention is shown for approval.
 
-`TimerOwner.localProposal(seconds, signal)` synchronously reserves a validated canonical
-local proposal through the same request path. It creates no delegation or grant. Withdrawal
+`TimerOwner.localProposal(seconds, signal, mode)` synchronously reserves a validated canonical
+local proposal through the same request path. The default is `review`. The CLI only passes
+`hands-free` for a completed local speech turn under explicit run authorization. Withdrawal
 cancels a pending question; after the exact grant the independent operation keeps its own
 lifetime. Lock, revocation and shutdown still abort it.
 
@@ -81,8 +82,8 @@ has no call method.
 For each exact approval, the owner must:
 
 1. Freeze its own job request with fresh local request and operation UUIDs and the parser's
-   canonical seconds. Display the runner's exact intent, limits and deadline in trusted UI.
-2. Obtain the user's exact approval, await `source.reverify()`, then recheck the same pending
+   canonical seconds. Validate the runner's exact intent, limits and deadline in both modes.
+2. Check hands-free scope or obtain exact terminal approval, await `source.reverify()`, then recheck the same pending
    intent, current unlocked authority and approval signal before returning literal `true`.
    A successful re-verification is installation evidence, not consent.
 3. Keep the runner and source alive after voice ends. Read `source.status` for current

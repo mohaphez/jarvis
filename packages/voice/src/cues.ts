@@ -4,7 +4,8 @@ import { type CueSpeech, synthesizeCue } from "./cue-speech.js";
 import { FRAME_SAMPLES, isSilent, toSample } from "./pcm.js";
 
 export type VoiceCue = "wake-ready" | "wake-detected" | "connected" | "check-in" | "start-failed" | "ended";
-export type LocalCue = VoiceCue | "timer-expired";
+export type TimerCue = "timer-started" | "timer-expired";
+export type LocalCue = VoiceCue | TimerCue;
 
 interface Tone {
   readonly frequency: number;
@@ -38,6 +39,11 @@ const PATTERNS: Readonly<Record<LocalCue, readonly Tone[]>> = {
     { frequency: 440, milliseconds: 90 },
     { frequency: 330, milliseconds: 120 },
   ],
+  "timer-started": [
+    { frequency: 740, milliseconds: 110 },
+    { frequency: 0, milliseconds: 50 },
+    { frequency: 1_480, milliseconds: 170 },
+  ],
   "timer-expired": [
     { frequency: 1_200, milliseconds: 120 },
     { frequency: 0, milliseconds: 80 },
@@ -55,7 +61,7 @@ export async function renderCue(
   signal: AbortSignal,
   speech: CueSpeech = synthesizeCue,
 ): Promise<readonly Int16Array[]> {
-  if (cue === "connected" || cue === "check-in") {
+  if (cue === "connected" || cue === "check-in" || cue === "timer-started") {
     try {
       const rendered = await speech(cue, signal);
       if (

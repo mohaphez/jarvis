@@ -28,6 +28,12 @@ The Linux source selects wake sounds independently of the optional conversation 
 
 ### Revocable Timer pattern
 
+In [hands-free mode](voice-actions.md) the host also accepts `timer-started` for the
+original active conversation at a safe pause, only after correlated start progress.
+It uses the fixed phrase “Timer started” or two rising tones. A completed Timer takes
+priority. On 18 December 2026 the silent sink received 18 fallback frames on start and
+30 expiration frames after sleep, without any physical device or provider.
+
 The caller first claims once, validates opt-in, the exact elapsed Timer receipt and current
 privacy, then calls with a live `AbortSignal`. The host reuses `pause()` to admit only `ready`
 or `resting`. The Linux adapter refuses cue/replay conflicts and requests made while a
@@ -89,8 +95,7 @@ ordinary transition remains a separate follow-up.
 
 ## Extension point
 
-The installed Timer host is the next consumer of `ConversationHost.timerAlert`. It must add
-the explicit opt-in, verified elapsed receipt, unique notification claim, safe-pause routing
-and synchronous revocation itself. The audio method deliberately cannot establish them.
+The installed Timer host supplies authorization, verified receipts, unique notification
+claims, safe-pause routing and synchronous revocation. Audio cannot establish them.
 
 Change cue meanings only at the host transition mapping and [cue pattern table](../../packages/voice/src/cues.ts), then verify both outside wake gating and session metric isolation. A new spoken cue requires a fixed identifier and fallback in that same module, plus permission/privacy review. The next useful evidence is an owner-run physical listening check after integrated offline CLI verification; it requires separate hardware authorization.

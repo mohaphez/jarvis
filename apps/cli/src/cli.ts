@@ -31,7 +31,7 @@ const EXIT_USAGE = 2;
 const EXIT_UNSAFE_TERMINAL = 4;
 /** Commands that show trusted prompts or run Jarvis: they need every terminal output writable without blocking. */
 const INTERACTIVE = new Set(["settings", "setup", "key set", "run", "wake test", "wake calibrate", "audio check", "audio save-current", "audio calibrate"]);
-const RUN_OPTIONS = new Set(["standby", "wake-models", "wake-threshold", "idle-seconds", "check-in", "max-starts", "max-session-seconds"]);
+const RUN_OPTIONS = new Set(["hands-free", "standby", "wake-models", "wake-threshold", "idle-seconds", "check-in", "max-starts", "max-session-seconds"]);
 
 const HELP = [
   "Jarvis: a voice assistant for the Linux terminal. Conversation languages depend on the selected model.",
@@ -39,9 +39,9 @@ const HELP = [
   "Say ‘Set a timer for one minute’ or type timer 55. Type jobs help for private history.",
   "Both require a verified unlocked desktop. Typed Timer needs no provider key.",
   "Timer accepts 1 second to 24 hours. Install, enable and approve its local capability first.",
-  "Confirm each operation locally with a fresh code. Alerts are optional for that countdown only.",
+  "By default, confirm each operation locally with a fresh code and choose alerts for that countdown.",
   "For English practice, enable English Coach. Say ‘Start English Coach’ or type coach while idle.",
-  "Each session needs a verified desktop, fresh Coach approval and ordinary voice permissions.",
+  "Each lesson needs a verified desktop and ordinary voice permissions.",
   "",
   "Usage: jarvis <command>",
   "  (no arguments)            Open Home in a terminal; show this help in a pipe.",
@@ -62,6 +62,8 @@ const HELP = [
   "                            Return microphone-check, conversation, wake, connections or all to ask.",
   "",
   "Run:",
+  "  run --hands-free          Start standby and allow nearby speakers to start installed Timers with alerts",
+  "                            and English Coach sessions on your voice route without codes until quit. Charges may apply.",
   "  run [--standby] [--wake-models <directory>] [--wake-threshold <decimal>] [--idle-seconds <10..60>] [--check-in]",
   "                            --standby listens for ‘Hey Jarvis’ using ~/.local/share/jarvis/wake-models unless overridden.",
   "                            Start Jarvis. Default idle is 20 s; a shorter profile limit still wins.",
@@ -116,6 +118,7 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
       options: {
         help: { type: "boolean", short: "h" },
         standby: { type: "boolean" },
+        "hands-free": { type: "boolean" },
         "wake-models": { type: "string" },
         "wake-threshold": { type: "string" },
         "idle-seconds": { type: "string" },
@@ -145,10 +148,11 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
     }
     return 0;
   }
-  const runOnly = values.standby === true || values["idle-seconds"] !== undefined || values["check-in"] === true ||
+  const standby = values.standby === true || values["hands-free"] === true;
+  const runOnly = standby || values["idle-seconds"] !== undefined || values["check-in"] === true ||
     values["max-starts"] !== undefined || values["max-session-seconds"] !== undefined;
   if (runOnly && command !== "run") {
-    return usage(ports, "--standby, --idle-seconds, --check-in, --max-starts and --max-session-seconds apply to jarvis run only.");
+    return usage(ports, "--hands-free, --standby, --idle-seconds, --check-in, --max-starts and --max-session-seconds apply to jarvis run only.");
   }
   if (values["wake-models"] !== undefined && command !== "run" && command !== "wake") {
     return usage(ports, "--wake-models applies to jarvis run and jarvis wake check/test/calibrate only.");
@@ -223,13 +227,14 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
         return usage(ports, thresholdUsage());
       }
       const home = ports.environment["HOME"];
-      const wakeModels = values["wake-models"] ?? (values.standby === true && home !== undefined && isAbsolute(home)
+      const wakeModels = values["wake-models"] ?? (standby && home !== undefined && isAbsolute(home)
         ? join(home, ".local/share/jarvis/wake-models") : undefined);
       if (wakeThreshold !== undefined && wakeModels === undefined) {
         return usage(ports, "--wake-threshold requires --wake-models.");
       }
       const options = {
-        standby: values.standby === true,
+        standby,
+        handsFree: values["hands-free"] === true,
         wakeModels,
         ...(wakeThreshold === undefined ? {} : { wakeThreshold }),
         ...(idleSeconds === undefined ? {} : { idleSeconds }),

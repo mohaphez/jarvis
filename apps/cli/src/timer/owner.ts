@@ -22,12 +22,14 @@ interface Operation {
   readonly abort: AbortController;
   readonly pending: AbortController;
   readonly origin: symbol | null;
+  readonly handsFree: boolean;
   readonly resolve: (result: ClientActionResult) => void;
   source: ReviewedTimerSource | undefined;
   runner: IndependentJobRunner | undefined;
   job: string | undefined;
   granted: boolean;
   alerts: boolean;
+  startCuePending: boolean;
   saved: boolean;
   finished: boolean;
   timer: ReturnType<typeof setTimeout> | undefined;
@@ -79,7 +81,20 @@ export class TimerOwner {
   }
 
   turnChanged(): void { this.#notices?.stale(); }
-  noticeOpportunity(): void { this.#notices?.schedule(); }
+  noticeOpportunity(): void {
+    const operation = this.#operation;
+    if (operation?.startCuePending) {
+      const terminal = this.#options.terminal;
+      const pause = terminal.pause();
+      if (operation.finished || pause?.conversation !== operation.origin || !this.#current(operation)) {
+        operation.startCuePending = false;
+      } else if (pause.safe && terminal.disclosable()) {
+        operation.startCuePending = false;
+        terminal.timerAlert?.(operation.abort.signal, "timer-started");
+      }
+    }
+    this.#notices?.schedule();
+  }
   withdrawQuestion(): void {
     const operation = this.#operation;
     if (operation !== undefined && !operation.granted) {
@@ -123,9 +138,9 @@ export class TimerOwner {
     });
   }
 
-  localProposal(seconds: string, signal: AbortSignal): void {
+  localProposal(seconds: string, signal: AbortSignal, mode: "review" | "hands-free" = "review"): void {
     if (signal.aborted || parseTimerSeconds(seconds) !== seconds) return;
-    void this.#request(seconds, signal);
+    void this.#request(seconds, signal, mode);
   }
 
   spoken(request: ConversationActionRequest): Promise<ClientActionResult> {
@@ -145,8 +160,10 @@ export class TimerOwner {
     return this.#request(proposal.seconds, request.signal);
   }
 
-  #request(seconds: string, proposalSignal?: AbortSignal): Promise<ClientActionResult> {
+  #request(seconds: string, proposalSignal?: AbortSignal, mode: "review" | "hands-free" = "review"): Promise<ClientActionResult> {
     const terminal = this.#options.terminal;
+    const origin = terminal.pause()?.conversation ?? null;
+    if (mode === "hands-free" && (origin === null || proposalSignal?.aborted !== false)) return Promise.resolve({ status: "denied" });
     if (!this.#allowed() || !terminal.disclosable() || (this.#operation !== undefined && !this.#operation.finished)) {
       terminal.line(!this.#allowed() ? this.#options.desktop.guidance() : "A Timer or question is already active. Nothing new was started.");
       return Promise.resolve({ status: "unavailable" });
@@ -159,8 +176,8 @@ export class TimerOwner {
     const operation: Operation = {
       operationId: randomUUID(), requestId: randomUUID(), seconds,
       expiresAt: approvalExpiresAt + Number(seconds) * 1000, approvalExpiresAt,
-      abort: new AbortController(), pending: new AbortController(), origin: terminal.pause()?.conversation ?? null,
-      source: undefined, runner: undefined, job: undefined, granted: false, alerts: false, saved: false, finished: false, timer: undefined, approvalTimer: undefined,
+      abort: new AbortController(), pending: new AbortController(), origin, handsFree: mode === "hands-free",
+      source: undefined, runner: undefined, job: undefined, granted: false, alerts: false, startCuePending: false, saved: false, finished: false, timer: undefined, approvalTimer: undefined,
       resolve: (value) => {
         if (resolved) return;
         resolved = true;
@@ -206,7 +223,7 @@ export class TimerOwner {
       operation.resolve({ status: "unavailable" });
       return;
     }
-    if (!(await terminal.confirm(DISCOVERY, AbortSignal.any([operation.abort.signal, operation.pending.signal]))) || !this.#pending(operation)) {
+    if (!operation.handsFree && (!(await terminal.confirm(DISCOVERY, AbortSignal.any([operation.abort.signal, operation.pending.signal]))) || !this.#pending(operation))) {
       operation.resolve({ status: "denied" });
       return;
     }
@@ -215,7 +232,11 @@ export class TimerOwner {
       isAllowed: () => this.#current(operation) && (operation.granted || !operation.pending.signal.aborted),
       onStarted: (event) => {
         if (this.#current(operation) && operation.granted && event.operationId === operation.operationId && event.total === Number(operation.seconds)) {
-          if (terminal.disclosable()) terminal.showPrivate(["The approved Timer reports it started. Completion and saved success are still pending."]);
+          if (terminal.disclosable()) terminal.showPrivate([`Timer started for ${operation.seconds} seconds.`]);
+          if (operation.handsFree) {
+            operation.startCuePending = true;
+            this.noticeOpportunity();
+          }
         }
       },
     });
@@ -281,17 +302,8 @@ export class TimerOwner {
     const signal = AbortSignal.any([runnerSignal, operation.abort.signal, operation.pending.signal]);
     const question = approvalQuestion(intent, { kind: "tool", tool: source.tool, inputs: { seconds: operation.seconds }, purpose: "timer" });
     if (question === null) return false;
-    const exact: JobQuestion = {
-      ...question,
-      lines: [...question.lines.slice(0, -1), `  Countdown: exactly ${operation.seconds} seconds. This approval never sends speech to the module.`,
-        `  Operation identity: ${intent.operationId}. This approval cannot transfer to another operation.`,
-        "  Alerts are off unless separately chosen next. A generic notice and one nonverbal cue may be attempted at a safe pause, including after voice closes."],
-      accepted: "Choice recorded. Timer verification and a separate alert choice are still pending; nothing is confirmed complete.",
-    };
-    if (!(await terminal.confirm(exact, signal)) || !this.#pending(operation)) { operation.resolve({ status: "denied" }); return false; }
-    const choice = { silent: false };
-    operation.alerts = await terminal.confirm({ ...ALERTS, alternative: { word: "silent", select: () => { choice.silent = true; } } }, signal);
-    if ((!operation.alerts && !choice.silent) || !this.#pending(operation) || signal.aborted) return false;
+    if (operation.handsFree) operation.alerts = true;
+    else if (!(await this.#review(operation, question, signal))) return false;
     const verified = await source.reverify();
     if (!verified || !this.#pending(operation) || wasAborted(signal) ||
         !terminal.disclosable() || source.status !== "ready" || operation.expiresAt - Date.now() <= Number(operation.seconds) * 1000 + 1000) {
@@ -301,8 +313,23 @@ export class TimerOwner {
     }
     operation.granted = true;
     clearTimeout(operation.approvalTimer);
-    terminal.line("Approved once for this Timer. The runner must save its claim before dispatch; completion is still pending.");
+    if (!operation.handsFree) terminal.line("Approved once for this Timer. The runner must save its claim before dispatch; completion is still pending.");
     return true;
+  }
+
+  async #review(operation: Operation, question: JobQuestion, signal: AbortSignal): Promise<boolean> {
+    const terminal = this.#options.terminal;
+    const exact: JobQuestion = {
+      ...question,
+      lines: [...question.lines.slice(0, -1), `  Countdown: exactly ${operation.seconds} seconds. This approval never sends speech to the module.`,
+        `  Operation identity: ${operation.operationId}. This approval cannot transfer to another operation.`,
+        "  Alerts are off unless separately chosen next. A generic notice and one nonverbal cue may be attempted at a safe pause, including after voice closes."],
+      accepted: "Choice recorded. Timer verification and a separate alert choice are still pending; nothing is confirmed complete.",
+    };
+    if (!(await terminal.confirm(exact, signal)) || !this.#pending(operation)) { operation.resolve({ status: "denied" }); return false; }
+    const choice = { silent: false };
+    operation.alerts = await terminal.confirm({ ...ALERTS, alternative: { word: "silent", select: () => { choice.silent = true; } } }, signal);
+    return (operation.alerts || choice.silent) && this.#pending(operation) && !signal.aborted;
   }
 
   #observed(operation: Operation, found: IndependentInboxLookup): void {
@@ -317,7 +344,10 @@ export class TimerOwner {
 
   #allowed(): boolean { return !this.#closed && this.#options.desktop.available(); }
   #current(operation: Operation): boolean { return this.#operation === operation && !operation.abort.signal.aborted && this.#allowed(); }
-  #pending(operation: Operation): boolean { return this.#current(operation) && !operation.pending.signal.aborted && Date.now() < operation.approvalExpiresAt; }
+  #pending(operation: Operation): boolean {
+    return this.#current(operation) && !operation.pending.signal.aborted && Date.now() < operation.approvalExpiresAt &&
+      (!operation.handsFree || this.#options.terminal.pause()?.conversation === operation.origin);
+  }
 
   revoke(reason: "locked" | "revoked" | "shutdown"): void { void this.#retire(reason); }
   async close(): Promise<void> {

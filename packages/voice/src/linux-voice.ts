@@ -4,7 +4,7 @@ import { isAbsolute, normalize } from "node:path";
 
 import type { ActivitySink, AudioCapture, AudioPlayback, LocalVoice, Releasable } from "@jarvis/core";
 
-import { renderCue, type LocalCue, type VoiceCue } from "./cues.js";
+import { renderCue, type LocalCue, type TimerCue, type VoiceCue } from "./cues.js";
 import { VoiceError, type VoiceFault, type VoiceFaultHandler } from "./errors.js";
 import {
   InputVolumeAutomation,
@@ -89,11 +89,11 @@ export interface LinuxVoice extends LocalVoice {
   /** Play one current local cue. It never opens a provider connection or feeds provider input. */
   cue(cue: VoiceCue): void;
   /**
-   * Accept one fixed nonverbal Timer pattern while authority is live and no cue or replay
+   * Accept one fixed Timer pattern while authority is live and no cue or replay
    * owns output. Optional for existing adapters. `true` is acceptance, never delivery proof.
    * The trusted caller owns permission, expiry and the one-time claim, and aborts on revocation.
    */
-  timerAlert?(authority: AbortSignal): boolean;
+  timerAlert?(authority: AbortSignal, cue?: TimerCue): boolean;
   /** Invalidate pending synthesis and local cue playback before a lifecycle transition. */
   cancelCue(): void;
   /**
@@ -152,6 +152,10 @@ export function createLinuxVoice(options: LinuxVoiceOptions): LinuxVoice {
           onStatus: inputVolume.onStatus ?? (() => undefined),
         });
   return new LinuxVoiceAdapter(capture, playback, wake, options.onFault, automation, options.onWakeReady);
+}
+
+function isTimerCue(cue: unknown): cue is TimerCue {
+  return cue === "timer-started" || cue === "timer-expired";
 }
 
 function validTarget(target: unknown, name: string): string | undefined {
@@ -449,19 +453,21 @@ class LinuxVoiceAdapter implements LinuxVoice {
     }
   }
 
-  timerAlert(authority: AbortSignal): boolean {
+  timerAlert(authority: AbortSignal, cue: TimerCue = "timer-expired"): boolean {
     if (
+      !isTimerCue(cue) ||
+      (cue === "timer-started" && this.#session === undefined) ||
       !(authority instanceof AbortSignal) ||
       authority.aborted ||
       this.#closed ||
       this.#replaying ||
-      this.#cueKind !== undefined ||
+      (this.#cueKind !== undefined && !(this.#cueKind === "timer-started" && cue === "timer-expired")) ||
       this.#replayExits.size > 0 ||
       this.#retiringPlayers.size > 0
     ) {
       return false;
     }
-    this.#startCue("timer-expired", this.#session ?? this, authority);
+    this.#startCue(cue, this.#session ?? this, authority);
     return true;
   }
 
@@ -544,7 +550,7 @@ class LinuxVoiceAdapter implements LinuxVoice {
     if (target !== undefined) {
       // A fast saved wake may open capture while detection feedback is still being rendered.
       const drained = target.playCue(frames, sessionCue ?? target.beginCue());
-      if (cue === "wake-detected" || cue === "timer-expired") {
+      if (cue === "wake-detected" || isTimerCue(cue)) {
         await drained;
       }
       return;
@@ -558,7 +564,7 @@ class LinuxVoiceAdapter implements LinuxVoice {
     const deferred = this.#session;
     if (deferred !== undefined) {
       const drained = deferred.playCue(frames, deferred.beginCue());
-      if (cue === "wake-detected" || cue === "timer-expired") {
+      if (cue === "wake-detected" || isTimerCue(cue)) {
         await drained;
       }
       return;
