@@ -22,15 +22,28 @@ At “Standby ready”, say “Hey Jarvis”,
 wait for the connection sound and then give the request. Repeating “Hey Jarvis” at the
 start of a connected English command is fine.
 
-- “Set a timer for one minute” starts the approved local Timer. Listen for “Timer started”
-  or two rising notes. The distinct three-note alarm follows a saved result at a safe pause.
-  Leave Jarvis running and the desktop unlocked. A model reply is not confirmation.
+- Say “Set a timer for one minute”. Listen for two rising notes and “Timer started”.
+  The local cue confirms the module reported a start. A model reply alone cannot confirm it.
+- Ask “How much time is left?” or “What’s our timer status?” during this conversation
+  or a later wake. The local answer uses whole seconds up to a minute and rounds longer
+  estimates to minutes or hours. An estimate reaching zero cannot confirm completion.
+- Listen for the three-note alarm and “Timer finished” after Jarvis saves the result.
+  Leave Jarvis running and unlocked. The alert can play at a quiet pause, even after sleep
+  or during a later wake. It never reconnects to a model. Without [local speech](milestones/voice-cues.md#revocable-timer-pattern)
+  Jarvis falls back to tones and reports details in the terminal.
 - “Start English Coach” switches to one new conversation with the reviewed lesson instructions
   on your selected route. Normal voice permissions, charges and the 120-second limit apply.
 
 After sleep or inactivity, wait for the ready sound and say “Hey Jarvis” again. Quit to
 end hands-free access. Use `jarvis run --standby` instead to require a code for each request.
 Typed commands still need review in either mode. This is local wake listening, not remote access.
+
+For model answers, quit Jarvis and open `jarvis conversations`. With spoken recall enabled,
+choose **Share live hands-free Timer status**. This separate choice lets that voice model
+receive the current state and estimated seconds left at connection and on read-only
+lookups. The model decides whether to request an update. Turn sharing off in the same menu.
+Local status questions work independently. This status covers only the current run's
+hands-free Timer. Typed jobs and previous runs stay outside it.
 
 ### Change desktop verification
 
@@ -526,7 +539,7 @@ source. Restart never resumes work or replays notices.
 
 Say “Hey Jarvis, could you set timer for one minute”, “Set up one minute timer” or “Timer for 55 seconds”.
 “One minute” alone does not start anything. Look for “Timer started for 60 seconds.”
-for the one-minute example. The voice model cannot check live job status. Jarvis checks the completed
+for the one-minute example. Only the [opted-in Timer status](#hands-free-voice-actions) is available live to the voice model. Jarvis checks the completed
 local speech turn without waiting for a provider tool call. See [voice actions](milestones/voice-actions.md#spoken-timer-proposal-data).
 Partial phrases, unsupported languages, negation, overlapping requests and speech-only yes
 cannot grant permission. English terminal questions remain the same in every locale. Ordinary
@@ -534,8 +547,9 @@ conversation does not launch a module. Ending voice during approval withdraws it
 after independent permission leaves the job running without another provider connection.
 
 After successful saving, an explicitly allowed generic notice and cue can be attempted once
-at a fresh safe pause in the originating conversation or while no conversation is open. Busy
-output, another conversation, mute, unsafe pauses, lock and expired authority suppress delivery.
+at a fresh safe pause in the originating conversation or while no conversation is open.
+Hands-free Timer alerts can also reach a later conversation in this run. Busy
+output, mute, unsafe pauses, lock and expired authority suppress delivery.
 No module text reaches the model or automatic sound. Accepted playback is not proof of audibility,
 and unknown, suppressed or failed output is never retried. A new Timer retires the previous
 operation's pending alert. Notices also expire with that operation's original absolute deadline.

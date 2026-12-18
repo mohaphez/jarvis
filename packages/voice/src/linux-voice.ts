@@ -5,6 +5,7 @@ import { isAbsolute, normalize } from "node:path";
 import type { ActivitySink, AudioCapture, AudioPlayback, LocalVoice, Releasable } from "@jarvis/core";
 
 import { renderCue, type LocalCue, type TimerCue, type VoiceCue } from "./cues.js";
+import { timerPhrases } from "./timer-phrases.js";
 import { VoiceError, type VoiceFault, type VoiceFaultHandler } from "./errors.js";
 import {
   InputVolumeAutomation,
@@ -155,7 +156,7 @@ export function createLinuxVoice(options: LinuxVoiceOptions): LinuxVoice {
 }
 
 function isTimerCue(cue: unknown): cue is TimerCue {
-  return cue === "timer-started" || cue === "timer-expired";
+  return cue === "timer-expired" || (typeof cue === "string" && timerPhrases.has(cue));
 }
 
 function validTarget(target: unknown, name: string): string | undefined {
@@ -456,12 +457,12 @@ class LinuxVoiceAdapter implements LinuxVoice {
   timerAlert(authority: AbortSignal, cue: TimerCue = "timer-expired"): boolean {
     if (
       !isTimerCue(cue) ||
-      (cue === "timer-started" && this.#session === undefined) ||
+      (cue !== "timer-complete" && cue !== "timer-expired" && this.#session === undefined) ||
       !(authority instanceof AbortSignal) ||
       authority.aborted ||
       this.#closed ||
       this.#replaying ||
-      (this.#cueKind !== undefined && !(this.#cueKind === "timer-started" && cue === "timer-expired")) ||
+      (this.#cueKind !== undefined && !(isTimerCue(this.#cueKind) && (cue === "timer-expired" || cue === "timer-complete"))) ||
       this.#replayExits.size > 0 ||
       this.#retiringPlayers.size > 0
     ) {
@@ -476,7 +477,7 @@ class LinuxVoiceAdapter implements LinuxVoice {
   }
 
   #cueWakeReady(listener: WakeListener): void {
-    if (this.#cueKind !== "ended" && this.#cueKind !== "start-failed") {
+    if (this.#cueKind !== "ended" && this.#cueKind !== "start-failed" && this.#cueKind !== "timer-complete") {
       this.#startCue("wake-ready", listener);
       return;
     }

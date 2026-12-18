@@ -540,7 +540,7 @@ export class ConversationHost {
    */
   timerAlert(authority: AbortSignal, cue: TimerCue = "timer-expired"): boolean {
     const pause = this.pause();
-    return pause.safe && (cue === "timer-expired" || pause.conversation !== null) &&
+    return pause.safe && (cue === "timer-expired" || cue === "timer-complete" || pause.conversation !== null) &&
       (this.#localVoice?.timerAlert?.(authority, cue) ?? false);
   }
 

@@ -28,6 +28,9 @@ The [conversation archive](../typescript-cli.md#conversation-memory) requires a 
 profile choice for local retention and explicit destination consent for spoken recall.
 It uses the private terminal and profile lease independently of desktop verification.
 Recall never authorizes tools or access to job history or reviewed notes.
+Hands-free Timer status can be spoken locally. Only a separate opt-in for the same voice
+destination allows [live status sharing](privacy-and-retention.md). This lookup cannot start
+a Timer, extend a session or authorize a new connection.
 
 1. Resolve a known tool and version. Validate types, limits, resource identity and destination. Reject unknown fields and malformed values before coercion.
 2. Freeze the normalized request. Bind its fingerprint to the local user, account, job, session, tool version, arguments, content, destination, expiry and one-time nonce. Display meaningful details using trusted UI, not model-written approval text.

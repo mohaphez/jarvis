@@ -35,6 +35,8 @@ interface IndependentStorageOptions {
 
 interface IndependentRunnerCommon extends IndependentStorageOptions {
   readonly approval: IndependentApproval;
+  /** Process-local observation only. No inputs, output bytes, grants or replay. */
+  readonly onToolEvent?: (event: IndependentToolEvent) => void;
   /** Optional trusted read-only status record for `adapter`. Absent: `reconcile` is unsupported. */
   readonly evidence?: IndependentEvidenceSource;
 }
@@ -68,6 +70,7 @@ type Work =
   | { readonly kind: "tool"; readonly handle: IndependentToolHandle };
 
 interface RunnerSource {
+  readonly onToolEvent: IndependentRunnerCommon["onToolEvent"];
   readonly adapter: IndependentSourceIdentity;
   readonly attach: () => Work;
   readonly approve: IndependentApproval["approve"];
@@ -84,6 +87,16 @@ export interface IndependentStatus {
   readonly requestId: string;
   readonly state: IndependentState | "approving" | "denied";
 }
+
+export type IndependentToolEvent = Readonly<{
+  version: 1;
+  job: string;
+  requestId: string;
+  operationId: string;
+} & (
+  | { kind: "started"; total: number }
+  | { kind: "settled"; state: Exclude<IndependentState, "claimed"> | "denied"; resultAvailable: boolean }
+)>;
 
 export type IndependentStart =
   | { readonly ok: true; readonly job: IndependentStatus; readonly deduplicated: boolean }
@@ -103,6 +116,8 @@ interface LiveJob {
   readonly origin: symbol | null;
   state: IndependentStatus["state"];
   dispatched: boolean;
+  started?: boolean;
+  reported?: boolean;
   callbackPending: boolean;
   accepted: boolean;
   pending: TerminalTransition | null;
@@ -119,6 +134,7 @@ type TerminalTransition = Pick<IndependentRecord, "unresolved" | "text" | "pendi
 };
 
 export class IndependentJobRunner {
+  readonly #onToolEvent: IndependentRunnerCommon["onToolEvent"];
   readonly #options: IndependentInboxOptions;
   readonly #adapter: IndependentSourceIdentity | null;
   readonly #work: Work | null;
@@ -154,6 +170,7 @@ export class IndependentJobRunner {
   private constructor(options: IndependentInboxOptions, source: RunnerSource | null, work: Work | null,
     lease: IndependentWriterLease, checkpoint: Checkpoint) {
     this.#options = options;
+    this.#onToolEvent = source?.onToolEvent;
     this.#adapter = source?.adapter ?? null;
     this.#work = work;
     this.#approve = source?.approve ?? null;
@@ -183,6 +200,7 @@ export class IndependentJobRunner {
     const observe = typeof evidence?.check === "function" ? evidence.check.bind(evidence) : null;
     if (typeof source.id !== "string" || !CODE.test(source.id) || typeof source.version !== "string" || !CODE.test(source.version) ||
       !validInputFields(inputFields) || (evidence !== undefined && observe === null) ||
+      (options.onToolEvent !== undefined && typeof options.onToolEvent !== "function") ||
       (local !== undefined && typeof local.run !== "function") ||
       typeof options.approval.approve !== "function" || typeof options.approval.isAllowed !== "function") {
       throw new IndependentJobError("invalid");
@@ -191,7 +209,7 @@ export class IndependentJobRunner {
       id: source.id, version: source.version, inputFields: Object.freeze([...inputFields]),
     });
     return this.#open({ ...options, isAllowed: approval.isAllowed }, {
-      adapter, approve: approval.approve, observe,
+      adapter, approve: approval.approve, observe, onToolEvent: options.onToolEvent,
       attach: () => {
         if (local !== undefined) return Object.freeze({ kind: "adapter", run: local.run.bind(local) });
         const handle = tool === undefined ? null : attachTool(tool.binding);
@@ -320,6 +338,7 @@ export class IndependentJobRunner {
     }
     queueMicrotask(() => {
       void this.#drive(live, intent, prepared).finally(() => {
+        if (live.state === "denied") this.#settled(live, "denied", false);
         live.callbackPending = false;
         this.#callbacks--;
         this.#scheduleRetention();
@@ -405,6 +424,30 @@ export class IndependentJobRunner {
       subscribed = false;
       if (this.#inboxListener === listener) this.#inboxListener = null;
     };
+  }
+
+  /** The trusted adapter forwards validated start progress for its exact invocation. */
+  toolStarted(requestId: string, progress: { readonly operationId: string; readonly total: number }): void {
+    const live = this.#live.get(requestId);
+    const { operationId, total } = progress;
+    if (typeof operationId !== "string" || live?.operationId !== operationId || !Number.isSafeInteger(total) || total < 1 ||
+        !live.dispatched || live.state !== "claimed" || live.started || live.accepted || !this.#authorized(live)) return;
+    live.started = true;
+    this.#publish({ version: 1, job: live.job, requestId, operationId, kind: "started", total });
+  }
+
+  #settled(live: LiveJob, state: Exclude<IndependentState, "claimed"> | "denied", resultAvailable: boolean): void {
+    if (live.reported) return;
+    live.reported = true;
+    this.#publish({ version: 1, job: live.job, requestId: live.requestId, operationId: live.operationId,
+      kind: "settled", state, resultAvailable });
+  }
+
+  #publish(event: IndependentToolEvent): void {
+    const listener = this.#onToolEvent;
+    if (listener === undefined || !this.#usable()) return;
+    try { callbackScope.run(true, () => { listener(Object.freeze(event)); }); }
+    catch { /* Observers cannot change a tool outcome. */ }
   }
 
   /** Durable one-time claim, followed by direct generic output outside the writer. */
@@ -860,6 +903,7 @@ export class IndependentJobRunner {
     if (transitionOf(live) === null) {
       live.state = pending.state;
       live.timer?.cancel(); live.timer = null; live.abort.abort();
+      this.#settled(live, pending.state, current !== undefined && pending.pendingResult !== null && this.#lastNow < current.contentUntil);
     }
   }
 

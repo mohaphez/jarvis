@@ -1,0 +1,26 @@
+/** Generated audio and live synthesis use the same closed vocabulary. */
+export const timerPhrases = new Map<string, string>([
+  ["timer-started", "Timer started."],
+  ["timer-complete", "Timer finished."],
+  ["timer-elapsed", "The timer finished."],
+  ["timer-idle", "No active timer."],
+  ["timer-pending", "Timer pending."],
+  ["timer-unknown", "Timer not confirmed."],
+  ["timer-refused", "Timer not started."],
+]);
+for (const [unit, maximum] of [["second", 60], ["minute", 60], ["hour", 24]] as const) {
+  for (let count = 1; count <= maximum; count++) {
+    const amount = `${String(count)} ${unit}${count === 1 ? "" : "s"}`;
+    timerPhrases.set(`timer-${unit}-${String(count)}`, unit === "second" ? `${amount} left.` : `About ${amount}.`);
+  }
+}
+
+export type TimerCue = "timer-started" | "timer-expired" | "timer-complete" | "timer-elapsed" | "timer-idle" |
+  "timer-pending" | "timer-unknown" | "timer-refused" | `timer-${"second" | "minute" | "hour"}-${number}`;
+
+export function remainingCue(seconds: number): TimerCue {
+  if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 86_400) return "timer-unknown";
+  if (seconds <= 60) return `timer-second-${String(seconds)}` as TimerCue;
+  if (seconds <= 3600) return `timer-minute-${String(Math.round(seconds / 60))}` as TimerCue;
+  return `timer-hour-${String(Math.round(seconds / 3600))}` as TimerCue;
+}

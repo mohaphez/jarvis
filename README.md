@@ -35,7 +35,7 @@ For hands-free conversation and voice actions with the [local wake files](docs/t
 
 Anyone near the microphone can use these two enabled modules until you quit. Use `jarvis run --standby` for wake listening with terminal review instead, or `jarvis run` for manual conversation. In the private Linux beta, press `2` for each starter module you want. Enter skips it. If the packages aren't staged, use [module management](docs/typescript-cli.md#external-modules).
 
-- Say “Set a timer for one minute”. Listen for the local start sound. Keep Jarvis open and unlocked for the alarm, even after ending voice.
+- Say “Set a timer for one minute”. Listen for the local start cue, then ask “How much time is left?” The alarm can play after voice ends or during a later wake. Keep Jarvis open and unlocked. See [Timer speech and status sharing](docs/typescript-cli.md#hands-free-voice-actions).
 - Say “Start English Coach” to send the reviewed lesson instructions to your voice provider for [one practice conversation](docs/typescript-cli.md#english-coach). Charges may apply. Asking for language help alone doesn't select the module.
 
 Live speech recognition, tutoring quality and physical alerts remain unverified.

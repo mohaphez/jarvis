@@ -13,7 +13,7 @@ import type { ClientActionHandler } from "./client-action.js";
 import { claimCoachConnection, type CoachConnection, currentCoach, reviewedCoachGuidance } from "./coach.js";
 import {
   CLIENT_ACTION_INSTRUCTIONS, coachInstructions, CONVERSATION_INSTRUCTIONS,
-  type LocalCapabilities, localConversationInstructions, withConversationMemory,
+  type LocalCapabilities, localConversationInstructions, timerStatusText, withConversationMemory,
 } from "./instructions.js";
 import { type DiagnosticsSink, LiveSession } from "./live-session.js";
 import { PeerProcess } from "./peer-process.js";
@@ -180,7 +180,11 @@ export class LiveVoiceProvider implements VoiceProvider {
       const guidance = coach === undefined ? undefined :
         reviewedCoachGuidance(await guard(coach.readGuidance(attempt.signal), attempt.signal));
       check();
-      const instructions = guidance === undefined ? original : coachInstructions(original, guidance);
+      let instructions = guidance === undefined ? original : coachInstructions(original, guidance);
+      if (memory?.timerStatus !== undefined) {
+        instructions += "\nTimer snapshot at connection only: " + timerStatusText(memory.timerStatus()) +
+          " For a Timer status question request one read-only client delegation and answer briefly from the fresh observation. Never use a snapshot or lookup to confirm a new start. The local app handles start requests and announces the result independently.";
+      }
       check();
       // Fetch and the bounded body read both observe the attempt signal.
       const result = await guard(createSession(

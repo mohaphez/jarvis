@@ -17,6 +17,7 @@ question mark is optional.
 - `Start a thirty-second timer`
 - `Set a forty-five-second timer`
 - `Could you set up one minute timer?`
+- `Hello, could you set up a two minute timer for me please?`
 
 Natural whole requests also include `Great, could you set up the timer for one minute`,
 `Okay, timer for 55 second`, `Jarvis, set a timer for one minute`, `timer 2 minutes` and

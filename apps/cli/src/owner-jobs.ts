@@ -19,7 +19,7 @@ import {
   type IndependentToolSource,
 } from "@jarvis/agents";
 import type { ConversationActionRequest, ConversationPause } from "@jarvis/conversation";
-import type { ClientActionResult } from "@jarvis/providers";
+import type { ClientActionResult, TimerStatus } from "@jarvis/providers";
 import type { ProfileOwnership } from "@jarvis/security";
 import type { TimerCue } from "@jarvis/voice";
 
@@ -269,6 +269,12 @@ export class OwnerJobs {
 
   guidance(): readonly string[] {
     return this.#host instanceof DesktopJobs ? [this.#host.guidance()] : [];
+  }
+
+  timerStatus(): TimerStatus { return this.#timer?.voiceStatus() ?? { state: "unknown" }; }
+
+  timerReply(signal: AbortSignal, kind: "status" | "refused"): void {
+    if (!this.#busy && this.#terminal.disclosable()) this.#timer?.voiceReply(signal, kind);
   }
 
   localProposal(seconds: string, signal: AbortSignal, mode: "review" | "hands-free", outcome?: (event: string) => void): void {

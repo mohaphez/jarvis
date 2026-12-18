@@ -14,6 +14,39 @@ retain their contracts. The [session runner](../../packages/agents/src/jobs.ts) 
 work on session end. Production has no general tool picker, external worker, private spoken
 result or general job-history sharing. The [conversation archive](reviewed-memory.md#conversation-archive) can record local spoken Timer events.
 
+## Independent tool events
+
+M5/M7, checked 18 December 2026. A trusted host can observe a tool without keeping a
+provider session open. [IndependentJobRunner](../../packages/agents/src/independent.ts)
+accepts a synchronous `onToolEvent` callback. Each frozen `IndependentToolEvent` has
+`version: 1`, `job`, `requestId` and `operationId`. The two event kinds are
+
+- `started` with a positive integer `total` in the tool's units. The trusted adapter calls
+  `toolStarted(requestId, progress)` after validating the source and units. The runner
+  requires a matching operation, current dispatch and live authority. This progress is optional.
+- `settled` with terminal `state` and `resultAvailable`. A pre-dispatch denial has no
+  result. A successful result becomes available only after storage. The host must check both
+  fields and the operation identity before announcing completion.
+
+The runner emits each kind at most once per live operation. It sends no arguments, module
+text or grants, and never replays events on restart. A lost observer or revoked runner can
+miss events. The checkpoint remains authoritative. Another adapter supplies its own
+progress validation, result check and presentation. It cannot grant itself access to speech.
+
+The [Timer owner](../../apps/cli/src/timer/owner.ts) accepts only the requested total in
+seconds. It uses monotonic elapsed time since verified start, reports pending before start
+or at zero without settlement, and confirms completion only after a saved exact receipt.
+Only the latest hands-free outcome can outlive its alert deadline within this run. A new
+operation or withdrawal clears it. [Status sharing](voice-actions.md#hands-free-timer-status)
+is independent of delivery.
+
+To reproduce, install the pinned Timer in a disposable profile, simulate a complete
+one-minute request and close voice after start. Open a second simulated conversation,
+request status and let the job settle. The real sandbox reported one start, decreasing
+time and one saved completion. The new session received one alarm. A second six-second
+run completed with voice closed. Simulated lock suppressed the next alarm. Physical
+speakers and hosted model behavior remain unverified.
+
 ## Production owner Timer
 
 The [owner terminal](../../apps/cli/src/owner.ts) composes one process-owned
@@ -65,7 +98,7 @@ characters, partial display, lock, timeout and withdrawal cannot accept. Identic
 input cannot prove physical typing. The local terminal, rather than a hostile emulator,
 is the trust boundary. Injected hosts keep their existing behavior.
 
-Alerts default off. One explicit choice authorizes only this operation's generic notice and
+For terminal review, alerts default off. One explicit choice authorizes only this operation's generic notice and
 nonverbal cue, including with voice closed. Explicit silent mode is required to continue
 without alerts; a failed optional question cancels pending execution permission. Ending voice
 while waiting withdraws the prompt. After independent permission, voice end does not cancel
@@ -82,7 +115,8 @@ emission, using revocable operation authority. No result text is read for automa
 Busy, suppressed, uncertain and failed output never proves playback and is never retried.
 
 A fresh safe pause must belong to the originating conversation, or to no conversation with
-this operation's explicit offline permission. Mute, a question, another session, expired
+this operation's explicit offline permission. Only a hands-free Timer uses `RUN_NOTICE`
+with offline permission to allow a later conversation in the same process. Mute, a question, expired
 content or authority, and lock withhold delivery. The original operation deadline bounds its
 notice authority. Starting a new Timer retires the previous pending alert. These are deliberate
 safe limits. Private result lookup and explicit read remain available independently of alerts.

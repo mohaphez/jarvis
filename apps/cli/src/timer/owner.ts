@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 
-import { IndependentJobRunner, INDEPENDENT_JOB_LIMITS, JOB_LIMITS, type IndependentInbox, type IndependentInboxLookup, type IndependentIntent } from "@jarvis/agents";
+import { IndependentJobRunner, INDEPENDENT_JOB_LIMITS, JOB_LIMITS, RUN_NOTICE, type IndependentInbox, type IndependentToolEvent, type IndependentIntent } from "@jarvis/agents";
 import type { ConversationActionRequest } from "@jarvis/conversation";
 import { ModuleStore } from "@jarvis/modules";
-import type { ClientActionResult } from "@jarvis/providers";
+import { timerStatusText, type ClientActionResult, type TimerStatus } from "@jarvis/providers";
+import { remainingCue, type TimerCue } from "@jarvis/voice";
 import type { ProfileOwnership } from "@jarvis/security";
 
 import type { DesktopJobs } from "../desktop-jobs.js";
@@ -29,6 +30,7 @@ interface Operation {
   runner: IndependentJobRunner | undefined;
   job: string | undefined;
   granted: boolean;
+  startedAt?: number;
   alerts: boolean;
   startCuePending: boolean;
   saved: boolean;
@@ -58,6 +60,8 @@ export class TimerOwner {
   #generation = 0;
   #seenSession: number | undefined;
   #seenDelegations = new Set<string>();
+  #lastVoiceState: "idle" | "elapsed" | "unknown" = "idle";
+  #reply: { signal: AbortSignal; expires: number; refusal: boolean } | undefined;
 
   constructor(options: TimerOwnerOptions) { this.#options = options; }
 
@@ -82,11 +86,44 @@ export class TimerOwner {
   }
 
   turnChanged(): void { this.#notices?.stale(); }
+
+  voiceStatus(): TimerStatus {
+    const operation = this.#operation;
+    if (!this.#timerAllowed("hands-free") || !this.#options.terminal.disclosable()) return { state: "unknown" };
+    if (!operation?.handsFree) return { state: this.#lastVoiceState };
+    if (!this.#current(operation)) return { state: "unknown" };
+    if (operation.saved) return { state: "elapsed" };
+    if (operation.finished) return { state: "unknown" };
+    if (operation.startedAt === undefined) return { state: "pending" };
+    const remainingSeconds = Math.ceil(Number(operation.seconds) - (performance.now() - operation.startedAt) / 1000);
+    return remainingSeconds > 0 ? { state: "running", remainingSeconds } : { state: "pending" };
+  }
+
+  voiceReply(signal: AbortSignal, kind: "status" | "refused"): void {
+    if (signal.aborted || !this.#timerAllowed("hands-free")) return;
+    const refusal = kind === "refused";
+    this.#options.terminal.showPrivate([refusal ? "No new Timer started." : timerStatusText(this.voiceStatus())]);
+    this.#reply = { signal, refusal, expires: performance.now() + 12_000 };
+    this.noticeOpportunity();
+  }
+
   noticeOpportunity(): void {
     const operation = this.#operation;
+    const terminal = this.#options.terminal;
+    const pause = terminal.pause();
+    const reply = this.#reply;
+    if (reply !== undefined) {
+      if (reply.signal.aborted || performance.now() >= reply.expires || !this.#timerAllowed("hands-free") ||
+          pause?.conversation == null) this.#reply = undefined;
+      else if (pause.safe && terminal.disclosable()) {
+        this.#reply = undefined;
+        const status = this.voiceStatus();
+        const cue: TimerCue = reply.refusal ? "timer-refused" : status.state === "running" ? remainingCue(status.remainingSeconds)
+          : `timer-${status.state}`;
+        terminal.timerAlert?.(reply.signal, cue);
+      }
+    }
     if (operation?.startCuePending) {
-      const terminal = this.#options.terminal;
-      const pause = terminal.pause();
       if (operation.finished || pause?.conversation !== operation.origin || !this.#current(operation)) {
         operation.startCuePending = false;
       } else if (pause.safe && terminal.disclosable()) {
@@ -141,7 +178,11 @@ export class TimerOwner {
 
   localProposal(seconds: string, signal: AbortSignal, mode: "review" | "hands-free" = "review", outcome?: (event: string) => void): void {
     if (signal.aborted || parseTimerSeconds(seconds) !== seconds) return;
-    void this.#request(seconds, signal, mode, outcome);
+    void this.#request(seconds, signal, mode, outcome).then((result) => {
+      if (mode !== "hands-free" || signal.aborted || !this.#options.terminal.disclosable()) return;
+      if (result.status === "unavailable" || result.status === "denied") this.voiceReply(signal, "refused");
+      else if (result.status === "indeterminate" && this.voiceStatus().state === "unknown") this.voiceReply(signal, "status");
+    });
   }
 
   spoken(request: ConversationActionRequest): Promise<ClientActionResult> {
@@ -171,6 +212,8 @@ export class TimerOwner {
       terminal.line(!allowed ? `Timer not started. ${this.#options.desktop.guidance()}` : "A Timer or question is already active. Nothing new was started.");
       return Promise.resolve({ status: "unavailable" });
     }
+    this.#reply = undefined;
+    this.#lastVoiceState = "idle";
     const previous = this.#retire("revoked");
     let settle: (result: ClientActionResult) => void = () => undefined;
     const result = new Promise<ClientActionResult>((resolve) => { settle = resolve; });
@@ -235,14 +278,7 @@ export class TimerOwner {
       store, signal: operation.abort.signal, lifetimeMs: Math.max(1, operation.expiresAt - Date.now()),
       isAllowed: () => this.#current(operation) && (operation.granted || !operation.pending.signal.aborted),
       onStarted: (event) => {
-        if (this.#current(operation) && operation.granted && event.operationId === operation.operationId && event.total === Number(operation.seconds)) {
-          operation.outcome?.(`Timer started for ${operation.seconds} seconds.`);
-          if (terminal.disclosable()) terminal.showPrivate([`Timer started for ${operation.seconds} seconds.`]);
-          if (operation.handsFree) {
-            operation.startCuePending = true;
-            this.noticeOpportunity();
-          }
-        }
+        if (event.total === Number(operation.seconds)) operation.runner?.toolStarted(operation.requestId, event);
       },
     });
     if (!prepared.ok) {
@@ -254,6 +290,7 @@ export class TimerOwner {
     if (!this.#pending(operation)) { await prepared.source.close(); return; }
     const runner = await IndependentJobRunner.open({
       ownership: this.#options.ownership, profilePath: this.#options.profilePath, tool: prepared.source.tool,
+      onToolEvent: (event) => { this.#toolEvent(operation, event); },
       approval: {
         isAllowed: () => this.#current(operation) && (operation.granted || !operation.pending.signal.aborted),
         approve: async (intent, signal) => {
@@ -277,11 +314,13 @@ export class TimerOwner {
       allowed: () => this.#current(operation), pause: () => terminal.pause(),
       disclosable: () => terminal.disclosable(), drained: () => terminal.drained(250),
       accepts: (entry) => entry.job === operation.job && entry.state === "succeeded",
-      observed: (found) => { this.#observed(operation, found); },
       show: (text) => {
         if (!this.#current(operation) || !operation.alerts || !operation.saved || Date.now() >= operation.expiresAt || !terminal.disclosable() || terminal.pause()?.safe !== true) return "refused";
         const shown = terminal.showPrivate([operation.handsFree ? "Timer finished." : text]);
-        if (shown === "written" && this.#current(operation) && Date.now() < operation.expiresAt && terminal.pause()?.safe === true) terminal.timerAlert?.(operation.abort.signal);
+        if (shown === "written" && this.#current(operation) && Date.now() < operation.expiresAt && terminal.pause()?.safe === true) {
+          const accepted = terminal.timerAlert?.(operation.abort.signal, operation.handsFree ? "timer-complete" : "timer-expired");
+          if (!accepted) terminal.line("Timer finished, but local audio was unavailable.");
+        }
         return shown;
       },
     });
@@ -289,7 +328,7 @@ export class TimerOwner {
       requestId: operation.requestId, operationId: operation.operationId, label: "timer", inputs: { seconds: operation.seconds },
       expiresAt: operation.expiresAt, retention: { contentMs: INDEPENDENT_JOB_LIMITS.maxContentMs, metadataMs: INDEPENDENT_JOB_LIMITS.maxMetadataMs },
       limits: { timeoutMs: Number(operation.seconds) * 1000 + JOB_LIMITS.maxTimeoutMs, operations: 1, resultBytes: 1024 },
-    }, operation.origin ?? undefined);
+    }, operation.handsFree ? RUN_NOTICE : operation.origin ?? undefined);
     if (!started.ok) {
       terminal.line(`Timer reservation refused [${started.reason}]. Nothing was dispatched and nothing is retried. Use jobs to inspect existing history.`);
       operation.resolve({ status: "unavailable" });
@@ -317,6 +356,7 @@ export class TimerOwner {
       return false;
     }
     operation.granted = true;
+    if (operation.handsFree) this.#lastVoiceState = "unknown";
     clearTimeout(operation.approvalTimer);
     if (!operation.handsFree) terminal.line("Approved once for this Timer. The runner must save its claim before dispatch; completion is still pending.");
     return true;
@@ -337,14 +377,31 @@ export class TimerOwner {
     return (operation.alerts || choice.silent) && this.#pending(operation) && !signal.aborted;
   }
 
-  #observed(operation: Operation, found: IndependentInboxLookup): void {
-    const entry = found.entries.find((candidate) => candidate.job === operation.job && candidate.requestId === operation.requestId &&
-      candidate.currentProcess && candidate.state === "succeeded" && candidate.resultAvailable && candidate.resultId !== null);
-    if (!this.#current(operation) || !operation.granted || entry === undefined || operation.saved) return;
-    operation.saved = true;
-    operation.outcome?.(`Timer elapsed after ${operation.seconds} seconds.`);
+  #toolEvent(operation: Operation, event: IndependentToolEvent): void {
+    if (!this.#current(operation) || !operation.granted || operation.finished || event.job !== operation.job ||
+        event.requestId !== operation.requestId || event.operationId !== operation.operationId) return;
+    const terminal = this.#options.terminal;
+    if (event.kind === "started") {
+      operation.startedAt = performance.now();
+      const message = `Timer started for ${operation.seconds} seconds.`;
+      operation.outcome?.(message);
+      if (terminal.disclosable()) terminal.showPrivate([message]);
+      operation.startCuePending = operation.handsFree;
+      this.noticeOpportunity();
+      return;
+    }
     operation.finished = true;
-    operation.resolve({ status: "confirmed" });
+    operation.saved = event.state === "succeeded" && event.resultAvailable;
+    if (operation.saved) {
+      if (operation.handsFree) this.#lastVoiceState = "elapsed";
+      operation.outcome?.(`Timer elapsed after ${operation.seconds} seconds.`);
+      operation.resolve({ status: "confirmed" });
+    } else {
+      const message = "Timer interrupted or not confirmed. No alarm scheduled.";
+      operation.outcome?.(message);
+      if (terminal.disclosable()) terminal.showPrivate([message]);
+      operation.resolve({ status: "indeterminate" });
+    }
     void operation.source?.close();
   }
 
@@ -360,7 +417,11 @@ export class TimerOwner {
       (!operation.handsFree || this.#options.terminal.pause()?.conversation === operation.origin);
   }
 
-  revoke(reason: "locked" | "revoked" | "shutdown"): void { void this.#retire(reason); }
+  revoke(reason: "locked" | "revoked" | "shutdown"): void {
+    this.#reply = undefined;
+    this.#lastVoiceState = "idle";
+    void this.#retire(reason);
+  }
   async close(): Promise<void> {
     this.#closed = true;
     await this.#retire("shutdown");
@@ -378,7 +439,7 @@ export class TimerOwner {
     const inbox = this.#inbox;
     this.#inbox = undefined;
     if (operation !== undefined) {
-      if (operation.granted && !operation.saved) operation.outcome?.("Timer stopped or interrupted. Completion unconfirmed.");
+      if (operation.granted && !operation.finished) operation.outcome?.("Timer stopped or interrupted. Completion unconfirmed.");
       operation.abort.abort();
       operation.pending.abort();
       clearTimeout(operation.timer);

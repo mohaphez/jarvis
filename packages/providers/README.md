@@ -23,7 +23,12 @@ timing and replies are not suppressed.
 The optional `localCapabilities.memory` supplies an exact voice destination, a bounded
 previous exchange and a one-use lookup callback. Only [opted-in recall](../../docs/typescript-cli.md#conversation-memory)
 can include historical local Timer events. A client lookup waits 900 ms for a completed
-spoken query. It has no job or tool access. Unmatched requests get the ordinary refusal.
+spoken query. With separate consent the host can supply `memory.timerStatus()` for a
+snapshot at connection and a fresh reading when a client lookup has no recall result.
+Only the fixed state and estimated seconds remaining are formatted. No IDs, result bytes
+or tool access are supplied. Without either lookup the ordinary refusal applies.
+A lookup cannot confirm a new dispatch. The [local owner](../../docs/milestones/voice-actions.md#hands-free-timer-status)
+announces starts and completion independently.
 
 ## Voice connections
 

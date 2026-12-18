@@ -28,6 +28,10 @@ delegation can consume a fresh local search result once, within five seconds, up
 including its label. No tool authority flows from saved text. A missed delegation can leave
 an older lookup visible only in the terminal until the next wake.
 
+The optional `shareTimerStatus` preference adds [hands-free Timer status](voice-actions.md#hands-free-timer-status)
+for the same approved destination. Turning off saving or spoken recall clears this choice.
+It does not scan archived requests to estimate a running countdown.
+
 Offline verification used a disposable profile. Save a synthetic software conversation
 seven days ago, record a Timer session, close and reopen, then ask for the last request
 and continue the project from one week ago. The restart supplied the Timer request and

@@ -80,7 +80,10 @@ awaiting cleanup; cue output failures are contained.
 The production Linux adapter also implements the optional
 `timerAlert(authority: AbortSignal, cue?: TimerCue): boolean` method. During the original
 session, `timer-started` requests fixed local speech or two rising tones after verified
-start progress. Expiration can interrupt that sound. The default is one fixed nonverbal Timer
+start progress. Active sessions can also request one of the fixed
+[Timer status phrases](../../docs/milestones/voice-cues.md#revocable-timer-pattern).
+Hands-free completion uses `timer-complete` with an alarm and optional local speech.
+Expiration can interrupt a Timer cue. The default is one fixed nonverbal Timer
 expiration pattern, 600 ms of generated 48 kHz mono signed-16-bit PCM. It accepts no text,
 duration, resource path or audio. It uses no speech synthesizer, provider or microphone.
 This separate entry point works in manual mode without enabling ordinary transition cues.
@@ -98,7 +101,7 @@ of future alerts. Authority abort, lifecycle cancellation, a new session, ordina
 user speech and provider audio can discard it permanently. It uses the existing session player
 or bounded outside replay and wake-reflection guard. The authority handler belongs to that cue
 generation and detaches on finish, cancellation or replacement, so a late abort cannot stop a
-new cue. No installed Timer or CLI invokes it yet.
+new cue. The CLI supplies the authority for the installed Timer.
 
 `voice.metrics()` returns cumulative numeric counters: drops, underruns, interruptions, gate
 recoveries, output and reply timing. Its counters keep their lifetime meaning (including audio-check

@@ -42,6 +42,24 @@ export const CLIENT_ACTION_INSTRUCTIONS = [
   "Do not claim success until local host commentary confirms completion. Denial or unavailability means no action was started. An indeterminate outcome means it may have happened; do not retry or claim success or failure.",
 ].join(" ");
 
+/** Only this process's hands-free countdown. No request, job identity or result text. */
+export type TimerStatus = { readonly state: "idle" | "pending" | "elapsed" | "unknown" } |
+  { readonly state: "running"; readonly remainingSeconds: number };
+
+export function timerStatusText(status: TimerStatus): string {
+  switch (status.state) {
+    case "idle": return "No hands-free Timer is active in this run.";
+    case "pending": return "Timer confirmation is pending.";
+    case "elapsed": return "The Timer finished.";
+    case "unknown": return "Timer status is unconfirmed.";
+    case "running":
+      if (Number.isSafeInteger(status.remainingSeconds) && status.remainingSeconds > 0 && status.remainingSeconds <= 86_400) {
+        return `Timer running. About ${String(status.remainingSeconds)} seconds remaining.`;
+      }
+      return "Timer status is unconfirmed.";
+  }
+}
+
 export interface LocalCapabilities {
   readonly timer: boolean;
   readonly coach: boolean;
@@ -50,6 +68,7 @@ export interface LocalCapabilities {
     readonly destination: ProviderDestination;
     readonly previous: string;
     readonly takeRecall: () => string | undefined;
+    readonly timerStatus?: () => TimerStatus;
   };
 }
 
@@ -65,19 +84,19 @@ export function localConversationInstructions(capabilities: unknown): string {
   return [
     CONVERSATION_STYLE,
     CONVERSATION_CONTEXT,
-    "You speak for Jarvis. The local app handles Timer and Coach. Never delegate these actions. Do not browse or read accounts. Do not claim memories beyond the context explicitly supplied.",
+    "You speak for Jarvis. The local app handles Timer and Coach. Delegation can only read information, never dispatch actions. Do not browse or read accounts. Do not claim memories beyond the context explicitly supplied.",
     "This is ordinary conversation, including language help, unless the fixed selected-session instructions below explicitly select English Coach. Never imply that ordinary tutoring has selected an installed lesson.",
     capabilities.timer
       ? "Timer was available at connection. It needs one complete command with a duration from 1 second to 24 hours. During timer setup, if the speaker gives only a duration or says yes, ask them to say the whole request, such as ‘Set a timer for one minute’. Never ask for just an amount or unit."
       : "Timer was unavailable at connection. Do not offer to start one or tell the speaker to listen for a start sound.",
-    "For Timer status, you can report a past local event only if supplied in the saved context. You cannot see live job status. Never estimate an outcome from silence, suggest a duplicate, or claim a new timer started.",
+    "A request, an earlier assistant reply and elapsed time prove nothing about execution. Never guess a start, finish, missed sound or remaining time. Never suggest a duplicate. Without live status, say briefly that you cannot check. The local app can announce hands-free status after your reply.",
     capabilities.coach
       ? "English Coach is installed. If asked whether you have that skill, say yes and suggest saying ‘Start English Coach’. Ordinary English practice alone does not select the module."
       : "English Coach was unavailable at connection. Ordinary language questions remain normal conversation.",
     !capabilities.timer && !capabilities.coach
       ? "Local actions were unavailable at connection. For a Timer or Coach request, say briefly that the action is unavailable and nothing was queued. Never suggest a phone, counting aloud or another workaround."
       : handsFree
-        ? "Hands-free mode is on for available modules only. Do not ask for approval or send the speaker to the terminal. Only the app can confirm the outcome. For a complete request to an available Timer, mention that a local start sound confirms it. For a supported Coach switch, wait for the new conversation."
+        ? "Hands-free mode is on for available modules only. Never ask for approval. For a complete request to an available Timer say only ‘Listen for the local confirmation.’ Never say you are starting or have set a timer. The local app speaks the verified outcome. For a supported Coach switch, wait for the new conversation."
         : "A spoken request only proposes an action. The owner must approve it in the terminal with the displayed code. If no prompt appeared, there is nothing to approve.",
     "You cannot see the desktop or any prompt. Never ask the speaker to lock or unlock the screen, claim you are checking it, invent a review screen or claim you forwarded a request. Spoken agreement cannot grant permission. Never claim success or a selected lesson without the corresponding trusted host outcome.",
   ].join(" ");

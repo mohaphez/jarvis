@@ -56,13 +56,24 @@ export interface TimerProposal {
   readonly seconds: string;
 }
 
-/** Whole explicit forms only. This returns data, never approval or dispatch authority. */
-export function parseTimerProposal(input: unknown): TimerProposal | null {
+function timerRequest(input: unknown): string | null {
   const text = normalized(input);
   if (text === null) return null;
-  const request = text.replace(/[.!?]$/, "").trim().replace(/^(?:great|okay|ok),? +/, "");
-  const whole = withoutJarvisAddress(request)
-    .replace(/^(?:please +|(?:could|can|would) you (?:please +)?)/, "");
+  const request = text.replace(/[.!?]$/, "").trim().replace(/^(?:hi|hello|great|okay|ok)[,.!]? +/, "");
+  return withoutJarvisAddress(request)
+    .replace(/^(?:please +|(?:could|can|would) you (?:please +)?)/, "")
+    .replace(/,? please$/, "").replace(/ for me$/, "");
+}
+
+/** For negative feedback only. Never dispatch from a partial match. */
+export function resemblesTimerRequest(input: string): boolean {
+  return /^(?:set(?: up)?|start) .*\btimer\b/u.test(timerRequest(input) ?? "");
+}
+
+/** Whole explicit forms only. This returns data, never approval or dispatch authority. */
+export function parseTimerProposal(input: unknown): TimerProposal | null {
+  const whole = timerRequest(input);
+  if (whole === null) return null;
   const command = /^(?:set(?: up)?|start) (?:(?:a|the) )?(.+)$/.exec(whole)?.[1];
   let duration: string | undefined;
   if (command === undefined) {

@@ -43,8 +43,9 @@ import { ConversationMemory } from "./memory/conversations.js";
 import { memoryData } from "./memory/review.js";
 import { coachAvailable, openReviewedCoach } from "./coach/source.js";
 import { offerStarterModules } from "./modules/starter.js";
-import { parseSpokenTimerProposal } from "./spoken-action.js";
+import { isSpokenTimerStatus, parseSpokenTimerProposal } from "./spoken-action.js";
 import { withoutJarvisAddress } from "./spoken-prefix.js";
+import { resemblesTimerRequest } from "./timer/proposal.js";
 import { REVIEWED_TIMER } from "./timer/source.js";
 
 export interface RunOptions extends VoiceUsageOptions {
@@ -251,7 +252,7 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
         checkIn: options.checkIn ?? false,
         ...(desktop === undefined && memory === undefined ? {} : {
           localCapabilities: () => ({
-            ...memory?.context(),
+            ...memory?.context(capabilities.handsFree && capabilities.timer ? () => owner.timerStatus() : undefined),
             timer: capabilities.timer && desktop?.allowsVoice("timer") === true,
             coach: capabilities.coach && desktop?.allowsVoice("coach") === true,
             handsFree: capabilities.handsFree === true,
@@ -603,7 +604,10 @@ class Owner {
     if (this.#capabilities.timer || this.#capabilities.coach) {
       if (this.#handsFree) {
         this.#screen.line("Hands-free until quit. Anyone nearby can request enabled voice actions. A detected lock stops them.");
-        if (this.#capabilities.timer) this.#screen.line("Timers include a start sound and an alarm. Keep Jarvis running.");
+        if (this.#capabilities.timer) {
+          this.#screen.line("Listen for the local start and finish cues. Ask “How much time is left?” Keep Jarvis running.");
+          if (this.#memory?.sharingTimer) this.#screen.line("Live Timer status shared with your approved voice model.");
+        }
         if (this.#capabilities.coach) this.#screen.line(`Coach sends lesson instructions to ${routeLabel(this.#voice)} for one new conversation. Charges may apply.`);
       } else this.#screen.line("Review requests here in the terminal. Restart with jarvis run --hands-free to allow these voice commands without codes.");
     }
@@ -612,6 +616,8 @@ class Owner {
       this.#screen.line(`${missing} unavailable. Quit and run jarvis modules help to review setup.`);
     }
   }
+
+  timerStatus(): ReturnType<OwnerJobs["timerStatus"]> { return this.#jobs.timerStatus(); }
 
   readonly localProposal: LocalProposalHandler = ({ session, input, signal }) => {
     const status = this.#host?.status();
@@ -622,9 +628,18 @@ class Owner {
       else this.#screen.showPrivate([`Conversation · ${recall.day} · ${recall.category}`, memoryData((recall.request || recall.title).slice(0, 500))]);
       return true;
     }
+    if (this.#handsFree && this.#capabilities.timer && isSpokenTimerStatus(input)) {
+      this.#jobs.timerReply(signal, "status");
+      return true;
+    }
     const timer = parseSpokenTimerProposal(input);
     if (timer !== null && this.#capabilities.timer) {
       this.#jobs.localProposal(timer.seconds, signal, this.#handsFree ? "hands-free" : "review", this.#memory?.timerOutcome(session));
+      return true;
+    }
+    if (this.#handsFree && this.#capabilities.timer && resemblesTimerRequest(input)) {
+      this.#memory?.timerOutcome(session)?.("Timer request not recognized. Nothing started.");
+      this.#jobs.timerReply(signal, "refused");
       return true;
     }
     if (!this.#capabilities.coach || input.length > 160 || /[\p{Cc}\p{Cf}]/u.test(input)) return false;

@@ -2,7 +2,7 @@ import { destinationOf, sameDestination, voiceDestination, type ProviderDestinat
 import { readPreferenceFile, writePreferenceFile } from "@jarvis/configuration/files";
 import type { ConversationEvent } from "@jarvis/conversation";
 import { ConversationArchive, MEMORY_LIMITS, type ConversationRecord } from "@jarvis/memory";
-import type { LocalCapabilities } from "@jarvis/providers";
+import type { LocalCapabilities, TimerStatus } from "@jarvis/providers";
 import { z } from "zod";
 
 import { menuLine, pickMenu } from "../menu-view.js";
@@ -15,6 +15,7 @@ import { memoryData } from "./review.js";
 const preferences = z.strictObject({
   enabled: z.boolean(),
   share: voiceDestination.optional(),
+  shareTimerStatus: z.boolean().optional(),
 });
 const NOTICE = "Conversation memory saves both sides of future voice conversations as text on this computer, including lessons and spoken personal details. No audio. The archive is unencrypted and kept until you delete it. Backups and terminal scrollback can retain copies.";
 const FAILURE = "Conversation memory unavailable. Check your private profile and local storage. Conversation can continue without saving.";
@@ -50,6 +51,7 @@ export class ConversationMemory {
   #current: SessionText | undefined;
   readonly #destination: ProviderDestination;
   readonly sharing: boolean;
+  readonly sharingTimer: boolean;
   #pending: { signal: AbortSignal; expires: number; reply: string } | undefined;
   #connection = 0;
   #selected: { id: number; query: string } | undefined;
@@ -66,6 +68,7 @@ export class ConversationMemory {
     this.#db = db;
     this.#destination = destination;
     this.sharing = settings.share !== undefined && sameDestination(settings.share, destination);
+    this.sharingTimer = this.sharing && settings.shareTimerStatus === true;
     this.#warn = warn;
   }
 
@@ -83,7 +86,7 @@ export class ConversationMemory {
     return Buffer.byteLength(encode()) <= limit ? encode() : "";
   }
 
-  context(): Pick<LocalCapabilities, "memory"> {
+  context(timerStatus?: () => TimerStatus): Pick<LocalCapabilities, "memory"> {
     if (!this.sharing) return {};
     const connection = ++this.#connection;
     this.#pending = undefined;
@@ -94,6 +97,7 @@ export class ConversationMemory {
       this.#selected = undefined;
       return { memory: {
         destination: this.#destination,
+        ...(this.sharingTimer && timerStatus !== undefined ? { timerStatus } : {}),
         previous: previous === undefined ? "" : this.#excerpt(previous, MEMORY_LIMITS.contributionMaxBytes, selected?.query),
         takeRecall: () => {
           if (connection !== this.#connection) return undefined;
@@ -226,9 +230,20 @@ export async function conversationsCommand(ports: CliPorts): Promise<number> {
         option("back", "Back"), option("toggle", settings.enabled ? "Stop saving future conversations" : "Save future conversations locally"),
         option("recent", "Recent conversations"), option("search", "Search by topic, category or date"),
         option("share", settings.share === undefined ? "Set up spoken recall" : "Turn off spoken recall"),
+        ...(settings.share === undefined ? [] : [option("timer", settings.shareTimerStatus === true
+          ? "Stop sharing live Timer status" : "Share live hands-free Timer status")]),
       ]);
       if (!trustedTerminal(ports)) return 1;
-      if (choice === "share") {
+      if (choice === "timer" && settings.share !== undefined) {
+        const enabled = settings.shareTimerStatus !== true;
+        if (enabled && await pickMenu(ports, timeout(), "Share current hands-free Timer state and estimated seconds remaining with " +
+          routeLabel(settings.share) + " at connection and during voice lookups?", [
+          option("back", "Cancel"), option("enable", "Share Timer status"),
+        ]) !== "enable") return 0;
+        if (!trustedTerminal(ports)) return 1;
+        if (!(await writePreferenceFile(location.file, "conversations", JSON.stringify({ ...settings, shareTimerStatus: enabled }))).ok) throw new Error("save_failed");
+        menuLine(ports, enabled ? "Live Timer sharing on." : "Live Timer sharing off.");
+      } else if (choice === "share") {
         if (settings.share === undefined && destination === null) { menuLine(ports, "Select a voice model first."); return 1; }
         const share = settings.share === undefined ? destination : null;
         if (share !== null && await pickMenu(ports, timeout(), "Save conversation text and share previous requests, titles, dates, local Timer events and short excerpts with " + routeLabel(share) + " at connection and for spoken searches? Anyone nearby may hear them.", [

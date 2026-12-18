@@ -18,7 +18,7 @@ import {
   type AttemptStage,
 } from "./attempt.js";
 import { type ClientActionHandler, ClientActionSession } from "./client-action.js";
-import { CLIENT_ACTION_COMMENTARY, type LocalCapabilities, LOCAL_PROPOSAL_COMMENTARY, NO_ACTION_COMMENTARY } from "./instructions.js";
+import { CLIENT_ACTION_COMMENTARY, type LocalCapabilities, LOCAL_PROPOSAL_COMMENTARY, NO_ACTION_COMMENTARY, timerStatusText } from "./instructions.js";
 import { ReplyInterruption } from "./interruption.js";
 import type { PeerProcess } from "./peer-process.js";
 import type { CandidateCounts } from "./sdp.js";
@@ -153,6 +153,7 @@ export class LiveSession implements VoiceConnection {
   readonly #actions: ClientActionSession | undefined;
   readonly #noActionCommentary: string;
   readonly #recall: (() => string | undefined) | undefined;
+  readonly #timerStatus: NonNullable<LocalCapabilities["memory"]>["timerStatus"];
   #waitingRecall: Timer | undefined;
   #stage = 0;
   #outcome: AttemptOutcome | undefined;
@@ -186,6 +187,7 @@ export class LiveSession implements VoiceConnection {
     this.#diagnostics = diagnostics;
     this.#onFailure = onFailure;
     this.#recall = localCapabilities?.memory?.takeRecall;
+    this.#timerStatus = localCapabilities?.memory?.timerStatus;
     request.signal.addEventListener("abort", () => { this.#waitingRecall?.cancel(); }, { once: true });
     this.#attempt = attempt;
     this.#noActionCommentary = localCapabilities?.timer === true || localCapabilities?.coach === true
@@ -458,7 +460,8 @@ export class LiveSession implements VoiceConnection {
       const answer = (): void => {
         this.#waitingRecall = undefined;
         if (this.#phase !== "active" || this.#halted || this.#request.signal.aborted) return;
-        const excerpt = this.#recall?.();
+        const excerpt = this.#recall?.() ?? (this.#timerStatus === undefined ? undefined :
+          "Current local Timer status only. No action was performed by this lookup. " + timerStatusText(this.#timerStatus()));
         const reply = excerpt !== undefined && Buffer.byteLength(excerpt) <= 1500 ? excerpt : this.#noActionCommentary;
         if (reply === this.#noActionCommentary) this.counters.delegationsDeclined++;
         this.#send((eventId) => encodeCommentary(eventId, id, reply));

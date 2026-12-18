@@ -408,6 +408,12 @@ Restart converts a notice claim to `uncertain`, without output. An ineligible of
 claim leaves the notice pending. Losing eligibility after claim suppresses it permanently.
 Content remains explicitly retrievable in every notice state while retention permits.
 
+For process-local [tool events](../../docs/milestones/background-work.md#independent-tool-events)
+supply `onToolEvent(event)` at open. The trusted adapter forwards validated progress with
+`runner.toolStarted(requestId, { operationId, total })`. The runner correlates dispatch and
+reports settlement separately. Observers are synchronous and must return promptly.
+Use the inbox for retained results and one-time notices.
+
 Register one synchronous `onInboxReady(() => { /* schedule bounded host work */ })` listener
 before starting work; it returns an unsubscribe function. A successful retained settlement
 signals once outside the writer, with no arguments, result text or automatic output. Listener
@@ -423,7 +429,9 @@ or reconstruct it from a numeric session ID. Omit it for work with no originatin
 and again after storage, immediately before synchronous emission outside the writer. `context`
 must return every `IndependentNoticeContext` field, with literal booleans. It requires opt-in,
 known unlocked state, safe pause, no mute, private mode, credential prompt, user/assistant
-speech or pending reply. An active session must have the same symbol as `origin`. While asleep,
+speech or pending reply. An active session normally must have the same symbol as `origin`.
+A trusted host can explicitly pass `RUN_NOTICE` as origin with `offlinePermission: true`
+to admit a later local conversation in the same process, as for hands-free Timer. While asleep,
 `activeSession: null` requires separate `offlinePermission: true`. Missing, malformed, unknown
 or unrelated context fails closed. Work approval is rechecked too. Host lifecycle changes must
 invalidate through `stop`; storage waits never preserve old authorization. The sink receives

@@ -15,6 +15,11 @@ a requested lookup. Both can include earlier lesson text and local Timer outcome
 owner-only SQLite archive and full-text index are separate from reviewed notes. Turning
 saving off also turns sharing off. It leaves local history available for inspection or deletion.
 
+Separate live Timer consent in `jarvis conversations` allows a current-run state and,
+while running, estimated seconds remaining at connection and during read-only lookups.
+This requires the matching spoken recall destination. Turning off saving or recall clears
+the choice. No job IDs, tool results or history records are included in this status.
+
 Private mode bypasses persistent memory reads and writes, including pending summary jobs. It does not make cloud conversation offline. Show the provider and relevant data policy before consent. Changing providers requires a fresh decision; do not copy previous history automatically.
 
 Restrict local directories and files to their owner. Explain that readable Markdown is not encrypted by the application. Warn about synced folders, backups and external editors. Local deletion cannot promise erasure from independent backups or third-party systems. Diagnostics and telemetry stay off by default. Use synthetic evidence for public reports.

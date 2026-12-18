@@ -45,8 +45,7 @@ When both actions are unavailable, the instructions ask the model to say so brie
 The model must never diagnose the desktop or send the speaker through a lock loop.
 When it has no earlier context it must acknowledge that gap and exclude the recall
 question itself. An offline replay with a failed observer checked the generated instructions.
-This only chooses fixed instructions. It sends no lock events, private job data or outcome
-to the voice model, and does not replace the per-request checks.
+The availability flags send no lock events or job data. Each request still requires a fresh check.
 
 Optional `localCapabilities` flags select fixed live-provider guidance for available Timer
 proposals from 1 second to 24 hours, including minutes and hours, and explicit English Coach
@@ -61,6 +60,24 @@ The style guidance now explicitly asks for silence during word searches and self
 The supported GPT-Live protocol has no final-transcript, turn-complete or patience control.
 No speculative wire field, reply muting or emergency-control delay was added. Reduced
 backchannels, actual provider timing and physical speech remain NOT VERIFIED.
+
+### Hands-free Timer status
+
+M3/M5, checked 18 December 2026. [Spoken actions](../../apps/cli/src/spoken-action.ts)
+recognize complete English status questions separately from starts. A greeting and a
+trailing “for me” or “please” can accompany an explicit start. A malformed setup request
+can produce a refusal but cannot dispatch. Status only samples the [current Timer](background-work.md#independent-tool-events).
+The [voice adapter](../../packages/providers/src/provider.ts) can include that snapshot at
+connection and obtain a fresh reading through read-only client delegation when separately
+enabled for the same voice route. The model receives no job identifiers or module content.
+Earlier assistant replies provide no execution evidence.
+
+In a disposable profile, simulate a greeting followed by a one-minute countdown request,
+sleep, wake and ask “How much time is left?”. The parser returned 60 seconds. Local speech
+reported 58 seconds and a simulated delegated lookup returned 57 one second later.
+A duplicate delegation produced no second reply. A later lookup confirmed completion.
+A different model received no context. Physical recognition and live delegation remain
+unverified. Extend question forms independently of the dispatch grammar.
 
 ### Provider delegation
 
