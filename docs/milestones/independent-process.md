@@ -87,7 +87,8 @@ package README. Independent review and the integration full gate are required be
 The internal [Timer library](../../apps/cli/src/timer/README.md) composes the installed module
 store, real sandbox and existing independent runner. Its English whole-proposal parser
 produces only frozen canonical seconds for 1 through 86,400 seconds, including natural
-English requests in seconds, minutes and hours. A leading “Hey Jarvis” is optional in
+English requests in seconds, minutes and hours. Both “set up one minute timer” and
+“set a timer for one minute” produce 60 seconds. A leading “Hey Jarvis” is optional in
 the connected command. A duration alone remains insufficient. The shared duration parser also supports
 the typed `timer` command. Unsupported languages and partial or ambiguous forms
 are refused. No transcript is forwarded, stored or treated as authority.

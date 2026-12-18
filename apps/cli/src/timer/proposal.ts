@@ -63,12 +63,16 @@ export function parseTimerProposal(input: unknown): TimerProposal | null {
   const request = text.replace(/[.!?]$/, "").trim().replace(/^(?:great|okay|ok),? +/, "");
   const whole = withoutJarvisAddress(request)
     .replace(/^(?:please +|(?:could|can|would) you (?:please +)?)/, "");
-  const english = /^(?:set(?: up)?|start) (?:(?:a|the) )?timer for (.+ (?:seconds?|minutes?|hours?))$/.exec(whole)
-    ?? /^timer(?: for)? (.+)$/.exec(whole);
-  const compound = /^(?:set|start) a (.+)-(second|minute|hour) timer$/.exec(whole);
-  const amount = compound?.[1];
-  const unit = compound?.[2];
-  const duration = english?.[1] ?? (amount === undefined || unit === undefined ? undefined : `${amount} ${unit}`);
+  const command = /^(?:set(?: up)?|start) (?:(?:a|the) )?(.+)$/.exec(whole)?.[1];
+  let duration: string | undefined;
+  if (command === undefined) {
+    duration = /^timer(?: for)? (.+)$/.exec(whole)?.[1];
+  } else {
+    const compound = /^(.+)[ -](seconds?|minutes?|hours?) timer$/.exec(command);
+    duration = compound?.[1] !== undefined && compound[2] !== undefined
+      ? `${compound[1]} ${compound[2]}`
+      : /^timer for (.+ (?:seconds?|minutes?|hours?))$/.exec(command)?.[1];
+  }
   const seconds = duration === undefined ? null : parseTimerSeconds(duration);
   return seconds === null ? null : Object.freeze({ seconds });
 }

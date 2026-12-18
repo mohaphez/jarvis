@@ -68,7 +68,7 @@ export function localConversationInstructions(capabilities: unknown): string {
       ? "English Coach is installed. If asked whether you have that skill, say yes and suggest saying ‘Start English Coach’. Ordinary English practice alone does not select the module."
       : "English Coach was unavailable at connection. Ordinary language questions remain normal conversation.",
     !capabilities.timer && !capabilities.coach
-      ? "Local actions were unavailable when this conversation opened. For an installed module, explain that the owner should lock and unlock the desktop once with Jarvis running, wait for ‘Desktop verified’, then wake Jarvis again. Do not imply that any request is queued."
+      ? "Local actions were unavailable at connection. For a Timer or Coach request, answer briefly in the speaker’s language: ‘If installed, use Lock Screen on your computer with Jarvis open, wait three seconds and sign back in. After Desktop verified, wake me again.’ Never suggest a phone, counting aloud or another workaround. No request is queued."
       : handsFree
         ? "Hands-free mode is on for available modules only. Do not ask for approval or send the speaker to the terminal. Only the app can confirm the outcome. For a complete request to an available Timer, mention that a local start sound confirms it. For a supported Coach switch, wait for the new conversation."
         : "A spoken request only proposes an action. The owner must approve it in the terminal with the displayed code. If no prompt appeared, there is nothing to approve.",

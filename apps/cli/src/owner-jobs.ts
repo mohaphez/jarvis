@@ -24,7 +24,7 @@ import type { ProfileOwnership } from "@jarvis/security";
 import type { TimerCue } from "@jarvis/voice";
 
 import { JobNotices } from "./job-notices.js";
-import type { DesktopJobs } from "./desktop-jobs.js";
+import { DesktopJobs } from "./desktop-jobs.js";
 import { TimerOwner } from "./timer/owner.js";
 import { type DirectWrite, terminalSafe } from "./output.js";
 import type { JobHostChange, TrustedJobHost, TrustedJobNotices } from "./ports.js";
@@ -268,7 +268,7 @@ export class OwnerJobs {
   }
 
   guidance(): readonly string[] {
-    return this.#timer === undefined ? [] : [(this.#host as DesktopJobs).guidance()];
+    return this.#host instanceof DesktopJobs ? [this.#host.guidance()] : [];
   }
 
   localProposal(seconds: string, signal: AbortSignal, mode: "review" | "hands-free"): void {
@@ -534,6 +534,10 @@ export class OwnerJobs {
     }
     this.#timer?.revoke(change === "locked" ? "locked" : "revoked");
     this.#retire(typeof change === "string" && Object.hasOwn(STOP_REASON, change) ? STOP_REASON[change as keyof typeof STOP_REASON] : "revoked");
+    if (this.#host instanceof DesktopJobs && this.#terminal.disclosable()) {
+      const failure = this.#host.failureGuidance();
+      if (failure !== undefined) this.#terminal.line(failure);
+    }
   }
 
   /** End access now and stop the runner; jobs reopen later only after a fresh host check. */

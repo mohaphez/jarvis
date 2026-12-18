@@ -16,7 +16,9 @@
 
 With [wake files](#standby) installed, run `jarvis run --hands-free`. This enables standby
 and authorizes the following spoken requests for this run. Anyone the microphone picks up
-can make them. Lock and unlock once with Jarvis open and wait for “Desktop verified”.
+can make them. With Jarvis open, choose **Lock Screen** on your computer (usually Super+L).
+Wait three seconds on the lock screen, sign back in and wait for “Desktop verified”.
+Speaking these instructions cannot verify the desktop. Type `help` for the current status.
 “Standby ready” means wake listening works, not that modules can run. Say “Hey Jarvis”,
 wait for the connection sound and then give the request. Repeating “Hey Jarvis” at the
 start of a connected English command is fine.
@@ -491,7 +493,7 @@ the same job. An uncertain outcome is never retried and can block another Timer.
 Timer reconciliation service. Normal completion allows a new explicit request with a fresh
 source. Restart never resumes work or replays notices.
 
-Say “Hey Jarvis, could you set timer for one minute” or “Timer for 55 seconds”.
+Say “Hey Jarvis, could you set timer for one minute”, “Set up one minute timer” or “Timer for 55 seconds”.
 “One minute” alone does not start anything. Look for “Timer started for 60 seconds.”
 for the one-minute example. The voice model cannot check live job status. Jarvis checks the completed
 local speech turn without waiting for a provider tool call. See [voice actions](milestones/voice-actions.md#spoken-timer-proposal-data).

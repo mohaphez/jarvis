@@ -29,13 +29,33 @@ export class DesktopJobs {
       (sample.available as unknown) === true && sample.reason === "unlocked";
   }
 
+  failureGuidance(): string | undefined {
+    switch (this.#sample.reason) {
+      case "observer_unavailable":
+        return "Desktop verification failed. Check /usr/bin/gjs and systemd-logind, then restart Jarvis in a local desktop terminal.";
+      case "session_unavailable":
+        return "Desktop verification failed. Restart Jarvis in a terminal on the active local graphical desktop.";
+      case "stale":
+      case "invalid_observation":
+      case "subscriber_failed":
+        return "Desktop verification stopped receiving reliable lock updates. Restart Jarvis and verify the desktop again.";
+      case "starting":
+      case "verification_required":
+      case "locked":
+      case "changed":
+      case "unlocked":
+      case "closed":
+        return undefined;
+    }
+  }
+
   guidance(): string {
     const reason = this.#observer.sample().reason;
     if (reason === "unlocked" && this.available()) return "Desktop verified. Type jobs help for private history.";
     if (reason === "starting" || reason === "verification_required" || reason === "locked" || reason === "changed") {
-      return "Conversation only. Local actions and job history are blocked. Lock and unlock this desktop with Jarvis open, then wait for “Desktop verified”.";
+      return "Conversation only. With Jarvis open, use Lock Screen on your computer (usually Super+L). Wait 3 seconds, sign back in and look for “Desktop verified”. Voice cannot unlock modules.";
     }
-    return "Local actions and job history are unavailable. A verified local graphical session and the Linux gjs lock helper are required. Check your desktop setup, then restart Jarvis; there is no override. Plain conversation remains available.";
+    return this.failureGuidance() ?? "Local actions and job history require a verified desktop and a private terminal.";
   }
 
   subscribe(listener: (change: JobHostChange) => void): () => void {

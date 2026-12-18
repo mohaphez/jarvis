@@ -10,6 +10,12 @@ sandbox Timer ran without codes, rang into an offline sink after sleep, and the 
 allowed one Coach switch. Regular standby still asked for discovery. Physical speech, audible
 output and live model behavior remain NOT VERIFIED.
 
+On 18 December, an offline replay parsed “Could you set up one minute timer” and
+“Okay, set a timer for one minute” as 60 seconds each. The owner refused the first
+phrase before simulated verification. A fresh request after verification ran the pinned
+Timer once in the sandbox. The silent sink received one start cue and one alarm about
+60 seconds apart, with the simulated conversation closed before the alarm.
+
 ## Entry points and ownership
 
 ### Local proposals without provider delegation
@@ -32,6 +38,8 @@ independent countdown must retain its own grant and lifetime after approval.
 
 The CLI samples `localCapabilities` at each voice connection. Before desktop verification
 it advertises neither action, even with both modules installed. A later wake samples again.
+When both actions are unavailable, the instructions ask the model to explain the physical
+lock screen step for an installed module and avoid suggesting a phone or counting aloud.
 This only chooses fixed instructions. It sends no lock events, private job data or outcome
 to the voice model, and does not replace the per-request checks.
 

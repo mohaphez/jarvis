@@ -16,11 +16,13 @@ question mark is optional.
 - `Start a timer for one second`
 - `Start a thirty-second timer`
 - `Set a forty-five-second timer`
+- `Could you set up one minute timer?`
 
 Natural whole requests also include `Great, could you set up the timer for one minute`,
 `Okay, timer for 55 second`, `Jarvis, set a timer for one minute`, `timer 2 minutes` and
-`set a timer for two hours`. In `set`, `set up` and `start` requests followed by `timer for`,
-the article `a` or `the` is optional. The parser accepts listed courtesy prefixes and a
+`set a timer for two hours`. After `set`, `set up` or `start`, the article `a` or `the` is
+optional in either word order. Before `timer`, a space or hyphen can separate the number
+and unit. The parser accepts listed courtesy prefixes and a
 single duration; it does not search arbitrary conversation text for a timer substring.
 
 `parseTimerSeconds` is the shared duration parser for proposals and the typed owner command.
