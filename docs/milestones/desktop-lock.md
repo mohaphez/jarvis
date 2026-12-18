@@ -24,13 +24,15 @@ privacy, profile, withdrawal, emergency and shutdown rules; this signal alone au
 nothing. See the [security guide](../../packages/security/README.md#linux-desktop-lock-observation)
 for the caller example, setup and reason-specific recovery.
 
-The CLI labels unverified startup as conversation only and asks the user to lock the computer
-for three seconds before signing back in. If the observer fails later, the owner prints recovery
-instructions when the private terminal can display them. Type `help` to check again. A blocked
+The CLI waits for a valid session snapshot before asking the user to lock the computer
+for three seconds and sign back in. A failed observer cannot recover from another screen lock.
+The owner prints the failure when the private terminal can display it. Type `help` for current status. A blocked
 Timer proposal explicitly reports that it did not start. On 18 December 2026 a synthetic desktop withheld both module flags
 at the first connection and allowed them on the next wake after lock and unlock.
 In an offline owner replay, each of the five simulated observer failures denied access
-and printed the same recovery text shown by `help`. The real login session was not probed.
+and printed the same recovery text shown by `help`. A private D-Bus service returning
+`NoSessionForPID` reproduced the generic helper error. The fixed helper reports
+`session_unavailable` for that reply without forwarding any OS error text or identifier.
 
 ## Invariants and decisions
 

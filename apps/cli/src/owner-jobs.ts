@@ -535,8 +535,8 @@ export class OwnerJobs {
     this.#timer?.revoke(change === "locked" ? "locked" : "revoked");
     this.#retire(typeof change === "string" && Object.hasOwn(STOP_REASON, change) ? STOP_REASON[change as keyof typeof STOP_REASON] : "revoked");
     if (this.#host instanceof DesktopJobs && this.#terminal.disclosable()) {
-      const failure = this.#host.failureGuidance();
-      if (failure !== undefined) this.#terminal.line(failure);
+      const guidance = this.#host.actionGuidance();
+      if (guidance !== undefined) this.#terminal.line(guidance);
     }
   }
 

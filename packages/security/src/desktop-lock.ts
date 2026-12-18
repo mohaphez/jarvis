@@ -205,7 +205,7 @@ class LinuxDesktopLock implements DesktopLockObserver {
       return;
     }
     if (frame.kind === "failed") {
-      this.#fail("observer_unavailable");
+      this.#fail(frame.reason ?? "observer_unavailable");
     } else if (frame.kind === "ready") {
       if (this.#ready) {
         this.#fail("invalid_observation");

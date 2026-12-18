@@ -16,9 +16,9 @@
 
 With [wake files](#standby) installed, run `jarvis run --hands-free`. This enables standby
 and authorizes the following spoken requests for this run. Anyone the microphone picks up
-can make them. With Jarvis open, choose **Lock Screen** on your computer (usually Super+L).
+can make them. Only when the terminal asks, choose **Lock Screen** on your computer (usually Super+L).
 Wait three seconds on the lock screen, sign back in and wait for “Desktop verified”.
-Speaking these instructions cannot verify the desktop. Type `help` for the current status.
+If the desktop check fails, locking again cannot fix that run. Type `help` for the current status.
 “Standby ready” means wake listening works, not that modules can run. Say “Hey Jarvis”,
 wait for the connection sound and then give the request. Repeating “Hey Jarvis” at the
 start of a connected English command is fine.

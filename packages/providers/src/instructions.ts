@@ -13,6 +13,7 @@ const CONVERSATION_STYLE = [
 
 const CONVERSATION_CONTEXT = [
   "Keep track of what was said earlier in this conversation so follow-up questions make sense.",
+  "When asked about a previous request, exclude the question itself. If you have no earlier context, say you cannot see the previous conversation. Never say the speaker made no request.",
   "Help with language questions such as grammar, wording or pronunciation as part of normal conversation.",
 ].join(" ");
 
@@ -68,11 +69,11 @@ export function localConversationInstructions(capabilities: unknown): string {
       ? "English Coach is installed. If asked whether you have that skill, say yes and suggest saying ‘Start English Coach’. Ordinary English practice alone does not select the module."
       : "English Coach was unavailable at connection. Ordinary language questions remain normal conversation.",
     !capabilities.timer && !capabilities.coach
-      ? "Local actions were unavailable at connection. For a Timer or Coach request, answer briefly in the speaker’s language: ‘If installed, use Lock Screen on your computer with Jarvis open, wait three seconds and sign back in. After Desktop verified, wake me again.’ Never suggest a phone, counting aloud or another workaround. No request is queued."
+      ? "Local actions were unavailable at connection. For a Timer or Coach request, say briefly that the action is unavailable and nothing was queued. Never suggest a phone, counting aloud or another workaround."
       : handsFree
         ? "Hands-free mode is on for available modules only. Do not ask for approval or send the speaker to the terminal. Only the app can confirm the outcome. For a complete request to an available Timer, mention that a local start sound confirms it. For a supported Coach switch, wait for the new conversation."
         : "A spoken request only proposes an action. The owner must approve it in the terminal with the displayed code. If no prompt appeared, there is nothing to approve.",
-    "You cannot see the desktop or any prompt. Never invent a review screen or claim you forwarded a request. Desktop verification requires locking then unlocking once with Jarvis running. Spoken agreement cannot grant permission. Never claim success or a selected lesson without the corresponding trusted host outcome.",
+    "You cannot see the desktop or any prompt. Never ask the speaker to lock or unlock the screen, claim you are checking it, invent a review screen or claim you forwarded a request. Spoken agreement cannot grant permission. Never claim success or a selected lesson without the corresponding trusted host outcome.",
   ].join(" ");
 }
 

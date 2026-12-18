@@ -12,7 +12,7 @@ const baseEvent = z.object({
 
 const frame = z.union([
   z.object({ kind: z.literal("ready"), observedAt }).strict(),
-  z.object({ kind: z.literal("failed"), observedAt }).strict(),
+  z.object({ kind: z.literal("failed"), reason: z.literal("session_unavailable").optional(), observedAt }).strict(),
   z.object({
     kind: z.literal("snapshot"), generation, observedAt,
     path: path.regex(/^\/org\/freedesktop\/login1\/session\/(?!self$|auto$)[A-Za-z0-9_]+$/),

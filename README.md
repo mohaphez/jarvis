@@ -31,7 +31,7 @@ node apps/cli/dist/main.js setup
 node apps/cli/dist/main.js run
 ```
 
-For hands-free conversation and voice actions with the [local wake files](docs/typescript-cli.md#standby) installed, run `jarvis run --hands-free`. With Jarvis open, choose **Lock Screen** on your computer (usually Super+L), wait three seconds and sign back in. **Wait for “Desktop verified” before requesting a module.** “Standby ready” means only that the microphone is listening for “Hey Jarvis”. Wait for the connected sound before speaking. After sleep or idle disconnect, say “Hey Jarvis” again when ready.
+For hands-free conversation and voice actions with the [local wake files](docs/typescript-cli.md#standby) installed, run `jarvis run --hands-free`. If Jarvis requests a screen lock, choose **Lock Screen** on your computer (usually Super+L), wait three seconds and sign back in. A failed desktop check cannot recover by locking again. **Wait for “Desktop verified” before requesting a module.** “Standby ready” means only that the microphone is listening for “Hey Jarvis”. Wait for the connected sound before speaking. After sleep or idle disconnect, say “Hey Jarvis” again when ready.
 
 Anyone near the microphone can use these two enabled modules until you quit. Use `jarvis run --standby` for wake listening with terminal review instead, or `jarvis run` for manual conversation. In the private Linux beta, press `2` for each starter module you want. Enter skips it. If the packages aren't staged, use [module management](docs/typescript-cli.md#external-modules).
 

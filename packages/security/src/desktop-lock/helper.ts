@@ -36,9 +36,11 @@ function stop() {
     loop.quit();
 }
 
-function fail() {
+function fail(error) {
     if (stopped) return;
-    try { send({kind: 'failed'}); } finally { stop(); }
+    const missingSession = error instanceof GLib.Error &&
+        Gio.DBusError.get_remote_error(error) === 'org.freedesktop.login1.NoSessionForPID';
+    try { send({kind: 'failed', reason: missingSession ? 'session_unavailable' : undefined}); } finally { stop(); }
 }
 
 function call(destination, path, iface, method, parameters, replyType) {
@@ -97,7 +99,7 @@ async function snapshot(pid) {
         if (!stopped && current === generation) send({kind: 'snapshot', generation: current, observedAt,
             path, session, system, activeSession});
     } catch (error) {
-        fail();
+        fail(error);
     } finally {
         busy = false;
     }

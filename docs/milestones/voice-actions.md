@@ -38,8 +38,10 @@ independent countdown must retain its own grant and lifetime after approval.
 
 The CLI samples `localCapabilities` at each voice connection. Before desktop verification
 it advertises neither action, even with both modules installed. A later wake samples again.
-When both actions are unavailable, the instructions ask the model to explain the physical
-lock screen step for an installed module and avoid suggesting a phone or counting aloud.
+When both actions are unavailable, the instructions ask the model to say so briefly.
+The model must never diagnose the desktop or send the speaker through a lock loop.
+When it has no earlier context it must acknowledge that gap and exclude the recall
+question itself. An offline replay with a failed observer checked the generated instructions.
 This only chooses fixed instructions. It sends no lock events, private job data or outcome
 to the voice model, and does not replace the per-request checks.
 

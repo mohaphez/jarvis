@@ -29,18 +29,19 @@ export class DesktopJobs {
       (sample.available as unknown) === true && sample.reason === "unlocked";
   }
 
-  failureGuidance(): string | undefined {
+  actionGuidance(): string | undefined {
     switch (this.#sample.reason) {
+      case "verification_required":
+        return "For private actions, use Lock Screen on your computer (usually Super+L). Wait 3 seconds, sign back in and look for “Desktop verified”.";
       case "observer_unavailable":
-        return "Desktop verification failed. Check /usr/bin/gjs and systemd-logind, then restart Jarvis in a local desktop terminal.";
+        return "Desktop check failed. Locking again cannot fix this run. Check the Linux login session and gjs before restarting Jarvis.";
       case "session_unavailable":
-        return "Desktop verification failed. Restart Jarvis in a terminal on the active local graphical desktop.";
+        return "Jarvis could not verify this terminal’s desktop session. Restart Jarvis in the active local graphical session.";
       case "stale":
       case "invalid_observation":
       case "subscriber_failed":
         return "Desktop verification stopped receiving reliable lock updates. Restart Jarvis and verify the desktop again.";
       case "starting":
-      case "verification_required":
       case "locked":
       case "changed":
       case "unlocked":
@@ -52,10 +53,9 @@ export class DesktopJobs {
   guidance(): string {
     const reason = this.#observer.sample().reason;
     if (reason === "unlocked" && this.available()) return "Desktop verified. Type jobs help for private history.";
-    if (reason === "starting" || reason === "verification_required" || reason === "locked" || reason === "changed") {
-      return "Conversation only. With Jarvis open, use Lock Screen on your computer (usually Super+L). Wait 3 seconds, sign back in and look for “Desktop verified”. Voice cannot unlock modules.";
-    }
-    return this.failureGuidance() ?? "Local actions and job history require a verified desktop and a private terminal.";
+    if (reason === "starting" || reason === "changed") return "Checking the desktop for private actions…";
+    if (reason === "locked") return "Desktop locked. Private actions are paused.";
+    return this.actionGuidance() ?? "Private actions require a verified desktop and a private terminal.";
   }
 
   subscribe(listener: (change: JobHostChange) => void): () => void {
