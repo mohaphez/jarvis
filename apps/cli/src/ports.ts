@@ -2,6 +2,7 @@ import type { IndependentEvidenceSource, IndependentLocalAdapter, IndependentToo
 import type { ProviderDestination } from "@jarvis/configuration";
 import type { ConsentBoundCredentials, ProviderSource, VoiceSource } from "@jarvis/conversation";
 import type { WakeOption } from "@jarvis/voice";
+import type { DesktopLockObserver } from "@jarvis/security";
 
 import type { TerminalInput } from "./input.js";
 import type { TerminalOutput } from "./output.js";
@@ -53,8 +54,8 @@ export type TrustedJobSource =
 
 /**
  * Optional facts from a trusted embedder that can observe the desktop, for the terminal-only
- * `jobs` commands. `main.ts` supplies none: Linux has no lock monitor here, so jobs stay
- * unavailable in the production command. Nothing typed, configured or sent can supply it.
+ * `jobs` commands. Production uses its own desktop observer and reviewed Timer lifecycle;
+ * injected hosts retain this fixed-source contract. Nothing typed or sent supplies a host.
  */
 export type TrustedJobHost = TrustedJobSource & {
   /** Synchronous read-only sample: literal `true` only while unlocked, unrevoked and not private. */
@@ -78,6 +79,7 @@ export type TrustedJobHost = TrustedJobSource & {
  * of them; offline journeys construct other ports in their own runner and call `runCli`.
  */
 export interface CliPorts {
+  readonly starterDirectory?: string;
   /** Read for HOME, XDG_CONFIG_HOME and XDG_RUNTIME_DIR. */
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly stdout: TerminalOutput;
@@ -87,6 +89,8 @@ export interface CliPorts {
   readonly credentials: () => CredentialStore;
   readonly voice: (wake: WakeOption) => VoiceSource;
   readonly providers: (credentials: CredentialStore) => ProviderSource;
-  /** Absent in production. See `TrustedJobHost`. */
+  /** Fixed-source embedding interface. Production uses `desktopLock` instead. */
   readonly jobs?: TrustedJobHost;
+  /** Production lock observation. No argument, setting or remote command supplies it. */
+  readonly desktopLock?: () => DesktopLockObserver;
 }

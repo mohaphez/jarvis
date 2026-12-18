@@ -1,4 +1,5 @@
 import { isAbsolute, normalize } from "node:path";
+import { randomInt } from "node:crypto";
 
 import {
   destinationOf,
@@ -7,9 +8,11 @@ import {
   type ProviderSelection,
   SESSION_LIMITS,
 } from "@jarvis/configuration";
-import { ConversationHost, type ConversationStatus } from "@jarvis/conversation";
+import { ConversationHost, type ConversationStatus, type LocalProposalHandler } from "@jarvis/conversation";
+import type { CoachSession, LocalCapabilities } from "@jarvis/providers";
+import { ModuleStore } from "@jarvis/modules";
 import { effectiveVoiceLimits, type EndReason, validateVoiceUsageOptions, type VoiceUsageOptions } from "@jarvis/core";
-import { voiceCapabilitiesFor } from "@jarvis/providers";
+import { REVIEWED_COACH, voiceCapabilitiesFor } from "@jarvis/providers";
 import { acquireProfileOwnership, type ConnectionConsent, type ConsentPrompt, serveControl } from "@jarvis/security";
 import { loadInputPreferences } from "@jarvis/configuration/files";
 import { VoiceError, WAKE_THRESHOLD, type InputVolumeErrorCode, type InputVolumeStatus, type WakeOption } from "@jarvis/voice";
@@ -33,8 +36,20 @@ import { locateProfile, readProfile } from "./profile-access.js";
 import { responseLines, routeLabel } from "./render.js";
 import { Screen, type CheckInCue } from "./screen.js";
 import { limitLine } from "./usage.js";
+import { DesktopJobs } from "./desktop-jobs.js";
+import { moduleStorePath } from "./modules/store.js";
+import { verificationPolicy } from "./modules/verification.js";
+import { ConversationMemory } from "./memory/conversations.js";
+import { memoryData } from "./memory/review.js";
+import { coachAvailable, openReviewedCoach } from "./coach/source.js";
+import { offerStarterModules } from "./modules/starter.js";
+import { isSpokenTimerStatus, parseSpokenTimerProposal } from "./spoken-action.js";
+import { withoutJarvisAddress } from "./spoken-prefix.js";
+import { resemblesTimerRequest } from "./timer/proposal.js";
+import { REVIEWED_TIMER } from "./timer/source.js";
 
 export interface RunOptions extends VoiceUsageOptions {
+  readonly handsFree?: boolean;
   /** Arm local wake detection at start. Needs `wakeModels`. */
   readonly standby: boolean;
   /** Absolute directory with the approved "Hey Jarvis" model files. */
@@ -65,6 +80,20 @@ type LocalAuthorization =
 interface PendingUsageRead {
   readonly answer: (event: LineEvent) => void;
   draining: boolean;
+}
+
+type SpokenOrigin = Pick<Parameters<LocalProposalHandler>[0], "session" | "signal">;
+
+interface CoachRequest {
+  readonly handsFree: boolean;
+  origin: SpokenOrigin | undefined;
+  readonly abort: AbortController;
+  readonly expiresAt: number;
+  approved: boolean;
+  claiming: boolean;
+  session: number | undefined;
+  selection: CoachSession | undefined;
+  dispose: () => void;
 }
 
 /** Exit status: 0 after a requested stop, 1 when shutdown overran, 70 after an internal fault. */
@@ -111,6 +140,7 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
     ports.stderr.line(PATH_ERROR_TEXT[owned.error.code]);
     return 1;
   }
+  let pendingCoach: Promise<void> | undefined;
   try {
     const loaded = await readProfile(location.file);
     if (!loaded.ok) {
@@ -137,6 +167,11 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
       ports.stderr.line(REFUSAL_TEXT.provider_unavailable);
       return 1;
     }
+    if (ports.starterDirectory !== undefined && ports.jobs === undefined && ports.stdout.privateTerminal && ports.stderr.privateTerminal) {
+      const pins = [REVIEWED_TIMER, REVIEWED_COACH].map(({ id, version, sha256 }) => ({ module: id, version, sha256 }));
+      await offerStarterModules({ ...ports, stdin: () => input }, moduleStorePath(location), ports.starterDirectory, pins);
+      if (input.closed || !(await input.fresh())) return 1;
+    }
     const permissions = await PermissionStore.open(location.permissions);
     if (!permissions.readable) {
       ports.stderr.line("Saved permissions are unsafe or invalid. Jarvis will ask, but cannot save an always choice.");
@@ -146,13 +181,28 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
       ports.stderr.line(`${INPUT_PREFERENCES_ERROR_TEXT[inputPreferences.error.code]} Automatic input volume is off.`);
     }
     const source = ports.voice(wake);
+    let desktop: DesktopJobs | undefined;
+    if (ports.jobs === undefined && ports.desktopLock !== undefined && ports.stdout.privateTerminal) {
+      try {
+        const verification = options.handsFree === true && options.standby ? await verificationPolicy(location.file) : undefined;
+        if (verification === null) ports.stderr.line("Invalid verification settings. All actions require desktop verification.");
+        desktop = new DesktopJobs(ports.desktopLock(), () => input.interactive && !input.closed && ports.stdout.privateTerminal, verification ?? undefined);
+      } catch {
+        ports.stderr.line("Local desktop observation could not start. Local actions stay off; plain conversation remains available.");
+      }
+    }
     const checkInCue: CheckInCue = source.kind === "linux" && wake.mode === "hey-jarvis" ? "local-hands-free" : "terminal-bell";
+    const memory = ports.stdout.privateTerminal && ports.jobs === undefined
+      ? await ConversationMemory.open(location.file, destination, (text) => { ports.stderr.line(text); }) : undefined;
     const owner = new Owner(ports, input, {
+      memory,
       voice: profile.voice,
       wakeAvailable: wake.mode !== "manual",
+      handsFree: options.handsFree === true && options.standby && desktop !== undefined,
       permissions,
       checkInCue,
-      jobs: { host: ports.stdout.privateTerminal ? ports.jobs : undefined, ownership: owned.ownership, profilePath: location.file },
+      jobs: { host: ports.stdout.privateTerminal ? ports.jobs : undefined, ownership: owned.ownership, profilePath: location.file,
+        ...(desktop === undefined ? {} : { desktop: { authority: desktop, storePath: moduleStorePath(location) } }) },
     });
     const readySource =
       source.kind === "linux"
@@ -191,6 +241,7 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
         : readySource;
     let host: ConversationHost;
     try {
+      const capabilities = await owner.localCapabilities();
       host = new ConversationHost({
         profile: effectiveProfile,
         voice: voiceSource,
@@ -199,10 +250,20 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
         savedConnections: permissions.connections,
         authorizeWakeConversation: () => owner.authorizeWakeConversation(),
         checkIn: options.checkIn ?? false,
+        ...(desktop === undefined && memory === undefined ? {} : {
+          localCapabilities: () => ({
+            ...memory?.context(capabilities.handsFree && capabilities.timer ? () => owner.timerStatus() : undefined),
+            timer: capabilities.timer && desktop?.allowsVoice("timer") === true,
+            coach: capabilities.coach && desktop?.allowsVoice("coach") === true,
+            handsFree: capabilities.handsFree === true,
+          }),
+          localProposal: owner.localProposal,
+        }),
         ...(options.maxStarts === undefined ? {} : { maxStarts: options.maxStarts }),
         ...(options.maxSessionSeconds === undefined ? {} : { maxSessionSeconds: options.maxSessionSeconds }),
       });
       host.subscribe((event) => {
+        memory?.receive(event);
         if (event.type !== "state") {
           // Turn facts for a pending notice; the display loop offers the pause afterwards.
           owner.turnChanged();
@@ -225,11 +286,22 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
       });
     } catch (error) {
       ports.stderr.line(error instanceof VoiceError ? VOICE_ERROR_TEXT[error.code] : "Jarvis could not start its voice host.");
+      await owner.closeJobs();
+      memory?.close();
+      await desktop?.close();
       return 1;
     }
-    return await owner.serve(host, owned.ownership.controlPath, options.standby);
+    try { return await owner.serve(host, owned.ownership.controlPath, options.standby); }
+    finally {
+      pendingCoach = owner.pendingCoach;
+      await owner.closeJobs();
+      memory?.close();
+      await desktop?.close();
+    }
   } finally {
-    await owned.ownership.release();
+    const release = (): Promise<void> => owned.ownership.release();
+    if (pendingCoach === undefined) await release();
+    else void pendingCoach.then(release, release).catch(() => undefined);
   }
 }
 
@@ -276,8 +348,17 @@ class Owner {
   readonly #screen: Screen;
   readonly #voice: ProviderSelection;
   readonly #wakeAvailable: boolean;
+  readonly #handsFree: boolean;
+  readonly #memory: ConversationMemory | undefined;
   readonly #permissions: PermissionStore;
   readonly #jobs: OwnerJobs;
+  readonly #protectedJobs: boolean;
+  readonly #desktop: OwnerJobsOptions["desktop"];
+  #capabilities: LocalCapabilities = { timer: false, coach: false };
+  #coach: CoachRequest | undefined;
+  #coachWork: Promise<void> | undefined;
+  #pastedInput = false;
+  #pasteTail = "";
   readonly #stopped: Promise<StopCause>;
   #requestStop: (cause: StopCause) => void = () => undefined;
   #stopping = false;
@@ -301,6 +382,8 @@ class Owner {
     options: {
       readonly voice: ProviderSelection;
       readonly wakeAvailable: boolean;
+      readonly handsFree: boolean;
+      readonly memory: ConversationMemory | undefined;
       readonly permissions: PermissionStore;
       readonly checkInCue: CheckInCue;
       readonly jobs: OwnerJobsOptions;
@@ -310,7 +393,11 @@ class Owner {
     this.#input = input;
     this.#voice = options.voice;
     this.#wakeAvailable = options.wakeAvailable;
+    this.#handsFree = options.handsFree;
+    this.#memory = options.memory;
     this.#permissions = options.permissions;
+    this.#protectedJobs = options.jobs.desktop !== undefined && options.jobs.host === undefined;
+    this.#desktop = options.jobs.desktop;
     this.#screen = new Screen(ports.stdout, options.voice, options.checkInCue);
     this.#jobs = new OwnerJobs(options.jobs, {
       disclosable: () => this.#jobsDisclosable(),
@@ -321,6 +408,7 @@ class Owner {
       drained: (ms) => this.#screen.drained(ms),
       showPrivate: (texts) => this.#screen.showPrivate(texts),
       pause: () => this.#host?.pause(),
+      timerAlert: (authority, cue) => this.#host?.timerAlert(authority, cue) ?? false,
     });
     this.#stopped = new Promise((resolve) => {
       let requested = false;
@@ -328,6 +416,7 @@ class Owner {
         if (!requested) {
           requested = true;
           this.#stopping = true;
+          this.#retireCoach();
           this.#jobs.close();
           this.#localAbort?.abort();
           resolve(cause);
@@ -357,7 +446,15 @@ class Owner {
     const removeSignals = this.#watchProcess();
     this.#screen.line(`Jarvis is running with ${routeLabel(this.#voice)}.`);
     this.#screen.line(limitLine(host.usage()));
-    this.#screen.line("Press Enter to talk. Type help for commands, or quit to stop. Spoken: “sleep”, “stop talking”.");
+    if (this.#memory !== undefined) this.#screen.line(this.#memory.sharing
+      ? `Conversation memory on. Text saved locally. Relevant excerpts shared with ${routeLabel(this.#voice)}. Manage with jarvis conversations.`
+      : "Conversation memory on. Text saved locally only. Manage with jarvis conversations.");
+    this.#screen.line(standby
+      ? "Wait for the ready tone, then say “Hey Jarvis”. Wait for the connected sound before speaking."
+      : "Press Enter to talk. For wake listening and sounds, restart with jarvis run --standby.");
+    this.#screen.line("Type help for commands, or quit to stop. Spoken: “sleep”, “stop talking”.");
+    this.#screen.lines(this.#jobs.guidance());
+    this.#moduleGuidance();
     if (standby) {
       const result = await this.#enableStandby(host);
       if (result.kind === "refused") {
@@ -368,14 +465,18 @@ class Owner {
     const cause = await this.#stopped;
     this.#screen.line("Shutting down…");
     // Independent jobs stop before the profile lease is released; voice sleep never stops them.
-    const [closed, jobsClosed] = await Promise.all([withDeadline(host.shutdown(), SHUTDOWN_MS), withDeadline(this.#jobs.closed, SHUTDOWN_MS)]);
+    const [closed, jobsClosed, coachClosed] = await Promise.all([
+      withDeadline(host.shutdown(), SHUTDOWN_MS),
+      withDeadline(this.#jobs.closed, SHUTDOWN_MS),
+      this.#coachWork === undefined || withDeadline(this.#coachWork, SHUTDOWN_MS),
+    ]);
     const permissionsSettled = await withDeadline(this.#permissions.settled(), PERMISSION_SETTLE_MS);
     await withDeadline(display, DISPLAY_DRAIN_MS);
     await served.server.close();
     stopListening();
     this.#input.close();
     removeSignals();
-    if (!closed || !jobsClosed) {
+    if (!closed || !jobsClosed || !coachClosed) {
       this.#screen.line("Shutdown did not finish in time. Jarvis is exiting anyway.");
       return 1;
     }
@@ -426,7 +527,7 @@ class Owner {
   /** Engine-initiated wake start crosses the same local rule as manual and control start. */
   async authorizeWakeConversation(): Promise<boolean> {
     const host = this.#host;
-    if (host === undefined || host.startsExhausted) {
+    if (host === undefined || host.startsExhausted || this.#coach !== undefined) {
       return false;
     }
     const standby = this.#standbyGeneration;
@@ -478,6 +579,84 @@ class Owner {
 
   voiceStateChanged(): void {
     this.#jobs.invalidate();
+    if (this.#coach !== undefined && !this.#coachCurrent(this.#coach)) this.#retireCoach();
+  }
+
+  async localCapabilities(): Promise<LocalCapabilities> {
+    if (this.#desktop !== undefined) {
+      const timer = await this.#jobs.supportsVoiceActions();
+      const opened = await ModuleStore.open(this.#desktop.storePath);
+      const coach = opened.ok && await coachAvailable(opened.value);
+      this.#capabilities = Object.freeze({ timer, coach, handsFree: this.#handsFree });
+    }
+    return this.#capabilities;
+  }
+
+  #moduleGuidance(): void {
+    if (this.#desktop === undefined) return;
+    const desktop = this.#desktop.authority;
+    if (this.#capabilities.timer) this.#screen.line(desktop.requiresVerification("timer")
+      ? 'Timer requires desktop verification. Say “Set a timer for one minute” or type timer 55.'
+      : 'Say “Set a timer for one minute”. Voice Timer needs no desktop verification.');
+    if (this.#capabilities.coach) this.#screen.line(desktop.requiresVerification("coach")
+      ? 'English Coach requires desktop verification. Say “Start English Coach” or type coach while idle.'
+      : 'Say “Start English Coach”. Voice Coach needs no desktop verification.');
+    if (this.#capabilities.timer || this.#capabilities.coach) {
+      if (this.#handsFree) {
+        this.#screen.line("Hands-free until quit. Anyone nearby can request enabled voice actions. A detected lock stops them.");
+        if (this.#capabilities.timer) {
+          this.#screen.line("Listen for the local start and finish cues. Ask “How much time is left?” Keep Jarvis running.");
+          if (this.#memory?.sharingTimer) this.#screen.line("Live Timer status shared with your approved voice model.");
+        }
+        if (this.#capabilities.coach) this.#screen.line(`Coach sends lesson instructions to ${routeLabel(this.#voice)} for one new conversation. Charges may apply.`);
+      } else this.#screen.line("Review requests here in the terminal. Restart with jarvis run --hands-free to allow these voice commands without codes.");
+    }
+    if (!this.#capabilities.timer || !this.#capabilities.coach) {
+      const missing = [!this.#capabilities.timer && "Timer", !this.#capabilities.coach && "English Coach"].filter(Boolean).join(" and ");
+      this.#screen.line(`${missing} unavailable. Quit and run jarvis modules help to review setup.`);
+    }
+  }
+
+  timerStatus(): ReturnType<OwnerJobs["timerStatus"]> { return this.#jobs.timerStatus(); }
+
+  readonly localProposal: LocalProposalHandler = ({ session, input, signal }) => {
+    const status = this.#host?.status();
+    if (signal.aborted || status?.session !== session || status.state !== "active" || !this.#jobsDisclosable()) return false;
+    const recall = this.#memory?.recall(input, signal);
+    if (recall !== undefined) {
+      if (recall === null) this.#screen.line("No matching saved conversation.");
+      else this.#screen.showPrivate([`Conversation · ${recall.day} · ${recall.category}`, memoryData((recall.request || recall.title).slice(0, 500))]);
+      return true;
+    }
+    if (this.#handsFree && this.#capabilities.timer && isSpokenTimerStatus(input)) {
+      this.#jobs.timerReply(signal, "status");
+      return true;
+    }
+    const timer = parseSpokenTimerProposal(input);
+    if (timer !== null && this.#capabilities.timer) {
+      this.#jobs.localProposal(timer.seconds, signal, this.#handsFree ? "hands-free" : "review", this.#memory?.timerOutcome(session));
+      return true;
+    }
+    if (this.#handsFree && this.#capabilities.timer && resemblesTimerRequest(input)) {
+      this.#memory?.timerOutcome(session)?.("Timer request not recognized. Nothing started.");
+      this.#jobs.timerReply(signal, "refused");
+      return true;
+    }
+    if (!this.#capabilities.coach || input.length > 160 || /[\p{Cc}\p{Cf}]/u.test(input)) return false;
+    const phrase = withoutJarvisAddress(input.trim().toLowerCase().replace(/ +/gu, " "));
+    if (!/^(?:(?:can|could|would) you )?(?:please )?(?:start|use|select|switch to|open) (?:the )?english coach(?: (?:mode|session))?(?:,? please)?[.!?]?$/u.test(phrase)) return false;
+    this.#requestCoach({ session, signal });
+    return true;
+  };
+
+  get pendingCoach(): Promise<void> | undefined {
+    return this.#coachWork;
+  }
+
+  async closeJobs(): Promise<void> {
+    this.#retireCoach();
+    this.#jobs.close();
+    await this.#jobs.closed;
   }
 
   turnChanged(): void {
@@ -514,29 +693,11 @@ class Owner {
     const done: CommandResult = { kind: "done" };
     switch (command) {
       case "start": {
-        const status = host.status();
-        if (status.shutDown || status.muted || (status.state !== "disarmed" && status.state !== "standby")) {
-          return {
-            kind: "refused",
-            reason: status.shutDown ? "shut_down" : status.muted ? "muted" : "busy",
-          };
-        }
-        if (host.startsExhausted) {
-          return { kind: "refused", reason: "usage_exhausted" };
-        }
-        const permission = await this.#localPermission("conversation");
-        if (!permission.allowed) {
-          return { kind: "refused", reason: permission.cancelled ? "interrupted" : "permission_denied" };
-        }
-        const started = host.start();
-        if (permission.newOnce || started.accepted) {
-          // A local once belongs to this accepted attempt only. A refused new attempt spends
-          // only its own grant; an existing session's grant is never cleared here.
-          this.#permissions.finish("conversation");
-        }
-        return started.accepted ? { kind: "started", session: started.session } : { kind: "refused", reason: started.reason };
+        if (this.#coach !== undefined) return { kind: "refused", reason: "busy" };
+        return this.#startConversation(host, () => host.start());
       }
       case "stop":
+        this.#retireCoach();
         this.#jobs.withdrawQuestion();
         this.#localAbort?.abort();
         await host.stop();
@@ -545,6 +706,7 @@ class Owner {
         this.#jobs.turnChanged();
         return host.stopTalking() ? done : { kind: "refused", reason: "no_conversation" };
       case "mute":
+        this.#retireCoach();
         this.#jobs.invalidate();
         this.#jobs.withdrawQuestion();
         this.#localAbort?.abort();
@@ -571,6 +733,7 @@ class Owner {
       case "diagnostics":
         return { kind: "diagnostics", diagnostics: diagnosticsView(host.diagnostics()) };
       case "shutdown":
+        this.#retireCoach();
         this.#jobs.withdrawQuestion();
         this.#localAbort?.abort();
         // After this answer is sent: the socket closes only once the host has shut down.
@@ -582,6 +745,7 @@ class Owner {
   }
 
   async #enableStandby(host: ConversationHost): Promise<CommandResult> {
+    if (this.#coach !== undefined) return { kind: "refused", reason: "busy" };
     if (host.startsExhausted) {
       return { kind: "refused", reason: "usage_exhausted" };
     }
@@ -609,14 +773,131 @@ class Owner {
     return { kind: "refused", reason: status.shutDown ? "shut_down" : status.muted ? "muted" : "busy" };
   }
 
-  async #localPermission(use: MicrophoneUse): Promise<LocalAuthorization> {
+  async #startConversation(host: ConversationHost, start: () => ReturnType<ConversationHost["startCoach"]>, signal?: AbortSignal): Promise<CommandResult> {
+    const status = host.status();
+    if (status.shutDown || status.muted || (status.state !== "disarmed" && status.state !== "standby")) {
+      return { kind: "refused", reason: status.shutDown ? "shut_down" : status.muted ? "muted" : "busy" };
+    }
+    if (host.startsExhausted) return { kind: "refused", reason: "usage_exhausted" };
+    if (signal?.aborted === true) return { kind: "refused", reason: "interrupted" };
+    const permission = await this.#localPermission("conversation", signal);
+    if (!permission.allowed) return { kind: "refused", reason: permission.cancelled ? "interrupted" : "permission_denied" };
+    const started = signal !== undefined && wasAborted(signal) ? { accepted: false, reason: "interrupted" } as const : start();
+    if (permission.newOnce || started.accepted) this.#permissions.finish("conversation");
+    return started.accepted ? { kind: "started", session: started.session } :
+      { kind: "refused", reason: started.reason === "coach_unavailable" ? "interrupted" : started.reason };
+  }
+
+  #coachCurrent(request: CoachRequest): boolean {
+    const status = this.#host?.status();
+    return this.#coach === request && !request.abort.signal.aborted && Date.now() < request.expiresAt &&
+      !this.#stopping && this.#input.interactive && !this.#input.closed && this.#ports.stdout.privateTerminal &&
+      this.#desktop !== undefined && (request.handsFree ? this.#desktop.authority.allowsVoice("coach") : this.#desktop.authority.available()) &&
+      status !== undefined && !status.shutDown && !status.muted &&
+      (request.claiming || (request.origin !== undefined
+        ? !request.origin.signal.aborted && status.state === "active" && status.session === request.origin.session
+        : request.session === undefined
+        ? status.session === null && (status.state === "disarmed" || status.state === "standby")
+        : status.session === request.session));
+  }
+
+  #retireCoach(): void {
+    const request = this.#coach;
+    if (request === undefined) return;
+    this.#coach = undefined;
+    request.dispose();
+    request.abort.abort();
+    request.selection?.close();
+  }
+
+  #requestCoach(origin?: SpokenOrigin): void {
+    const host = this.#host;
+    const desktop = this.#desktop;
+    const handsFree = this.#handsFree && origin !== undefined;
+    if (desktop === undefined || !(handsFree ? desktop.authority.allowsVoice("coach") : desktop.authority.available())) {
+      this.#screen.line(desktop?.authority.guidance() ?? "Coach needs a verified local graphical desktop and private terminal. Check the Linux gjs lock helper and restart Jarvis; there is no override.");
+      return;
+    }
+    const status = host?.status();
+    if (host === undefined || status === undefined || this.#coach !== undefined || this.#coachWork !== undefined || !this.#jobsDisclosable() ||
+        (origin === undefined ? status.session !== null || !["disarmed", "standby"].includes(status.state)
+          : origin.signal.aborted || status.session !== origin.session || status.state !== "active") || host.startsExhausted) {
+      this.#screen.line("Coach needs an idle, unmuted owner with remaining voice starts and no pending question. Review status and usage, then try again.");
+      return;
+    }
+    const request: CoachRequest = { origin, handsFree, abort: new AbortController(), expiresAt: Date.now() + 120_000,
+      approved: false, claiming: false, session: undefined, selection: undefined, dispose: () => undefined };
+    this.#coach = request;
+    const changed = (): void => { if (this.#coach === request && !this.#coachCurrent(request)) this.#retireCoach(); };
+    const unsubscribe = desktop.authority.subscribe(changed);
+    origin?.signal.addEventListener("abort", changed, { once: true });
+    const expiry = setTimeout(() => { if (this.#coach === request) this.#retireCoach(); }, Math.max(0, request.expiresAt - Date.now()));
+    const terminal = setInterval(changed, 250);
+    request.dispose = () => { origin?.signal.removeEventListener("abort", changed); unsubscribe(); clearTimeout(expiry); clearInterval(terminal); };
+    this.#coachWork = this.#prepareCoach(host, request, desktop.storePath).catch(() => {
+      if (this.#coach !== request) return;
+      this.#retireCoach();
+      this.#screen.line("Coach could not start. Check the reviewed installation and selected voice route. Nothing is retried.");
+    }).finally(() => {
+      this.#coachWork = undefined;
+      if (this.#coach === request && request.session === undefined) this.#retireCoach();
+    });
+  }
+
+  async #prepareCoach(host: ConversationHost, request: CoachRequest, storePath: string): Promise<void> {
+    if (!this.#coachCurrent(request)) return;
+    const destination: ProviderDestination = Object.freeze({ role: "voice", ...this.#voice });
+    const approved = request.handsFree || await this.#askJob({
+      lines: [request.origin === undefined ? "Start one English Coach practice conversation?" : "End this conversation and start one English Coach practice conversation?",
+        `Module: ${REVIEWED_COACH.id}`, `Version: ${REVIEWED_COACH.version}`, `Artifact SHA-256: ${REVIEWED_COACH.sha256}`,
+        `Destination: ${destination.role} / ${routeLabel(destination)}`,
+        "The reviewed teaching instructions and normal voice session data will be sent to this exact destination. Provider charges may apply.",
+        "This choice covers one session, at most 120 seconds including preparation and approval. Ordinary shorter limits still apply.",
+        "Your current conversation memory settings apply. This grants no future Coach default.",
+        "Microphone permission and hosted connection permission apply separately, including their ordinary saved policies. Neither approves Coach.",
+        "Stop, mute, quit, desktop lock or withdrawal cancels this practice. Data already sent cannot be recalled."],
+      prompt: "", word: "coach", accepted: "Coach selected once. Installation verification and ordinary voice permissions still apply.",
+      declined: "Coach declined. No conversation was started.", withdrawn: "Coach approval was withdrawn. No replacement conversation will start.",
+    }, request.abort.signal);
+    if (!approved || !this.#coachCurrent(request)) return;
+    request.approved = true;
+    const opened = await ModuleStore.open(storePath);
+    if (!this.#coachCurrent(request)) return;
+    const selected = opened.ok ? await openReviewedCoach({ store: opened.value, destination,
+      isAllowed: () => request.approved && this.#coachCurrent(request), signal: request.abort.signal, expiresAt: request.expiresAt }) : null;
+    if (selected?.ok !== true) {
+      this.#screen.line("English Coach is missing, disabled, changed or unavailable. Quit Jarvis, review jarvis modules status english-coach, install the independently reviewed pinned artifact and enable it. Nothing was started.");
+      return;
+    }
+    request.selection = selected.session;
+    if (!this.#coachCurrent(request)) { selected.session.close(); return; }
+    if (request.origin !== undefined) {
+      request.origin = undefined;
+      request.claiming = true;
+      try { await host.stop(); }
+      finally { request.claiming = false; }
+      if (!this.#coachCurrent(request)) return;
+    }
+    const result = await this.#startConversation(host, () => {
+      if (!this.#coachCurrent(request)) return { accepted: false, reason: "coach_unavailable" };
+      request.claiming = true;
+      try {
+        const started = host.startCoach(selected.session);
+        if (started.accepted) request.session = started.session;
+        return started;
+      } finally { request.claiming = false; }
+    }, request.abort.signal);
+    if (result.kind !== "started") this.#screen.line("Coach was not started. Review status, usage and ordinary voice permissions, then type coach for a fresh request. Nothing is retried.");
+  }
+
+  async #localPermission(use: MicrophoneUse, authority?: AbortSignal): Promise<LocalAuthorization> {
     if (this.#localAbort !== undefined || this.#readingUsage !== undefined) {
       return { allowed: false, cancelled: true };
     }
     const pending = new AbortController();
     this.#jobs.invalidate();
     this.#localAbort = pending;
-    const signal = AbortSignal.any([pending.signal, AbortSignal.timeout(LOCAL_ANSWER_MS)]);
+    const signal = AbortSignal.any([pending.signal, AbortSignal.timeout(LOCAL_ANSWER_MS), ...(authority === undefined ? [] : [authority])]);
     try {
       let selected: PermissionAnswer | undefined;
       const result = await this.#permissions.authorize(use, signal, async (answerSignal) => {
@@ -684,6 +965,10 @@ class Owner {
         return;
       }
     }
+    if (this.#protectedJobs && event.kind === "line" && this.#rejectPaste(event.text)) {
+      this.#answer?.({ kind: "overlong" });
+      return;
+    }
     const answer = this.#answer;
     if (answer !== undefined) {
       if (event.kind === "line" && event.text.trim().toLowerCase() === "usage") {
@@ -714,9 +999,19 @@ class Owner {
       return;
     }
     const word = event.text.trim().toLowerCase();
+    if (event.text === "coach") {
+      this.#requestCoach();
+      return;
+    }
+    if (/^timer(?:\s|$)/u.test(word)) {
+      this.#jobs.timerCommand(event.text);
+      return;
+    }
     if (word === "help") {
       this.#screen.lines(Object.entries(SESSION_COMMANDS).map(([name, text]) => `  ${name.padEnd(13)} ${text}`));
       this.#screen.lines(this.#jobs.helpLines());
+      this.#screen.lines(this.#jobs.guidance());
+      this.#moduleGuidance();
       this.#screen.line("  Enter alone starts a conversation; quit stops Jarvis.");
       return;
     }
@@ -726,6 +1021,18 @@ class Owner {
       return;
     }
     this.#dispatch(command);
+  }
+
+  #rejectPaste(text: string): boolean {
+    const unsafe = /[\u0000-\u001f\u007f-\u009f]/u.test(text);
+    const marked = this.#pastedInput || unsafe;
+    const joined = this.#pasteTail + text;
+    const start = joined.lastIndexOf("\u001b[200~");
+    const end = joined.lastIndexOf("\u001b[201~");
+    if (start >= 0 || /\u001b(?:\[2?0?0?)?$/u.test(joined)) this.#pastedInput = true;
+    if (end > start) this.#pastedInput = false;
+    this.#pasteTail = this.#pastedInput ? joined.slice(-6) : "";
+    return marked;
   }
 
   /**
@@ -745,12 +1052,13 @@ class Owner {
         return;
       }
       const resume = this.#screen.showReadOnly(lines);
-      const fresh = await this.#fresh();
+      const fresh = await this.#screen.drained(DISPLAY_DRAIN_MS) && await this.#fresh();
       if (this.#answer === answer) {
         if (fresh) {
           this.#readingUsage = undefined;
           if (!resume()) {
             this.#jobs.withdrawQuestion();
+            this.#retireCoach();
           }
         } else {
           this.#blockUsageRead(read);
@@ -825,40 +1133,57 @@ class Owner {
     }
     const asked = AbortSignal.any([signal, AbortSignal.timeout(LOCAL_ANSWER_MS)]);
     return this.#asked(async () => {
-      if (!(await this.#fresh()) || wasAborted(asked)) {
-        this.#screen.line(question.withdrawn);
-        return false;
+      if (this.#protectedJobs) this.#ports.stdout.write("\u001b[?2004h");
+      try {
+        if (this.#protectedJobs && !(await this.#screen.drained(DISPLAY_DRAIN_MS))) {
+          this.#screen.line(JOB_TEXT.notShown);
+          return false;
+        }
+        if (wasAborted(asked) || !(await this.#fresh()) || wasAborted(asked)) {
+          this.#screen.line(question.withdrawn);
+          return false;
+        }
+        const code = this.#protectedJobs ? String(randomInt(100_000, 1_000_000)) : undefined;
+        const lines = code === undefined ? question.lines : [...question.lines,
+          `Positive word: ${question.word}`, `One-use code: ${code}`,
+          ...(question.alternative === undefined ? [] : [`Alternative word: ${question.alternative.word}. Use it with this same code to choose that alternative.`]),
+          "To accept, enter the positive word, one space, then the code. Anything else declines. Do not paste."];
+        const shown = this.#screen.showPrivate(lines, code === undefined ? question.prompt : "Your answer [decline]: ");
+        if (shown !== "written") {
+          this.#screen.line(shown === "partial" ? `\n${JOB_TEXT.partial}` : JOB_TEXT.notShown);
+          return false;
+        }
+        return await new Promise<boolean>((resolve) => {
+          let settled = false;
+          const settle = (confirmed: boolean): void => {
+            if (settled) return;
+            settled = true;
+            this.#clearAnswer();
+            asked.removeEventListener("abort", onAbort);
+            resolve(confirmed);
+          };
+          const onAbort = (): void => {
+            this.#screen.withdrawn(question.withdrawn);
+            settle(false);
+          };
+          this.#answer = (event) => {
+            const confirmed = event.kind === "line" && !wasAborted(asked) && (code === undefined
+              ? event.text.trim().toLowerCase() === question.word
+              : !this.#pastedInput && event.text === `${question.word} ${code}`);
+            if (!confirmed && code !== undefined && event.kind === "line" && !this.#pastedInput &&
+                question.alternative !== undefined && event.text === `${question.alternative.word} ${code}` && !wasAborted(asked)) {
+              question.alternative.select();
+            }
+            this.#screen.answered(confirmed ? question.accepted : question.declined);
+            settle(confirmed);
+            if (event.kind === "end") this.#requestStop("input_closed");
+          };
+          asked.addEventListener("abort", onAbort, { once: true });
+          if (asked.aborted) onAbort();
+        });
+      } finally {
+        if (this.#protectedJobs) this.#ports.stdout.write("\u001b[?2004l");
       }
-      const shown = this.#screen.showPrivate(question.lines, question.prompt);
-      if (shown !== "written") {
-        this.#screen.line(shown === "partial" ? `\n${JOB_TEXT.partial}` : JOB_TEXT.notShown);
-        return false;
-      }
-      return new Promise<boolean>((resolve) => {
-        let settled = false;
-        const settle = (confirmed: boolean): void => {
-          if (settled) {
-            return;
-          }
-          settled = true;
-          this.#clearAnswer();
-          asked.removeEventListener("abort", onAbort);
-          resolve(confirmed);
-        };
-        const onAbort = (): void => {
-          this.#screen.withdrawn(question.withdrawn);
-          settle(false);
-        };
-        this.#answer = (event) => {
-          const confirmed = event.kind === "line" && event.text.trim().toLowerCase() === question.word;
-          this.#screen.answered(confirmed ? question.accepted : question.declined);
-          settle(confirmed);
-          if (event.kind === "end") {
-            this.#requestStop("input_closed");
-          }
-        };
-        asked.addEventListener("abort", onAbort, { once: true });
-      });
     });
   }
 
@@ -1004,6 +1329,7 @@ class Owner {
     let signalled = false;
     const onSignal = (): void => {
       if (signalled) {
+        if (this.#protectedJobs) this.#ports.stdout.write("\u001b[?2004l");
         process.exit(EXIT_FORCED);
       }
       signalled = true;

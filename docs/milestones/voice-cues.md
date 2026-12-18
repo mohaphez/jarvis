@@ -1,6 +1,6 @@
 # Hands-free local voice cues
 
-**M1 and M3 · implemented · checked 2026-12-15 with synthetic inputs.** Linux hey-jarvis standby gives local audible state feedback without a hosted greeting or extra model request. Physical speaker audibility, room echo, wake accuracy and provider behavior remain unverified. Manual and injected sources retain their previous behavior.
+**M1 and M3 · implemented · checked 2026-12-18 with synthetic inputs.** Linux hey-jarvis standby gives local audible state feedback without a hosted greeting or extra model request. A trusted in-process host can request a fixed revocable Timer alert, including in manual mode after a conversation ends. The [owner terminal](background-work.md#production-owner-timer) can request this cue once per completed Timer when the owner chose alerts. Physical speaker audibility, room echo, wake accuracy and provider behavior remain unverified. Ordinary transition cues remain absent in manual and injected sources.
 
 ## Entry points and ownership
 
@@ -8,6 +8,7 @@
 - [Cue patterns](../../packages/voice/src/cues.ts) define the fixed cue kinds and generated PCM fallback. [Fixed speech](../../packages/voice/src/cue-speech.ts) optionally uses the fixed offline `/usr/bin/espeak-ng` binary and constant English phrases, never a selected program, requirement or download.
 - [Session audio](../../packages/voice/src/session.ts) renders local frames on the current session's only player and uses exactly written PCM as its echo reference. Audible provider media, fresh speech, flush and release take priority. Silent transport does not displace cues, and local frames do not consume the pending real-reply timestamp.
 - [Conversation host](../../packages/conversation/src/host.ts) maps actual engine transitions to cues: first valid scoring, detection before local consent, provider-active connection, the existing check-in, failed startup and ordinary end. The client still owns visible check-in text and any terminal bell policy.
+- [Trusted Timer entry point](../../packages/conversation/README.md#trusted-local-timer-alert), `ConversationHost.timerAlert(authority: AbortSignal): boolean`, rechecks the canonical safe pause and asks the production Linux source for a fixed Timer cue. The optional Linux method preserves existing adapters. No remote command exposes it.
 
 ## Invariants and decisions
 
@@ -25,6 +26,46 @@ The [speech decoder](../../packages/voice/src/cue-speech.ts) accepts the canonic
 
 The Linux source selects wake sounds independently of the optional conversation authorization callback. The CLI still supplies that callback. Cancelling detection clears its pending completion and cue identity together. An immediate reply can interrupt the detection sound without suppressing a later check-in.
 
+### Revocable Timer pattern
+
+In [hands-free mode](voice-actions.md) the host also accepts `timer-started` for the
+original active conversation at a safe pause, only after correlated start progress.
+Two rising notes introduce “Timer started”. After a saved result, `timer-complete`
+uses the alarm followed by “Timer finished”. A later status question can play
+`timer-elapsed` without the alarm. Remaining time, idle, pending, refusal and unconfirmed
+status use a [closed vocabulary](../../packages/voice/src/timer-phrases.ts).
+Status and start cues require an active session. Completion can also play during standby.
+
+For offline speech, build the voice package and run
+`node packaging/linux/timer-speech.mjs OUTPUT_DIRECTORY` with Flite 2.2 and the slt voice.
+The [generator](../../packaging/linux/timer-speech.mjs) creates a manifest and fixed WAVs.
+Check the manifest SHA-256 against the decoder pin before placing the directory at
+`~/.local/share/jarvis/timer-speech`. This optional pack is separate from the Linux bundle.
+The runtime verifies both the manifest and selected clip, then falls back to local eSpeak NG
+and finally tones if needed. No user text or module output enters a synthesizer.
+
+On 18 December 2026 all 151 pinned clips decoded. Simulate a start, second wake and
+status lookup with the real sandbox. The sink received 82 start frames and 93 frames
+for 58 seconds left. With no conversation, the Linux adapter wrote the full 91-frame
+completion cue to a silent pipe. Physical audibility and echo remain unverified.
+
+For automatic completion, the caller first claims once, validates opt-in, the exact elapsed Timer receipt and current
+privacy, then calls with a live `AbortSignal`. The host reuses `pause()` to admit only `ready`
+or `resting`. The Linux adapter refuses cue/replay conflicts and requests made while a
+released session player is still exiting. An accepted alert owns one generation until
+finish or cancellation. There is no saved, queued or retried alert. `true` means acceptance
+only; unavailable output or any later interruption may prevent delivery.
+
+The default nonverbal expiration pattern is 600 ms, 30 frames and 57,600 bytes at 48 kHz mono signed-16-bit PCM. It uses
+only fixed tones and silence, with no text, duration, path, supplied audio or synthesis. It
+reuses the existing output owner and echo/reflection rules. A new session, local transition
+cue, genuine user speech, provider output, mute, disarm or shutdown permanently invalidates
+the work before lifecycle awaits. The owner must abort synchronously on lock or permission
+revocation. The abort handler detaches on finish or replacement and is generation-bound, so
+an old authority cannot cancel a later cue. No new permission, claim, scheduler, provider
+request or capture is created here. See the [permission model](../security/permission-model.md)
+for the caller's obligations.
+
 ## Verification
 
 The compiled CLI ran two simulated wake conversations without intervening keypresses. With saved grants and continuous silent provider packets, the output contained readiness, detection, connection, check-in and end tones in order. The first conversation ended after 20 seconds of quiet. The next ended on “sleep”. Each closed once and returned to local scoring. No duplicate terminal bell, overlapping playback or post-release capture frames were observed. The [saved gain transition](input-levels.md) has a separate limitation.
@@ -39,8 +80,37 @@ A fast first score used to cut off the disconnect tone. In 20 consecutive synthe
 
 Scoped voice and conversation build/lint/typechecks passed. The replay uses only synthetic executables and bytes; it did not invoke PipeWire, a physical device, model weights, a real synthesizer, an account or a provider.
 
+The Timer journey used compiled Linux voice and ConversationHost with an injected provider
+and private synthetic capture/output pipes. In manual mode, one conversation ended with no
+ordinary tones. A fresh request from `resting` produced exactly 57,600 bytes once and opened
+no additional capture or provider. Pre-render abort produced no child. Mid-playback abort,
+mute, disarm and shutdown cut playback short, detached the authority handler and did not
+replay after unmute. An old abort did not interrupt a newer complete pattern. Starting a new
+session discarded pending Timer work and left that session silent.
+
+Startup, initial silence, unanswered turns, speaking and assistant playback refused the
+request; `ready` accepted on the existing session player. Genuine synthetic speech and
+provider output cancelled it. Cue and replay conflicts refused it. A failing output emitted
+zero PCM despite request acceptance. A helper ignoring termination was forcibly reaped and
+shutdown settled in about one second. Synthetic wake scores remained blocked during the
+outside Timer and reflection guard, then opened one session. These checks used a stub
+inference worker and fixture model digests, not model inference or physical wake detection.
+
+With the manual session player held open for 300 ms after release, an immediate Timer
+request returned `false` without opening a second player. The refusal did not replay.
+After the player exited, a fresh request on the same host produced the complete 57,600-byte
+pattern once, without another capture or provider connection.
+
+Monitoring also found an existing ordinary end-transition limitation: its replay can open briefly before the
+released session player's process exits. The same condition reproduced on the preceding code
+without any Timer call. Process lifetime overlap does not establish audible overlap; this
+ordinary transition remains a separate follow-up.
+
 **NOT VERIFIED:** actual loudness and phrase quality, physical room reflections, ordinary-install speech availability beyond the configured contract, real wake recognition, provider acknowledgment, billing and live connection behavior. Synthetic sink writes do not establish that a person heard a cue.
 
 ## Extension point
+
+The installed Timer host supplies authorization, verified receipts, unique notification
+claims, safe-pause routing and synchronous revocation. Audio cannot establish them.
 
 Change cue meanings only at the host transition mapping and [cue pattern table](../../packages/voice/src/cues.ts), then verify both outside wake gating and session metric isolation. A new spoken cue requires a fixed identifier and fallback in that same module, plus permission/privacy review. The next useful evidence is an owner-run physical listening check after integrated offline CLI verification; it requires separate hardware authorization.

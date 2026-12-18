@@ -2,7 +2,20 @@
 
 **M1 and M3 · implemented · checked 2026-12-16 with synthetic inputs.** The terminal client has optional local wake, activity-aware hosted disconnect, an optional local check-in and connected-time reporting. Use [wake readiness](wake-readiness.md) to check setup offline. Spending limits remain a proposal. No monetary guarantee is available.
 
+The exact multilingual control mappings below were checked separately on 17 December 2026
+with compiled code and synthetic sessions. Model conversation follows the speaker and explicit
+language switches where the selected model supports them. The engine and terminal stay English.
+Live multilingual conversation quality and language switching are NOT VERIFIED by these checks.
+
 ## Current behavior and ownership
+
+`jarvis run --hands-free` adds [spoken module authorization](voice-actions.md) to standby.
+An offline run on 18 December 2026 rearmed after sleep and accepted a second synthetic wake.
+Both this mode and `jarvis run --standby` resolve `$HOME/.local/share/jarvis/wake-models` when no directory
+is supplied. An explicit `--wake-models` wins. Bare `run` stays manual. On 18 December
+2026 a disposable terminal with injected audio selected the expected `hey-jarvis` path,
+requested wake permission, and exited after denial without capture or a provider call.
+The ready and connected prompts describe [local cues](voice-cues.md), not proof of playback.
 
 1. [CLI owner](../../apps/cli/src/owner.ts) starts in manual mode unless standby is requested. [Standby setup](../typescript-cli.md#standby) requires a configured voice profile, an interactive terminal and an absolute directory of [approved model files](../../packages/voice/README.md#wake-model-files). No weights are bundled. Do not silently download or redistribute weights. The listed wake model has a non-commercial restriction.
 2. [Wake detection](../../packages/voice/src/wake.ts) verifies the files and runs locally. Standby capture feeds only the detector. A wake stops that recorder. The conversation uses fresh capture, never the wake buffer. A user who speaks the whole request in one breath may lose words before connection. For now, wait for the connected prompt.
@@ -10,7 +23,7 @@
 4. The CLI run policy requests 20 seconds idle by default, accepts a runtime override within the existing 10–60 second `SESSION_LIMITS`, and caps it to a shorter profile without rewriting that profile. Library users retain the [profile defaults](../../packages/configuration/src/profile.ts): 60 seconds idle and 900 seconds total. Optional [voice usage limits](voice-usage.md) can shorten the absolute deadline and cap accepted starts per run. The absolute deadline never renews. Manual, wake and control starts use the same host and engine policy. An exhausted run disarms after its final session and cannot rearm through unmute; saved wake choices are unchanged.
 5. The [engine idle policy](../../packages/core/src/idle.ts) owns monotonic connected-time, idle and check-in timers. Genuine local speech, audible playback or drain, and bounded whole phrases in the text-only fallback move the inactivity timestamp; a fresh check-in continuation also counts at bounded completion. Assistant or partial transcripts, silent media, status polls, open work and work completion do not. Once local speech boundaries are available, delayed text without a fresh local-speech turn cannot renew idle. Continuous genuine speech/playback can finish; stale indications and queued work cannot defer expiry. Activity updates timestamps without creating per-frame timers.
 6. Check-in is off by default. When enabled, the engine emits one local event five seconds before the current idle deadline. The [terminal](../../apps/cli/src/screen.ts) displays “Do you want to keep talking?” and adds a bell for interactive manual and injected sources. Linux with `wake.mode === "hey-jarvis"` uses the host's [local speech or tones](voice-cues.md) instead of a duplicate bell. No hosted generation is requested. Slow or unavailable output cannot delay disconnect.
-7. Only the first genuinely fresh user turn after the cue may answer it; completion time alone does not establish freshness. Every fresh outcome retires eligibility, including over-limit, unrecognized and non-ending-control turns. A complete yes or new request continues. A complete unnegated no in English or Persian, sleep, or silence at the original deadline ends the session. Pre-cue or stale text and later unrelated no cannot answer. Text buffered before a later speech signal keeps its older origin: that speech retires the cue without promoting the prefix into an answer or idle activity. A genuine transcript delivered just before its own speech signal is therefore conservatively ineligible after speech boundaries exist; in-turn and adjacent-to-speech-end fragments remain eligible. Assistant text, negated phrases and partial input cannot answer the cue. Whole-phrase controls preserve negation and overflow protection without prefix truncation or early triggering; normal sleep and stop-talking retain their existing behavior. The response grants no permission and cannot reconnect; late answers and timers stay bound to their ended session.
+7. Only the first genuinely fresh user turn after the cue may answer it; completion time alone does not establish freshness. Every fresh outcome retires eligibility, including over-limit, unrecognized and non-ending-control turns. A complete yes or new request continues. A complete supported [refusal](../../packages/conversation/README.md#supported-control-phrases), sleep, or silence at the original deadline ends the session. Pre-cue or stale text and later unrelated no cannot answer. Text buffered before a later speech signal keeps its older origin: that speech retires the cue without promoting the prefix into an answer or idle activity. A genuine transcript delivered just before its own speech signal is therefore conservatively ineligible after speech boundaries exist; in-turn and adjacent-to-speech-end fragments remain eligible. Assistant text, negated phrases and partial input cannot answer the cue. Whole-phrase controls preserve negation and overflow protection without prefix truncation or early triggering; normal sleep and stop-talking retain their existing behavior. The response grants no permission and cannot reconnect; late answers and timers stay bound to their ended session.
 8. On sleep or expiry, the engine invalidates the session, releases capture, flushes playback, cancels session work and clears text. Close the transport within the [fixed bounds](../../packages/core/src/bounds.ts). Return to local standby only if still armed and authorized. Otherwise remain disarmed or muted. No timer reconnects.
 9. Every ended event reports connected elapsed milliseconds from provider start to local invalidation, excluding setup and close teardown. The terminal shows that duration and `confirmed`, `unconfirmed` or `not_connected` finalization. With diagnostics enabled, the latest attempt also records whether close was called, whether a close request reached the local peer, whether a valid `session.closed` arrived, bounded acknowledgment wait time, peer failures and a numeric close termination reason. These observations distinguish provider confirmation from local revocation, timeout, abort and peer release. This is neither billed time nor proof of provider-side release when closure is unconfirmed. Duration, status and event records contain no conversation content and are not persisted.
 
@@ -31,6 +44,39 @@ A stopped local connection is not proof of billing cessation. Track connection a
 Media revocation and the one-second acknowledgment limit are unchanged. A valid `session.closed` during the close request skips the wait. If it arrives before `session.started`, the startup outcome remains `43` (provider closed before start). Both `closeConfirmations` and `closeTermination` report `1` even if startup ends before the engine calls close. See [close diagnostic codes](../providers/typescript-live.md#startup-diagnostics).
 
 ## Verification and next change
+
+### Multilingual whole-phrase controls
+
+[`controls.ts`](../../packages/conversation/src/controls.ts) has one typed table for sleep,
+stop-talking and check-in refusal. English identifiers and host lifecycle remain unchanged.
+The [package guide](../../packages/conversation/README.md#supported-control-phrases) lists every
+supported form across 11 languages. NFC, case, punctuation, established edge words and Arabic
+yeh/kaf variants normalize locally. Script-significant marks remain. No model call, fuzzy match,
+locale setting, permission or transcript storage is added. Private memory normalization is unchanged.
+
+PASS, synthetic only, 17 December 2026: a disposable Node driver loaded the compiled controls
+and real `ConversationHost` with a private monotonic clock, injected voice and provider sinks.
+It checked every documented phrase and ran one sleep, stop-talking and fresh refusal per
+language through the host. Sleep and refusal closed capture once; stop-talking silenced the
+reply once and left the session open. It also checked the 399/400 ms gap, resumed speech,
+split negation, extra text, accents and Hindi marks, assistant-only input, pre-cue and stale-prefix
+input, partial and late answers, retired refusal eligibility, fragment and size overflow followed
+by a control-shaped suffix, healthy recovery and clear. Diagnostics contained no phrase text,
+and shutdown left no active timers. Provider snapshot age, provenance and overflow checks also
+refused without calling the proposal handler. These checks do not prove physical speech recognition.
+
+To replay, build and lint the conversation, providers and CLI packages serially, then run their
+`typecheck` commands. Use a disposable driver with the real compiled host and injected sinks.
+Start a synthetic session, advance 15 seconds to the cue, send local speech-start, the exact
+phrase and speech-end, then advance 400 ms. Expect only a fresh supported refusal to close.
+Repeat with assistant text and a pre-cue prefix and expect no refusal close. After each run,
+shut down and check one capture release, no restart and zero timers.
+
+Extend the local phrase table and its guide together. The separate CLI
+[spoken Timer proposal adapter](voice-actions.md#spoken-timer-proposal-data) is not connected
+to this host or production voice. Its next owner must supply complete-turn proof, delegation,
+permission and trusted terminal approval before any action. No spoken refusal or agreement
+can grant that authority.
 
 The host must handle both an immediate throw from the approval callback and a rejected promise. For either failure, check that the spent detector is released once, standby is off and the start count is unchanged.
 

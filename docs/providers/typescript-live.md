@@ -64,6 +64,14 @@ Proposed session: `gpt-live-1.1`, `delegation: { type: "client" }`, short conver
 | `error` | `error.type`, `error.code`, `error.client_event_id` | Rejects one command or ends the session (see below). |
 | `session.closed` | `reason`, `usage.seconds` | The only confirmation of finalization. |
 
+### Optional trusted local proposals
+
+The TypeScript adapter now offers an opt-in [`VoiceProviderOptions.clientAction`](../../packages/providers/README.md#trusted-local-action-proposals) callback for a trusted local host. The default CLI does not supply it. Without it, the zero-module behavior above is unchanged. With it, only fixed generic guidance asks for client delegation of a possible local action. No module text, tools, Responses mode, destination or model is added.
+
+A unique client delegation may hand the host a bounded snapshot of recent user input, with session and delegation identity and a per-call abort signal. This is a local proposal only. The wire provides no turn-complete event, so the snapshot cannot prove a complete utterance and must never become permission or raw module input. The host must show and confirm an exact validated effect, authorize it separately and honor revocation. Missing, stale, overflowed and ambiguous snapshots are refused rather than clipped.
+
+The callback acknowledges only `confirmed`, `denied`, `unavailable` or `indeterminate`. `confirmed` means the trusted host acknowledged successful execution of the owner-approved action. Only fixed nonprivate commentary is sent once while that same session is active. Timeout, malformed results, throws and rejected promises stay indeterminate; late replies are ignored and effects are never retried. Media does not await the host. The [feature record](../milestones/voice-actions.md) defines bounds, timing limitations, cancellation and synthetic verification. Provider-side delegation and audible delivery remain unverified; this is not structured tool support.
+
 Synthetic trace F1a follows. Audio flows only on the media track.
 
 ```text
@@ -83,7 +91,7 @@ The provider keeps conversation context within one session, up to a 128,000-toke
 | --- | --- | --- |
 | Who reasons | Jarvis, with any local or separately consented backend | A provider-side Responses model, `delegation.responses.model` required |
 | Signal | `session.delegation.created` with `target: "client"`. It carries **no task text**. | `session.delegation.created` with `target: "responses"`, then `response.event` envelopes carrying nested Responses events |
-| Structured call | None from the provider. Jarvis infers the task from transcripts. | Nested `response.output_item.done` with a `function_call` item (`call_id`, `name`, `arguments`) |
+| Structured call | None from the provider. An optional trusted local host may review a bounded transcript snapshot as a proposal; exact local confirmation and a separate grant are required. | Nested `response.output_item.done` with a `function_call` item (`call_id`, `name`, `arguments`) |
 | Result channel | `session.commentary.append` with the delegation ID, up to 500 tokens, paraphrased aloud. `session.thinking.append` adds silent context. | `response.item.create` with a `function_call_output` for each call, then `response.create`. A missing output gives `function_call_outputs_required`. |
 | Correlation | `delegation.id` | `delegation_id` on the envelope, `response.id` and `call_id`. OpenCode also has to handle envelopes with no ID ([machine.ts:195-225](https://github.com/anomalyco/opencode/blob/7766dad7c7ed7a3732a285a111c72575de6d1ede/packages/app/src/voice/machine.ts#L195-L225)). |
 | Cancellation | Jarvis owns the work and can cancel it at any time. | No per-response cancel command found. `session.close` cancels queued responses. A response waiting for a function output cannot continue after close starts. |

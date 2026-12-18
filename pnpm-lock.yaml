@@ -221,6 +221,15 @@ importers:
       '@jarvis/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@jarvis/mcp':
+        specifier: workspace:*
+        version: link:../../packages/mcp
+      '@jarvis/memory':
+        specifier: workspace:*
+        version: link:../../packages/memory
+      '@jarvis/modules':
+        specifier: workspace:*
+        version: link:../../packages/modules
       '@jarvis/providers':
         specifier: workspace:*
         version: link:../../packages/providers
@@ -308,6 +317,15 @@ importers:
       '@jarvis/security':
         specifier: workspace:*
         version: link:../security
+
+  packages/modules:
+    dependencies:
+      '@jarvis/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
 
   packages/providers:
     dependencies:

@@ -11,6 +11,9 @@
   "include": ["src"],
   "references": [
     { "path": "../../packages/agents" },
+    { "path": "../../packages/mcp" },
+    { "path": "../../packages/memory" },
+    { "path": "../../packages/modules" },
     { "path": "../../packages/sdk" },
     { "path": "../../packages/configuration" },
     { "path": "../../packages/core" },

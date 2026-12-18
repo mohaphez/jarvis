@@ -3,6 +3,7 @@ import type {
   IndependentJobRunner,
   IndependentNoticeContext,
   IndependentNoticeSink,
+  IndependentInboxEntry,
 } from "@jarvis/agents";
 import type { ConversationPause } from "@jarvis/conversation";
 
@@ -23,6 +24,8 @@ export interface NoticeFacts {
   drained(): Promise<boolean>;
   /** One direct attempt, never queued or retried. */
   show(text: string): DirectWrite;
+  /** Optional operation filter for a dedicated production runner. */
+  accepts?(entry: IndependentInboxEntry): boolean;
 }
 
 /**
@@ -165,7 +168,8 @@ export class JobNotices {
   #remember(found: Awaited<ReturnType<IndependentJobRunner["lookup"]>>): void {
     this.#candidates.clear();
     for (const entry of found.entries) {
-      if (entry.currentProcess && entry.resultAvailable && entry.resultId !== null && entry.notice === "pending") {
+      if (entry.currentProcess && entry.resultAvailable && entry.resultId !== null && entry.notice === "pending" &&
+          (this.#facts.accepts?.(entry) ?? true)) {
         this.#candidates.add(entry.resultId);
       }
     }

@@ -1,4 +1,4 @@
-import { isAbsolute, normalize } from "node:path";
+import { isAbsolute, join, normalize } from "node:path";
 import { parseArgs } from "node:util";
 
 import { SESSION_LIMITS } from "@jarvis/configuration";
@@ -9,11 +9,17 @@ import { audioCheck } from "./audio-check.js";
 import { audioCalibrate, audioProfiles, audioReset, audioSaveCurrent } from "./audio-commands.js";
 import { sendCommand } from "./client.js";
 import { commandNamed, SESSION_COMMANDS } from "./contract.js";
+import { doctor } from "./doctor.js";
+import { MENU_COPY as copy } from "./menu-copy.js";
+import { menu } from "./menu.js";
+import { memoryCommand } from "./memory/menu.js";
+import { conversationsCommand } from "./memory/conversations.js";
+import { modulesCommand } from "./modules/commands.js";
 import { run } from "./owner.js";
 import { permissionSettings } from "./permission-settings.js";
 import type { CliPorts } from "./ports.js";
 import { listModels, removeKey, selectModel, setDiagnostics, setKey, setup } from "./setup.js";
-import { parseUsageInteger } from "./usage.js";
+import { parseUsageInteger, parseWakeThreshold } from "./usage.js";
 import { wakeCheck, wakeTest } from "./wake-commands.js";
 import { wakeCalibrate } from "./wake-calibration.js";
 
@@ -25,13 +31,26 @@ const EXIT_USAGE = 2;
 /** A terminal output could not be opened nonblocking, so an interactive command was refused. */
 const EXIT_UNSAFE_TERMINAL = 4;
 /** Commands that show trusted prompts or run Jarvis: they need every terminal output writable without blocking. */
-const INTERACTIVE = new Set(["setup", "key set", "run", "wake test", "wake calibrate", "audio check", "audio save-current", "audio calibrate"]);
+const INTERACTIVE = new Set(["settings", "setup", "key set", "run", "wake test", "wake calibrate", "audio check", "audio save-current", "audio calibrate"]);
+const RUN_OPTIONS = new Set(["hands-free", "standby", "wake-models", "wake-threshold", "idle-seconds", "check-in", "max-starts", "max-session-seconds"]);
 
 const HELP = [
-  "Jarvis: a voice assistant for the Linux terminal. Plain conversation in English and Persian.",
-  "No tools, browsing, accounts, timers or modules in this version.",
+  "Jarvis: a voice assistant for the Linux terminal. Conversation languages depend on the selected model.",
+  "Run jarvis run and press 2 for each starter module you want. Enter skips it.",
+  "Say ‘Set a timer for one minute’ or type timer 55. Type jobs help for private history.",
+  "Hands-free voice Timer needs no desktop verification by default. Typed Timer and jobs require it.",
+  "Timer accepts 1 second to 24 hours. Install, enable and approve its local capability first.",
+  "By default, confirm each operation locally with a fresh code and choose alerts for that countdown.",
+  "For English practice, enable English Coach. Say ‘Start English Coach’ or type coach while idle.",
+  "Coach requires desktop verification by default. Change voice action settings under modules > Installed modules.",
   "",
   "Usage: jarvis <command>",
+  "  (no arguments)            Open Home in a terminal; show this help in a pipe.",
+  "  settings                  Change preferences in one terminal visit.",
+  "  doctor                    Read-only local configuration diagnostics; no key, network or devices.",
+  "  modules [help]            Browse local catalogs, manage pinned modules or author new modules.",
+  "  memory [help]             Review local notes in a private terminal visit; access starts off.",
+  "  conversations             Save, search and delete local voice transcripts.",
   "",
   "Set up (refused while Jarvis is running):",
   "  setup                     Introduction, voice model choice and optional key entry.",
@@ -45,11 +64,16 @@ const HELP = [
   "                            Return microphone-check, conversation, wake, connections or all to ask.",
   "",
   "Run:",
-  "  run [--standby --wake-models <directory> --wake-threshold <decimal>] [--idle-seconds <10..60>] [--check-in]",
+  "  run --hands-free          Start standby and allow nearby speakers to start installed Timers with alerts",
+  "                            and English Coach sessions on your voice route without codes until quit. Charges may apply.",
+  "  run [--standby] [--wake-models <directory>] [--wake-threshold <decimal>] [--idle-seconds <10..60>] [--check-in]",
+  "                            --standby listens for ‘Hey Jarvis’ using ~/.local/share/jarvis/wake-models unless overridden.",
   "                            Start Jarvis. Default idle is 20 s; a shorter profile limit still wins.",
   "                            --check-in gives one local cue 5 s before idle close (off by default).",
   "                            --max-starts <1..10000> caps accepted starts for this run only (default uncapped).",
   "                            --max-session-seconds <60..900> shortens each attempt's maximum, including setup.",
+  "  start <run options>       Alias for run only when an explicit run option is supplied.",
+  "                            Bare jarvis start starts a conversation in an already running Jarvis.",
   "",
   "Prepare local wake (no provider, credential or hosted connection):",
   "  wake check --wake-models <directory>",
@@ -73,8 +97,10 @@ const HELP = [
   ...Object.entries(SESSION_COMMANDS).map(([name, text]) => `  ${name.padEnd(26)}${text}`),
   "",
   "Spoken controls during a conversation:",
-  "  “sleep” / «بخواب»                ends the conversation.",
-  "  “stop talking” / «حرف نزن»       stops the reply.",
+  "  sleep                     Ends the conversation.",
+  "  stop talking              Stops the reply.",
+  "  Local controls match supported whole phrases only; model language support does not extend them.",
+  "  Speech never grants microphone or hosted connection permission.",
   "",
   "Exit status: 0 success, 1 refused or failed, 2 usage error, 3 Jarvis is not running,",
   "4 the terminal cannot be written without blocking (setup, key set, run, wake test/calibrate and interactive audio commands refuse to start).",
@@ -85,6 +111,9 @@ const HELP = [
  * back: a usage error names the problem, not the text that caused it.
  */
 export async function runCli(args: readonly string[], ports: CliPorts): Promise<number> {
+  if (args[0] === "conversations" && args.length === 1) return conversationsCommand(ports);
+  if (args[0] === "modules") return modulesCommand(ports, args.slice(1));
+  if (args[0] === "memory") return memoryCommand(ports, args.slice(1));
   let parsed;
   try {
     parsed = parseArgs({
@@ -92,6 +121,7 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
       options: {
         help: { type: "boolean", short: "h" },
         standby: { type: "boolean" },
+        "hands-free": { type: "boolean" },
         "wake-models": { type: "string" },
         "wake-threshold": { type: "string" },
         "idle-seconds": { type: "string" },
@@ -108,29 +138,40 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
     return usage(ports, "Unknown option or missing option value.");
   }
   const { positionals, values } = parsed;
-  const [command, ...rest] = positionals;
-  if (values.help === true || command === undefined || command === "help") {
+  const [requestedCommand, ...rest] = positionals;
+  const command = requestedCommand === "start" && parsed.tokens.some((token) => token.kind === "option" && RUN_OPTIONS.has(token.name))
+    ? "run" : requestedCommand;
+  const options = parsed.tokens.filter((token) => token.kind === "option").map((token) => token.name);
+  if (new Set(options).size !== options.length) {
+    return usage(ports, "Specify each option only once.");
+  }
+  if (values.help === true || command === "help") {
     for (const line of HELP) {
       ports.stdout.line(line);
     }
     return 0;
   }
-  if (command === "run" || command === "wake") {
-    const options = parsed.tokens.filter((token) => token.kind === "option").map((token) => token.name);
-    if (new Set(options).size !== options.length) {
-      return usage(ports, "Specify each option only once.");
-    }
-  }
-  const runOnly = values.standby === true || values["idle-seconds"] !== undefined || values["check-in"] === true ||
+  const standby = values.standby === true || values["hands-free"] === true;
+  const runOnly = standby || values["idle-seconds"] !== undefined || values["check-in"] === true ||
     values["max-starts"] !== undefined || values["max-session-seconds"] !== undefined;
   if (runOnly && command !== "run") {
-    return usage(ports, "--standby, --idle-seconds, --check-in, --max-starts and --max-session-seconds apply to jarvis run only.");
+    return usage(ports, "--hands-free, --standby, --idle-seconds, --check-in, --max-starts and --max-session-seconds apply to jarvis run only.");
   }
   if (values["wake-models"] !== undefined && command !== "run" && command !== "wake") {
     return usage(ports, "--wake-models applies to jarvis run and jarvis wake check/test/calibrate only.");
   }
   if (values["wake-threshold"] !== undefined && command !== "run" && command !== "wake") {
     return usage(ports, "--wake-threshold applies to jarvis run and wake test/calibrate only.");
+  }
+
+  if (command === undefined) {
+    if (values.playback === true) return usage(ports, "--playback applies to jarvis audio check only.");
+    if (ports.stdout.interactive && !(ports.stdout.available && ports.stderr.available)) return refuseUnsafeTerminal(ports);
+    if (!ports.stdout.interactive || !ports.stdin().interactive) {
+      for (const line of HELP) ports.stdout.line(line);
+      return 0;
+    }
+    return menu(ports, "home", runCli);
   }
 
   const invocation =
@@ -143,6 +184,10 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
   }
 
   switch (command) {
+    case "settings":
+      return rest.length === 0 ? menu(ports, "settings", runCli) : usage(ports, copy.settingsArgs);
+    case "doctor":
+      return rest.length === 0 ? doctor(ports) : usage(ports, copy.doctorArgs);
     case "setup":
       return rest.length === 0 ? setup(ports) : usage(ports, "jarvis setup takes no arguments.");
     case "models":
@@ -184,12 +229,16 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
       if (wakeThreshold === null) {
         return usage(ports, thresholdUsage());
       }
-      if (wakeThreshold !== undefined && values["wake-models"] === undefined) {
+      const home = ports.environment["HOME"];
+      const wakeModels = values["wake-models"] ?? (standby && home !== undefined && isAbsolute(home)
+        ? join(home, ".local/share/jarvis/wake-models") : undefined);
+      if (wakeThreshold !== undefined && wakeModels === undefined) {
         return usage(ports, "--wake-threshold requires --wake-models.");
       }
       const options = {
-        standby: values.standby === true,
-        wakeModels: values["wake-models"],
+        standby,
+        handsFree: values["hands-free"] === true,
+        wakeModels,
         ...(wakeThreshold === undefined ? {} : { wakeThreshold }),
         ...(idleSeconds === undefined ? {} : { idleSeconds }),
         ...(values["check-in"] === true ? { checkIn: true } : {}),
@@ -256,14 +305,6 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
     return usage(ports, "Unknown command. See: jarvis help");
   }
   return rest.length === 0 ? sendCommand(ports, session) : usage(ports, `jarvis ${session} takes no arguments.`);
-}
-
-function parseWakeThreshold(text: string): number | null {
-  if (!/^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(text)) {
-    return null;
-  }
-  const value = Number(text);
-  return Number.isFinite(value) && value >= WAKE_THRESHOLD.minimum && value <= WAKE_THRESHOLD.maximum ? value : null;
 }
 
 function thresholdUsage(): string {

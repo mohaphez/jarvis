@@ -40,7 +40,7 @@ export type Inbound =
   | { readonly kind: "result"; readonly id: number | string; readonly result: Record<string, unknown> }
   | { readonly kind: "error"; readonly id: number | string | null; readonly code: number }
   | { readonly kind: "request"; readonly id: number | string; readonly method: string }
-  | { readonly kind: "notification"; readonly method: string };
+  | { readonly kind: "notification"; readonly method: string; readonly params: unknown };
 
 /** Classify one decoded line. `null` for anything that is not exactly one valid message. */
 export function parseInbound(line: string): Inbound | null {
@@ -75,7 +75,19 @@ export function parseInbound(line: string): Inbound | null {
     return parsed.success ? { kind: "request", id: parsed.data.id, method: parsed.data.method } : null;
   }
   const parsed = shapes.notification.safeParse(decoded);
-  return parsed.success ? { kind: "notification", method: parsed.data.method } : null;
+  return parsed.success ? { kind: "notification", method: parsed.data.method, params: parsed.data.params } : null;
+}
+
+const startProgress = z.object({
+  progressToken: z.uuid(),
+  progress: z.literal(0),
+  total: z.number().positive().max(Number.MAX_SAFE_INTEGER),
+});
+
+/** Module text and every other progress field are discarded. */
+export function parseStartProgress(params: unknown): { readonly token: string; readonly total: number } | null {
+  const parsed = startProgress.safeParse(params);
+  return parsed.success ? { token: parsed.data.progressToken, total: parsed.data.total } : null;
 }
 
 // Results -------------------------------------------------------------------------------

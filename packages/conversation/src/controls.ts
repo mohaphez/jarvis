@@ -41,24 +41,45 @@ export function normalizePhrase(text: string): string {
   return words.join(" ");
 }
 
-const CONTROL_PHRASES: ReadonlyMap<string, SpokenControl> = new Map(
-  (
-    [
-      ["sleep", "sleep"],
-      ["go to sleep", "sleep"],
-      ["بخواب", "sleep"],
-      ["برو بخواب", "sleep"],
-      ["برو به خواب", "sleep"],
-      ["برو به حالت خواب", "sleep"],
-      ["stop talking", "stop-talking"],
-      ["حرف نزن", "stop-talking"],
-      ["دیگه حرف نزن", "stop-talking"],
-      ["صحبت نکن", "stop-talking"],
-      ["دیگه صحبت نکن", "stop-talking"],
-      ["ساکت شو", "stop-talking"],
-    ] as const
-  ).map(([phrase, control]) => [normalizePhrase(phrase), control]),
-);
+type PhraseIntent = SpokenControl | "check-in-refusal";
+
+/** Control matching preserves marks that distinguish words in the speaker's script. */
+function normalizeControlPhrase(text: string): string {
+  const words = text.normalize("NFC").toLowerCase()
+    .replace(PERSIAN_LETTERS, (letter) => PERSIAN_REPLACEMENTS[letter] ?? letter)
+    .replace(/\p{P}/gu, " ").split(/\s+/u).filter((word) => word.length > 0);
+  while (EDGE_WORDS.has(words[0] ?? "")) words.shift();
+  while (EDGE_WORDS.has(words[words.length - 1] ?? "")) words.pop();
+  return words.join(" ");
+}
+
+const PHRASES: Readonly<Record<PhraseIntent, readonly string[]>> = {
+  sleep: [
+    "sleep", "go to sleep", "بخواب", "برو بخواب", "برو به خواب", "برو به حالت خواب",
+    "duerme", "va dormir", "geh schlafen", "vai a dormire", "vá dormir",
+    "اذهب للنوم", "सो जाओ", "寝て", "进入睡眠",
+  ],
+  "stop-talking": [
+    "stop talking", "حرف نزن", "دیگه حرف نزن", "صحبت نکن", "دیگه صحبت نکن", "ساکت شو",
+    "deja de hablar", "arrête de parler", "hör auf zu sprechen", "smetti di parlare", "pare de falar",
+    "توقف عن الكلام", "बोलना बंद करो", "話すのをやめて", "停止说话",
+  ],
+  "check-in-refusal": [
+    "no", "nope", "nah", "no thanks", "نه", "نه ممنون", "نه خیر", "نه متشکرم",
+    "no gracias", "non", "non merci", "nein", "nein danke", "no grazie", "não", "não obrigado",
+    "لا", "لا شكرا", "नहीं", "नहीं धन्यवाद", "いいえ", "不用了",
+  ],
+};
+
+const PHRASE_INTENTS = new Map<string, PhraseIntent>();
+for (const intent of Object.keys(PHRASES) as PhraseIntent[]) {
+  for (const phrase of PHRASES[intent]) PHRASE_INTENTS.set(normalizeControlPhrase(phrase), intent);
+}
+
+function matchPhrase(phrase: string): PhraseIntent | undefined {
+  if (phrase.length > PHRASE_LIMIT || /[\p{Cc}\p{Cf}]/u.test(phrase.replace(/‌/gu, ""))) return undefined;
+  return PHRASE_INTENTS.get(normalizeControlPhrase(phrase));
+}
 
 /**
  * The control a complete user phrase names, or `undefined`. The whole normalized phrase must be
@@ -66,16 +87,13 @@ const CONTROL_PHRASES: ReadonlyMap<string, SpokenControl> = new Map(
  * about tides", "stop") never matches.
  */
 export function matchControl(phrase: string): SpokenControl | undefined {
-  return phrase.length > PHRASE_LIMIT ? undefined : CONTROL_PHRASES.get(normalizePhrase(phrase));
+  const intent = matchPhrase(phrase);
+  return intent === "check-in-refusal" ? undefined : intent;
 }
-
-const CHECK_IN_REFUSALS: ReadonlySet<string> = new Set(
-  ["no", "nope", "nah", "no thanks", "نه", "نه ممنون", "نه خیر", "نه متشکرم"].map((phrase) => normalizePhrase(phrase)),
-);
 
 /** Only a complete, unnegated refusal in an active check-in asks to disconnect. */
 export function isCheckInRefusal(phrase: string): boolean {
-  return phrase.length <= PHRASE_LIMIT && CHECK_IN_REFUSALS.has(normalizePhrase(phrase));
+  return matchPhrase(phrase) === "check-in-refusal";
 }
 
 /** One bounded user turn, with its origin preserved until every outcome is known. */

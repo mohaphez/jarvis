@@ -1,15 +1,123 @@
 # Jarvis on the Linux terminal
 
-`jarvis` is the command-line client of the TypeScript engine (`apps/cli`). It sets up a voice model and runs plain voice conversation in English and Persian, with no modules. It also controls a running Jarvis from another terminal.
+`jarvis` is the command-line client of the TypeScript engine (`apps/cli`). It sets up a voice model, runs plain voice conversation in the languages that model supports and manages pinned local external modules. The terminal interface is English in every locale. It also controls a running Jarvis from another terminal.
 
 **Status: early development.** Users have reported live English conversation on `opencode / hosted / gpt-live-1.1` and local microphone playback. Automated checks used synthetic audio, a fake provider and a stub keyring. Live wake accuracy, billing and reliable recovery on physical speakers remain unverified. See the [feature records](milestones/README.md) and [live transport decision](providers/typescript-live.md).
 
 ## What it does and does not do
 
 - Jarvis talks. It answers questions, keeps track of the current conversation for follow-ups and helps with language questions.
-- It cannot browse, sign in to or read any account, remember earlier conversations, set timers or run any action or tool. Modules and MCP servers are not part of this client yet. The terminal-only [background jobs](#background-jobs-trusted-hosts-only) exist only when an embedding application supplies a trusted lock-state host; the `jarvis` command does not, so jobs are unavailable there.
+- The optional [English Coach](#english-coach) adds reviewed practice instructions to one voice conversation. Your conversation memory settings also apply to practice sessions.
+- The [installed Timer](#installed-timer-in-the-owner-terminal) can run with local permission and retain a private result after voice closes. It is the only production module tool. Jarvis cannot browse or access accounts. The [module manager](#external-modules) installs and configures local artifacts and launches nothing itself.
 - Local microphone use, wake standby and each exact hosted destination have separate permission questions. Choose `once`, `process` (until Jarvis stops), `always` for that one scope, or `deny`. Legacy `yes` remains temporary. Only `always` is saved, and saved choices can be inspected and revoked.
-- Conversation text is shown in the terminal only when standard output is a terminal. It is never written to a file, pipe or log, and Jarvis keeps no recording.
+- Conversation text is shown in the terminal only when standard output is a terminal. Local transcript storage is opt-in. Jarvis keeps no audio recording.
+
+## Hands-free voice actions
+
+With [wake files](#standby) installed, run `jarvis run --hands-free`. This enables standby
+and authorizes the following spoken requests for this run. Anyone the microphone picks up
+can make them. Voice Timer works by default even if Linux cannot verify this terminal.
+A detected lock stops work. If the detector fails, Jarvis cannot see new locks.
+At “Standby ready”, say “Hey Jarvis”,
+wait for the connection sound and then give the request. Repeating “Hey Jarvis” at the
+start of a connected English command is fine.
+
+- Say “Set a timer for one minute”. Listen for two rising notes and “Timer started”.
+  The local cue confirms the module reported a start. A model reply alone cannot confirm it.
+- Ask “How much time is left?” or “What’s our timer status?” during this conversation
+  or a later wake. The local answer uses whole seconds up to a minute and rounds longer
+  estimates to minutes or hours. An estimate reaching zero cannot confirm completion.
+- Listen for the three-note alarm and “Timer finished” after Jarvis saves the result.
+  Leave Jarvis running and unlocked. The alert can play at a quiet pause, even after sleep
+  or during a later wake. It never reconnects to a model. Without [local speech](milestones/voice-cues.md#revocable-timer-pattern)
+  Jarvis falls back to tones and reports details in the terminal.
+- “Start English Coach” switches to one new conversation with the reviewed lesson instructions
+  on your selected route. Normal voice permissions, charges and the 120-second limit apply.
+
+After sleep or inactivity, wait for the ready sound and say “Hey Jarvis” again. Quit to
+end hands-free access. Use `jarvis run --standby` instead to require a code for each request.
+Typed commands still need review in either mode. This is local wake listening, not remote access.
+
+For model answers, quit Jarvis and open `jarvis conversations`. With spoken recall enabled,
+choose **Share live hands-free Timer status**. This separate choice lets that voice model
+receive the current state and estimated seconds left at connection and on read-only
+lookups. The model decides whether to request an update. Turn sharing off in the same menu.
+Local status questions work independently. This status covers only the current run's
+hands-free Timer. Typed jobs and previous runs stay outside it.
+
+### Change desktop verification
+
+Quit Jarvis and run `jarvis modules`. Choose Installed modules → select Timer or English Coach →
+Hands-free desktop verification. Choose the module default or one action, then On, Off or
+Reset and confirm. An action overrides the module. The shipped defaults are off for Timer
+and on for Coach. Choices follow the exact package digest. Protected actions need a working
+desktop observer. Only when prompted, lock the screen for three seconds and sign back in.
+Repeating a screen lock cannot repair a failed observer.
+
+## Conversation memory
+
+Quit Jarvis and open `jarvis conversations` or Home → Conversations. Saving starts off.
+Choose **Save future conversations locally** for local history alone, or **Set up spoken
+recall** to save text and let the selected voice model use excerpts. The next run shows
+which option is active. Each conversation with transcript text becomes a dated, titled
+session with categories and time-stamped turns. Search titles and text by topic, category,
+`yesterday`, `last week`, `one week ago`, `7 days ago` or a date like `2026-12-10`.
+Select a session to read it, see related sessions in its thread, or delete it.
+
+With spoken recall enabled, try “What was my last request?” on the next wake. For an older
+session say “Continue our conversation about Mercury one week ago”. A recognized match
+links the current conversation to that thread. The model receives a short recent exchange
+at connection. A live search also needs the model to request the lookup. If it misses,
+wake again for the selected context or use the terminal search. Recall never repeats an action.
+
+The unencrypted archive includes both sides of future conversations, including Coach, and
+local events for spoken Timers. It keeps text until deleted. No audio is stored. Sharing
+covers only matching sessions on the approved provider, environment and model. Anyone
+nearby may hear recalled text. Turn off spoken recall to keep saving locally, or stop saving
+to disable both. Existing records remain until deleted. Backups and provider copies can
+outlive local deletion. A crash before session end can lose that session.
+
+## Private reviewed memory
+
+Run `jarvis memory`, choose Memory in Home, or open Settings > Access and permissions > Memory.
+`jarvis memory help` explains access without opening a vault. Text, IDs, queries and options
+are refused as arguments. The interface stays English in every locale; note text can contain
+Unicode.
+
+Access starts off every visit. Choose Back to leave it off, or explicitly enable local access
+for this visit only. This grants no microphone, provider or module permission. Another owner
+of the same profile must close first. A private terminal and a supported local graphical
+session with Linux `gjs` are required. Lock then unlock the desktop once while the verification
+screen stays open, then choose Check again. Unsupported or stale observation has no override.
+After verification, a lock or observation failure ends the entire visit; unlocking does not
+resume it. Open a new visit and opt in again.
+
+Type a short summary privately, then review the exact action, ID, provenance, expiry and
+text. Summaries are at most 2,000 UTF-8 bytes. Entry is hidden and refuses controls or multiline
+paste. Ctrl-C/D ends access. Quoted JSON data preserves spaces and represents tabs, line breaks
+and directional controls with escapes. Terminal wrapping adds no stored line breaks. After
+the display, type the named action `SAVE`, `CORRECT` or `FORGET` at the fresh hidden prompt to
+approve; Enter goes back without changing anything. Questions expire after five minutes;
+an expired or interrupted review cannot approve a later change.
+
+Recent records and topic/source-day searches show a bounded list of IDs and source times,
+without every summary's text. Type a full exact ID deliberately to inspect it. Ambiguous
+matches are never selected automatically. More results means narrow the topic or source day;
+you can also inspect an older known ID directly. Source-day queries accept `today`, `yesterday`
+or `YYYY-MM-DD` in your system time zone; displayed source timestamps are UTC. Invalid or
+unreadable records are reported, never answered from cached text. A runtime without SQLite
+FTS5 cannot search topics but can still list, inspect and find by day. If an external edit
+conflicts with a review, inspect again before requesting a fresh change. An uncertain storage
+result is not retried automatically; close the visit and inspect the current Markdown first.
+
+Records are local plaintext Markdown in `<profile>.memory/` beside your private profile. The
+directory is owner-only and Jarvis does not encrypt it. Your OS account, backups, synced folders
+and external editors can retain readable copies. Terminal scrollback and screen capture can
+retain displayed notes. Forget removes the local record, not those copies. Closing access
+keeps stored records. Typed provenance identifies this local memory visit and its timestamp,
+not a recorded voice session or lesson. Nothing automatically saves, retrieves, exports,
+shares with a provider or remembers conversations or tutoring. See [Reviewed
+memory](milestones/reviewed-memory.md) for verified scope and remaining M4 release gates.
 
 ## Requirements
 
@@ -19,6 +127,7 @@
 - A Secret Service keyring (GNOME Keyring, KWallet or compatible) and libsecret's `secret-tool` at `/usr/bin/secret-tool`, in a session with `DBUS_SESSION_BUS_ADDRESS`. Without them Jarvis cannot store or read a key. There is no plaintext fallback.
 - An API key for the provider you select: OpenCode for the `opencode / hosted` routes, or OpenAI for the `openai / direct` routes. Conversations may be billed by that provider. Jarvis shows no confirmed cost. Optional start and duration limits are local controls, not a monetary budget.
 - Optional, for "Hey Jarvis" standby: the three approved openWakeWord model files in one directory you own. See [Wake model files](../packages/voice/README.md#wake-model-files) for names, digests and licenses. Jarvis does not download them.
+- Typed actions, private job history and voice actions with verification on require Linux `gjs` at `/usr/bin/gjs`, a supported local graphical session and one observed lock/unlock cycle in the owner process. Timer execution also needs the Linux module sandbox. Ordinary conversation needs none of these local-action permissions.
 
 ## Build
 
@@ -35,14 +144,188 @@ The build compiles the CLI and every workspace package it depends on. Lifecycle 
 ## First use
 
 ```sh
+jarvis
+```
+
+In a terminal, the bare command opens [Home and settings](milestones/terminal-menu.md). First
+setup offers a supported voice model without asking for a key or opening a device. Once a
+model is saved, the primary action opens the owner terminal through `jarvis run`. A saved
+selection does not establish a working key, provider entitlement or device. Home also offers
+settings, modules, local diagnostics and help. In a pipe, the bare command prints help and
+does not read input or inspect configuration.
+
+Use Up/Down and Enter, or the displayed number shortcuts from `1` to `9`.
+`?` explains the focused action, Esc or `b` goes back, and `q`, Ctrl-C or
+Ctrl-D exits. Actions show their command and effects before continuing. Back is selected
+first at every action review; Enter alone never confirms it. Terminal paste is rejected
+during navigation when the terminal supplies bracketed-paste markers. Older terminals cannot
+distinguish a pasted single key from a typed one; action reviews and fresh input boundaries
+still apply. No menu navigation grants microphone or hosted permission.
+
+```sh
+jarvis settings
+jarvis doctor
+```
+
+Settings lets you choose models, manage hidden key entry, change numeric diagnostics, run
+audio checks, inspect or revoke access and read current usage from a running owner. Each
+action calls the same implementation as its direct command. Model selection saves only the
+model. Audio actions retain their own consent prompts, and calibration can change the input
+volume for other applications. Key removal, forgetting input levels and revoking permissions
+require an explicit action review. Changes refuse while the profile is owned by a run or an
+audio check. After a successful action the menu refreshes the saved profile; you can adjust
+another setting without leaving.
+
+In **Wake word**, enter the absolute path to your local model folder and, optionally, a
+threshold. The menu hides the path as you type. Check reads the files without recording.
+Test and Calibration ask for permission separately. To use standby, request it and review
+the run before starting. Saved permissions may apply, and false wakes can incur charges.
+
+In **Usage and limits**, set or clear the number of accepted starts, session and idle
+timeouts, and check-in for one run. Saved profile limits still apply. You can review and
+start the run from either section in Settings or choose Start from Home. Closing the menu
+discards these choices. Accepted starts and connected time do not measure charges.
+
+`doctor` only reads and validates the local profile. It reports whether the profile is
+missing or observed, the saved model's availability in this version, numeric diagnostics and
+session limits in seconds. Keyring, key validity, network, provider access and charges,
+devices, wake accuracy and running-owner state are explicitly unchecked. It does not create
+the runtime directory, acquire ownership, recover permission files or contact a service.
+Unsafe or malformed profiles are refused without substituting defaults. A missing profile
+uses the standard first-use state and gives a setup remedy. Exit 0 means the read completed,
+not that voice is ready.
+
+Home, settings, help, setup, consent and diagnostics are English, independent of `LANG`,
+`LC_MESSAGES` and `LC_ALL`. There is no language selector or interface language option.
+Menus use text and a `>` focus marker, with no color requirement. Copy wraps at the terminal
+width, including 40-column terminals. Unicode conversation text remains supported and is
+made safe for terminal output by the existing transcript renderer.
+
+Spoken language is separate. Your selected model may support conversation in other
+languages; verify its actual behavior before relying on it. Model language support does
+not expand Jarvis's exact local spoken controls or authorize an action. Supported whole
+control phrases are matched locally; unsupported or partial phrases are not a translated
+control intent. Microphone and hosted-access decisions still require the English trusted
+terminal prompt. No paid translation service is added.
+
+The original guided setup remains available:
+
+```sh
 jarvis setup
 ```
 
 Setup introduces Jarvis and lists the voice models with how well each is established. You choose one by number. Then it asks whether to store an API key now. The key is typed hidden, goes straight to the system keyring and is never checked with the provider: your first conversation shows whether it works. Setup makes no network request.
 
-Answering anything but `y` skips the key, and setup still succeeds. If you asked to store a key and the keyring refused it or you cancelled the entry, setup keeps the selected model, says that no key was stored and exits with status 1. Run `jarvis key set` to try again.
+Answering anything but `y` or `yes` skips the key, and setup still succeeds. If you asked to store a key and the keyring refused it or you cancelled the entry, setup keeps the selected model, says that no key was stored and exits with status 1. Run `jarvis key set` to try again.
 
 Without a terminal, select a model with `jarvis select` and add the key later from a terminal with `jarvis key set`. Keys are never accepted as arguments, files or environment variables.
+
+## External modules
+
+Open Modules from Home, from Settings, or with `jarvis modules`. Browse one explicit local
+catalog path, search its id/name/summary, inspect an exact release and choose installation.
+The manager shows both the measured catalog SHA-256 and the artifact SHA-256 in full. You
+can compare them with values obtained independently from a trusted source before pressing
+`2` at the final review. You do not need to type a catalog artifact's digest. Catalogs contain
+local relative artifact paths only. Nothing downloads, crawls directories or runs npm.
+Large result lists use pages with at most seven entries and two navigation choices. Search
+shows at most 100 matches; narrow the query to find other entries. Empty catalogs and stores
+give a next step rather than an empty picker.
+
+Installation is disabled with no approvals. Enabling makes verified skills eligible for a
+future host; it approves no capability. Approve names exactly one declared capability for
+the installed id, version and full artifact digest. Requested network origins are shown at
+review. Every capability's execution support is unavailable in this command. An enabled
+skill, approved capability or store status of `active` is not permission to run a tool or
+contact a provider. No module executable or script is loaded by the manager. Voice module
+wiring, runtime grants and desktop lock enforcement belong to the running owner, not the manager.
+
+Direct commands use the same validation, review and store transitions as the menu:
+
+```sh
+jarvis modules help
+jarvis modules catalog /absolute/catalog.json
+jarvis modules catalog /absolute/catalog.json --sha256 CATALOG_SHA256 --query timer
+jarvis modules browse /absolute/catalog.json --sha256 CATALOG_SHA256
+jarvis modules install-catalog /absolute/catalog.json timer 0.2.0 --sha256 CATALOG_SHA256
+jarvis modules inspect /absolute/timer-0.2.0.jmod
+jarvis modules inspect /absolute/timer-0.2.0.jmod --sha256 ARTIFACT_SHA256
+jarvis modules install /absolute/timer-0.2.0.jmod --sha256 ARTIFACT_SHA256
+jarvis modules list
+jarvis modules status timer
+jarvis modules enable timer 0.2.0 --sha256 ARTIFACT_SHA256
+jarvis modules approve timer 0.2.0 timer --sha256 ARTIFACT_SHA256
+jarvis modules revoke timer 0.2.0 timer --sha256 ARTIFACT_SHA256
+jarvis modules disable timer 0.2.0 --sha256 ARTIFACT_SHA256
+jarvis modules update /absolute/timer-0.2.1.jmod --sha256 NEW_ARTIFACT_SHA256
+jarvis modules rollback /absolute/timer-0.2.0.jmod --sha256 ARTIFACT_SHA256
+jarvis modules remove timer 0.2.0 --sha256 ARTIFACT_SHA256
+```
+
+Replace the uppercase digest placeholders with the actual 64 lowercase hex characters.
+The optional catalog pin checks its bytes before parsing. Without it, a fresh explicit
+installation review still binds the measured catalog and artifact digests. A checksum
+establishes content identity, not publisher authenticity. Trusting a source remains your
+decision. A changed artifact, catalog, installed version or approval selection refuses the
+change. Update and rollback use exact supplied files, clear all approvals and end disabled.
+They never discover releases or replace the same version. Keep old trusted artifacts if you
+need rollback.
+
+All owner store access holds the same profile ownership lock as `jarvis run`; stop the owner
+before management. The store is `modules` beside the validated local profile file, normally
+`$XDG_CONFIG_HOME/jarvis/modules` or `$HOME/.config/jarvis/modules`. No install destination
+option exists. Unavailable runtime storage, unsafe permissions or an invalid profile refuse
+access. `list` and `status` may initialize or recover this private store, so they are not the
+read-only `doctor` command. Neither an unrelated command nor `doctor` opens a module store
+or catalog. Application uninstall preserves this store with the rest of the profile.
+
+Changes require live terminal input and output. The review shows the exact identity and
+effect; only a fresh `2` confirms it within 30 seconds. Enter, blank input, any other key,
+timeout, end of input and cancellation decline. Bracketed paste and multi-key answers refuse;
+prequeued input is drained before the question. A terminal without bracketed-paste reporting
+cannot distinguish a pasted single key from a typed one. There is no `--yes`, blanket
+approval, shell dispatch or scriptable owner mutation. Paths and error payloads are not
+printed in diagnostics; external display text is bounded and terminal-safe.
+
+For `digest_mismatch`, compare the expected value independently and obtain the exact artifact;
+do not replace the expected pin with whatever a changed file reports. For `stale_approval`,
+reopen status and review the current identity. For `already_installed`, inspect the installed
+version and choose update or rollback. For `incompatible_engine`, obtain a compatible release.
+For `busy`, stop every store user and prevent restart before investigating a stale lock.
+Never delete a live lock or replace corrupt state with an empty file. Restore a verified
+private backup when state is corrupt. Use a new directory or filename after a no-overwrite
+refusal. All module command syntax errors exit 2, refusals exit 1 and completed operations
+exit 0.
+
+### Author a module
+
+Authoring needs no profile, personal settings or terminal. The SDK and
+[`@jarvis/modules`](../packages/modules/README.md) own the manifest, content limits,
+compatibility, artifact format and store policy. These commands delegate to them:
+
+```sh
+jarvis modules scaffold /absolute/practice example.practice --name Practice --summary 'Practice supplied words.'
+jarvis modules validate /absolute/practice
+jarvis modules pack /absolute/practice /absolute/practice-0.1.0.jmod
+jarvis modules inspect /absolute/practice-0.1.0.jmod
+```
+
+Scaffold creates a minimal skill-only module in a missing or empty directory. Pack creates
+a new deterministic `.jmod`; neither overwrites content. Distribute the artifact and its
+digest separately from the engine. A local catalog can refer to it with a relative path,
+exact version, SHA-256 and engine range. The Linux bundle includes the manager through the
+existing workspace dependency graph; artifacts and catalogs remain separate supplied files.
+See [Linux installation](linux-installation.md) for building and installing the real CLI with
+its runtime.
+
+Implementation entry points are `apps/cli/src/modules/commands.ts` for namespace parsing,
+`actions.ts` for shared confirmation and transitions, and `store.ts` for
+`moduleStorePath(location)`. That helper derives the one path solely from the current
+validated `ProfileLocation`; callers hold profile ownership for its entire use. It is the
+same location a future runtime host must use. Menu navigation and wrapping reuse
+`menu-view.ts`; shared Home/Settings copy lives in `MENU_COPY` in `menu-copy.ts`. Module help
+and status copy live in `modules/view.ts`. Extending authoring or store formats belongs in
+the modules package, never a second CLI policy.
 
 ## Check the microphone
 
@@ -107,16 +390,22 @@ These changes are system-wide and can race another mixer or application. Jarvis 
 jarvis run
 ```
 
+Home's Start Jarvis action uses `run` to open the owner application. Bare `jarvis start`
+retains its existing meaning of asking an already running owner to start a conversation.
+It never launches a new owner after a failed remote request. With an explicit run option,
+such as `jarvis start --max-starts 2`, `start` is a `run` alias with the same strict parsing,
+validation and consent. Use `run` when you want to open the application without options.
+
 Press Enter to talk. First Jarvis asks for local conversation microphone permission. If approved, it shows the exact destination (role, provider, endpoint environment and model) and asks separately for connection permission. For either question choose `once`, `process`, `always` or `deny`; local `yes` means once, while hosted `yes` preserves the old process lifetime. `always` for the microphone never approves an upload, and `always` for a connection never approves local capture, wake, another role or a changed provider, environment or model. Anything else, no answer, cancellation or a failed save sends nothing. A once choice ends with that conversation, including a failed start. Input queued with a command, including a partial line, is not an answer; each question requires fresh terminal input. `mute`, `stop`, `quit`, `exit` and `shutdown` remain commands during a question or pending save and cancel the requested action. Then:
 
 - Speak normally, including pauses to think. If no reply arrives within 5 seconds after Jarvis detects the end of your speech, it shows a waiting notice. Speaking again or receiving a reply clears it. When Jarvis relies on text instead of speech detection, new user transcript fragments can clear the notice and restart the timer.
-- Say "stop talking" («حرف نزن», «ساکت شو») to stop the reply that is playing. The conversation continues.
-- Say "sleep" («بخواب», «برو بخواب») to end the conversation.
+- Say "stop talking" to stop the reply that is playing. The conversation continues.
+- Say "sleep" to end the conversation. These are exact local controls, separate from model conversation.
 - By default the CLI disconnects after 20 seconds of quiet. `jarvis run --idle-seconds 10` changes the idle limit for this run only. Choose a whole number from 10 to 60. A shorter profile limit always wins. The maximum session length is 15 minutes or the shorter limit in your profile.
 
 Specify each `run` or `wake` option only once. Speaking and audible playback keep the conversation open. Silent media, status checks and pending work do not. When local speech timing is unavailable, complete user phrases count instead. Closing cancels session work. Jarvis never reconnects on a timer.
 
-`jarvis run --check-in` asks “Do you want to keep talking?” once per session, five seconds before idle expiry (after 15 seconds of quiet by default). The terminal shows the question. Linux hands-free mode plays a local prompt or tones instead of the terminal bell. The first fresh answer can continue the conversation with “yes” or a new request, or end it with a complete “no” in English or Persian. The question makes no model request, grants no permission and adds no time. Say nothing and Jarvis disconnects at the deadline.
+`jarvis run --check-in` asks “Do you want to keep talking?” once per session, five seconds before idle expiry (after 15 seconds of quiet by default). The terminal shows the question. Linux hands-free mode plays a local prompt or tones instead of the terminal bell. The first fresh answer can continue the conversation with “yes” or a new request, or end it with a complete supported “no” phrase. Only the local control matcher defines accepted phrases; multilingual model support alone does not extend them. The question makes no model request, grants no permission and adds no time. Say nothing and Jarvis disconnects at the deadline.
 
 At the end, Jarvis shows connected time, excluding setup and teardown, and whether closure was confirmed, unconfirmed or never connected. Unconfirmed means Jarvis stopped locally without confirmation from the provider. Elapsed time does not establish what the provider charged.
 
@@ -167,15 +456,124 @@ Unmute cannot restore the spent allowance. Saved choices remain unchanged. These
 are not charged calls, and no confirmed monetary totals or zero-cost claim are available.
 Reasoning and job budgets are separate. See [voice usage](milestones/voice-usage.md).
 
+### English Coach
+
+With staged starter files, `jarvis run` offers each missing package in the private terminal.
+Check its version, digest and requested access. Press `2` to configure it or Enter to skip.
+This never reinstates a disabled module or a revoked capability. To install manually,
+quit the running owner before changing modules. Obtain `english-coach-0.1.0.jmod`
+separately. Check the source and compare its digest with the [reviewed artifact](milestones/english-coach.md).
+Replace the example path and `ARTIFACT_SHA256` with the actual path and trusted digest:
+
+```sh
+jarvis modules inspect /absolute/english-coach-0.1.0.jmod --sha256 ARTIFACT_SHA256
+jarvis modules install /absolute/english-coach-0.1.0.jmod --sha256 ARTIFACT_SHA256
+jarvis modules enable english-coach 0.1.0 --sha256 ARTIFACT_SHA256
+jarvis modules status english-coach
+```
+
+Coach is a skill, not an executable tool. It needs no capability grant.
+
+1. Select a voice model, then run `jarvis run` in a private terminal. Lock and unlock
+   the desktop once while Jarvis stays open.
+2. Type `coach` while idle or say “Start English Coach” in an ordinary conversation.
+   Approval of a spoken switch ends the current conversation and requests a new one.
+   Review the version, digest and voice destination. To proceed,
+   type the requested word and fresh code. Press Enter at the prompt to decline.
+3. Ordinary microphone and hosted connection permissions still apply, including saved
+   choices. Your provider receives the reviewed teaching instructions and normal voice
+   session data and may charge you. Try asking for feedback on a short introduction.
+4. Type `stop` to end practice. Muting or locking also cancels it. Data already sent
+   cannot be recalled. The limit is 120 seconds including approval and setup, or less
+   if your ordinary limits end the conversation sooner.
+
+The [hands-free option](#hands-free-voice-actions) preauthorizes spoken switches only.
+Enter at idle, `start` and wake always start ordinary conversation. Nothing automatically
+retries a failed request. Live teaching quality and language support remain unverified.
+
+### Installed Timer in the owner terminal
+
+After selecting a supported voice model, run `jarvis run`. A typed `timer 30` works without
+a provider key, microphone permission or an open conversation. Timer must first be installed
+from the independently reviewed pinned artifact, enabled and approved for its exact local
+`timer` capability using starter setup or the [module commands](#external-modules). Configuration grants no permission
+to execute it. Other modules are not execution choices here.
+
+Typed actions and private job history start denied. Keep Jarvis open, lock and unlock your
+local graphical desktop once to establish the observer. The Linux `gjs` helper and a supported
+local session are required. Missing, stale, changed or failed observations deny access; there
+is no override. Plain conversation remains usable. Restart Jarvis after an observer failure.
+
+Use `timer 55`, `timer 2 minutes` or `timer 1 hour`. Timer 0.2.0 accepts whole durations
+from 1 second to 24 hours. Jarvis
+first asks whether it may discover the installed reviewed Timer in the Linux sandbox. Discovery
+checks the exact artifact and tool fingerprint; it does not start a countdown. A separate
+question shows the exact canonical seconds, module, version, tool, capability, local destination,
+one operation, limits, absolute deadline, result retention and cancellation rules. No network,
+account, provider or paid action is requested by the Timer. Only the canonical seconds reach it.
+
+Outside a [hands-free spoken Timer](#hands-free-voice-actions), every positive discovery,
+countdown, alert, read, cancel or delete choice needs the exact word
+and a fresh one-use numeric code shown separately in that current prompt. Enter the word, one
+space and the code. Bare words, wrong or old codes, control characters and marked paste are
+refused. Queued input is discarded at each fresh boundary. Bracketed paste protection also
+rejects fragmented and multiline marked paste and its remaining lines. Read-only `usage`
+keeps the original question and deadline, drains queued answers and then re-prompts. Stop,
+mute, quit, lock, input closure and expiry withdraw a pending choice. Speech and remote
+commands cannot approve. A local terminal is the trust boundary: unmarked bytes identical to
+a correct fresh answer cannot prove physical typing. No timing heuristic authenticates keys.
+
+The alert question defaults off. Explicitly choose `silent` with its code to continue without
+alerts, or `alerts` with its code to allow one generic notice and one nonverbal cue for this
+operation, including after voice closes. An unknown answer, timeout, withdrawal or failed
+display cancels the pending countdown permission. Nothing is saved as a persistent grant.
+Jarvis re-verifies the installation after these choices. Setup and approval share a short
+deadline separate from the requested countdown. Longer timers do not extend voice sessions.
+
+The countdown runs independently after its durable claim. Saying sleep or typing stop ends
+only voice. `jobs cancel <job-id>`, lock, lost authority and quit cancel the job. A start
+notification is progress only. Success requires the exact elapsed receipt and saved result for
+the same job. An uncertain outcome is never retried and can block another Timer. There is no
+Timer reconciliation service. Normal completion allows a new explicit request with a fresh
+source. Restart never resumes work or replays notices.
+
+Say “Hey Jarvis, could you set timer for one minute”, “Set up one minute timer” or “Timer for 55 seconds”.
+“One minute” alone does not start anything. Look for “Timer started for 60 seconds.”
+for the one-minute example. Only the [opted-in Timer status](#hands-free-voice-actions) is available live to the voice model. Jarvis checks the completed
+local speech turn without waiting for a provider tool call. See [voice actions](milestones/voice-actions.md#spoken-timer-proposal-data).
+Partial phrases, unsupported languages, negation, overlapping requests and speech-only yes
+cannot grant permission. English terminal questions remain the same in every locale. Ordinary
+conversation does not launch a module. Ending voice during approval withdraws it; ending voice
+after independent permission leaves the job running without another provider connection.
+
+After successful saving, an explicitly allowed generic notice and cue can be attempted once
+at a fresh safe pause in the originating conversation or while no conversation is open.
+Hands-free Timer alerts can also reach a later conversation in this run. Busy
+output, mute, unsafe pauses, lock and expired authority suppress delivery.
+No module text reaches the model or automatic sound. Accepted playback is not proof of audibility,
+and unknown, suppressed or failed output is never retried. A new Timer retires the previous
+operation's pending alert. Notices also expire with that operation's original absolute deadline.
+
+`jobs`, `jobs status`, `jobs topic` and `jobs day` show metadata only. `jobs read <result-id>`
+requires the fresh `show` choice; `jobs delete <job-id>` requires `delete`. Without an active
+Timer these use the restricted source-free inbox, so history remains accessible after module
+removal without launching it. The exclusive writer drains before switching views. Results stay
+private and untrusted, retained for up to 24 hours; metadata stays up to seven days. Redirected
+output or a locked desktop refuses access. See [background work](milestones/background-work.md#production-owner-timer).
+
 ### Background jobs (trusted hosts only)
+
+The production Timer and history path is described above. Embedding applications may still
+supply `CliPorts.jobs` for the existing fixed-source interface below, as used by the offline
+example. These hosts retain their original confirmation words and notice policy.
 
 `jobs` commands let the profile owner approve one fixed local lookup, let it finish after the
 conversation ends, and read its result later in the same terminal. They need facts the
-`jarvis` command cannot supply: a trusted host must report that this computer is unlocked,
+embedding application must supply: a trusted host must report that this computer is unlocked,
 unrevoked and not private, report every change before it applies, and provide the single
 fixed lookup. The lookup is either a read-only adapter with no inputs, or one registered module
 tool of capability kind `local` together with the exact inputs it always receives, both fixed
-by the host. Linux has no such lock monitor here. Without one, `help` does not list jobs
+by the host. Without one or the production desktop observer, `help` does not list jobs
 and every `jobs` command answers that jobs are not available, before reading storage or
 starting work. Redirecting standard output also disables jobs, even with a trusted host.
 No flag, environment variable, setting, provider, module or control-socket
@@ -260,7 +658,7 @@ it.`, with no label, ID or result text:
   a later pause. It is written once, directly; it is never queued, repeated or spoken, and it
   opens no microphone or connection and does not change idle time.
 
-The `jarvis` command supplies no such host, so it shows no notices.
+Production uses only the separately approved per-Timer notice and cue described above.
 
 #### Checking an unknown job (hosts with a status record only)
 
@@ -341,6 +739,10 @@ in that temporary profile, which the example removes anyway.
 
 ### Standby
 
+Run `jarvis run --standby` to use the files in `$HOME/.local/share/jarvis/wake-models`.
+Use `--wake-models <absolute-directory>` to override that location. Bare `jarvis run`
+starts manually, without wake listening or the local connection and end sounds.
+
 Put the three [approved model files](../packages/voice/README.md#wake-model-files) in one directory. Jarvis does not download them. The “Hey Jarvis” model is for non-commercial use only. If you installed the files elsewhere, change `models` once to point to that directory. Run these commands in the same shell:
 
 ```sh
@@ -369,7 +771,7 @@ jarvis run --standby --wake-models "$models" --check-in
 
 For repeated wakes without pressing Enter, choose **`process`** at the wake microphone prompt. This lasts until Jarvis exits. Choose `always` to remember wake permission across launches. To forget it, quit Jarvis and run `jarvis permissions revoke wake`. Neither choice approves conversation capture or a hosted connection. Those have separate prompts. If either still asks, answer it in the terminal before you speak.
 
-`yes` means `once` at the wake prompt. It expires as soon as the listener releases the microphone, including on activation, mute, disarm or a wake fault. To enable it again, type `standby` in the running Jarvis terminal and choose a new lifetime. Enter starts a manual conversation instead. Standby requires `--wake-models` at launch.
+`yes` means `once` at the wake prompt. It expires as soon as the listener releases the microphone, including on activation, mute, disarm or a wake fault. To enable it again, type `standby` in the running Jarvis terminal and choose a new lifetime. Enter starts a manual conversation instead. Launch with `--standby` or `--wake-models` to make the detector available.
 
 #### What to listen for
 
@@ -415,6 +817,8 @@ The microphone line comes from Jarvis's state, not from measuring the device:
 
 | Command | Effect |
 | --- | --- |
+| `jarvis settings` | Open the English interactive preferences menu. |
+| `jarvis doctor` | Read-only local configuration observations and next steps, with explicit unchecked capabilities. |
 | `jarvis models` | List voice models; the selected one is marked. |
 | `jarvis select <number or provider/environment/model>` | Select a voice model. |
 | `jarvis key set` / `jarvis key remove` | Store or remove the key for the selected provider and endpoint. |
@@ -424,7 +828,29 @@ The microphone line comes from Jarvis's state, not from measuring the device:
 | `jarvis permissions revoke connections` | Revoke every saved hosted voice destination without changing local microphone choices. |
 | `jarvis permissions revoke all` | Revoke all saved local and hosted choices. |
 
-Settings commands are refused while Jarvis is running for the same profile: stop it first. The profile is `$XDG_CONFIG_HOME/jarvis/profile.json` (or `~/.config/jarvis/profile.json`), owner-only. It holds the selection, session limits and the diagnostics switch, never a key, approval or conversation text.
+Settings writes are refused while Jarvis is running for the same profile: stop it first. The profile is `$XDG_CONFIG_HOME/jarvis/profile.json` (or `~/.config/jarvis/profile.json`), owner-only. It holds the selection, session limits and the diagnostics switch, never a key, approval or conversation text.
+
+The settings menu itself can inspect the profile during a run. Its write actions still use
+the existing ownership rule. Local doctor observations do not claim that a process is running.
+
+### Adding a menu action
+
+Keep shared English menu copy in
+[`menu-copy.ts`](../apps/cli/src/menu-copy.ts). Use action IDs for behavior, never display
+labels. Add an action's command arguments and guidance key in
+[`menu.ts`](../apps/cli/src/menu.ts); the same description supplies contextual help and the
+action review. Delegate to `runCli` so direct and menu routes retain one validation and
+permission path. Add no placeholder action for an unavailable feature. Refresh persisted
+state only after a command completes, and keep file reads outside key navigation.
+
+Input remains owned by `TerminalInput`, including arrows, paste rejection, quiet input
+barriers and hidden entry. Use its menu reader between actions and release raw mode before
+calling a command. Output goes through nonblocking `TerminalOutput`; never use a synchronous
+terminal writer for prompts. Check a real disposable terminal at wide and narrow widths, in
+English and non-English locales with identical English controls. Check Back, cancellation,
+EOF, interruption and typed-ahead input. Update the
+[terminal menu record](milestones/terminal-menu.md) with the observed result and remaining
+limits.
 
 Saved permissions live separately in `permissions.json` beside the profile, also owner-only and bounded. They contain only the three local booleans and exact voice provider/environment/model destinations: no prompt text, transcript, audio, credential or device serial. Per-input levels live independently in `input-profiles.json`: a bounded owner-only list of opaque identities and safe linear levels plus the separate automation boolean. Saving a level does not grant microphone use or hosted access. Missing preferences mean no profiles and automation off; invalid or unsafe preferences disable automation and are not replaced automatically. Missing permissions mean ask. Malformed, oversized, unsafe or unwritable storage fails closed: Jarvis can ask for temporary use but does not claim an always choice was saved. Both permissions and input preferences use private pending markers to preserve the prior complete decisions through interrupted or uncertain writes; the next load restores them before any grant or automation choice can be used. Revoking existing permissions does not depend on readable volume preferences. Ordinary profile writes are unchanged. Settings commands use the same exclusive profile lock as `run`. Stop Jarvis before editing or revoking settings. The read-only `wake check` does not take this lock or recover pending saves. Capture stops immediately on shutdown, while profile ownership is retained for a bounded permission-finalization period.
 
@@ -465,5 +891,5 @@ Each try connects to the provider once and may be billed. Jarvis never retries b
 - Users have reported live conversation and local playback. Synthetic checks do not establish physical wake accuracy, microphone calibration, provider behavior or billing.
 - The approval question shows provider, endpoint environment and model, not the endpoint URL.
 - Device selection is the desktop default; there is no option to choose a microphone or speaker.
-- The terminal text is English. Conversation itself follows the language you speak, English or Persian.
+- The terminal is English in every locale. Conversation languages depend on the selected model and verified provider behavior; exact local spoken controls have their own bounded coverage.
 - Linux only. Other platforms need their own voice and keyring adapters.

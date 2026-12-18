@@ -41,7 +41,8 @@ export {
   prepareSessionJob, type ReasoningChoice, type SessionJobChoice, type SessionJobPreparation, type SessionJobRefusal,
 } from "./job-routing.js";
 export {
-  IndependentJobRunner, type IndependentRunnerOptions, type IndependentStart, type IndependentStatus,
+  IndependentJobRunner, type IndependentRunnerOptions, type IndependentStart, type IndependentStatus, type IndependentToolEvent,
+  type IndependentInbox, type IndependentInboxOptions,
 } from "./independent.js";
 export { IndependentJobError } from "./checkpoints.js";
 export {
@@ -57,7 +58,7 @@ export {
   type IndependentNoticeState,
 } from "./independent-job.js";
 export {
-  INDEPENDENT_RESULT_NOTICE, type IndependentInboxEntry, type IndependentInboxLookup, type IndependentInboxQuery,
+  INDEPENDENT_RESULT_NOTICE, RUN_NOTICE, type IndependentInboxEntry, type IndependentInboxLookup, type IndependentInboxQuery,
   type IndependentNoticeContext, type IndependentNoticeOutcome, type IndependentNoticeSink, type IndependentRetainedResult,
 } from "./inbox.js";
 export {

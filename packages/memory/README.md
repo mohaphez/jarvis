@@ -3,8 +3,14 @@
 Opt-in local memory that the owner reviews. Jarvis saves a short summary only after the owner
 approves its exact text and source. Each summary is one Markdown file. The owner can find
 summaries by topic or by the local day of their source, inspect where each came from, correct it
-and forget it. This package is a library. No `jarvis` command uses it yet. It never calls a
-provider, speaks, records audio or captures transcripts.
+and forget it. The [private `jarvis memory` visit](../../docs/typescript-cli.md#private-reviewed-memory)
+uses this library after explicit opt-in and desktop verification. Access ends when the visit
+closes or the desktop locks. Voice conversations and provider requests do not use the vault.
+The library never calls a provider, speaks, records audio or captures transcripts.
+
+The separate [ConversationArchive](src/conversations.ts) stores opted-in dated sessions,
+turns, thread links and local Timer events in SQLite. The caller owns consent and the
+profile lease. See [Conversations](../../docs/typescript-cli.md#conversation-memory).
 
 Feature record: [Reviewed memory](../../docs/milestones/reviewed-memory.md).
 

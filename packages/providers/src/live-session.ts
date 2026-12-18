@@ -17,7 +17,8 @@ import {
   type AttemptOutcome,
   type AttemptStage,
 } from "./attempt.js";
-import { NO_ACTION_COMMENTARY } from "./instructions.js";
+import { type ClientActionHandler, ClientActionSession } from "./client-action.js";
+import { CLIENT_ACTION_COMMENTARY, type LocalCapabilities, LOCAL_PROPOSAL_COMMENTARY, NO_ACTION_COMMENTARY, timerStatusText } from "./instructions.js";
 import { ReplyInterruption } from "./interruption.js";
 import type { PeerProcess } from "./peer-process.js";
 import type { CandidateCounts } from "./sdp.js";
@@ -101,7 +102,8 @@ type Phase = "connecting" | "active" | "closing" | "ended";
 /**
  * Wire-level state of one GPT-Live session. Owns identity checks, the delegation ledger,
  * error correlation, outbound gating and the close handshake. Everything it reports goes to
- * the engine as typed events; nothing here can start an action.
+ * the engine as typed events. Only an explicitly installed trusted host can review an action
+ * proposal; this adapter never executes modules or authorizes actions.
  *
  * - Before `session.started` the only event that advances the session is `session.started`
  *   naming the session the answer created; anything else ends the attempt.
@@ -148,6 +150,11 @@ export class LiveSession implements VoiceConnection {
   readonly #pendingCommands = new Set<string>();
   readonly #diagnostics: DiagnosticsSink | undefined;
   readonly #attempt: number;
+  readonly #actions: ClientActionSession | undefined;
+  readonly #noActionCommentary: string;
+  readonly #recall: (() => string | undefined) | undefined;
+  readonly #timerStatus: NonNullable<LocalCapabilities["memory"]>["timerStatus"];
+  #waitingRecall: Timer | undefined;
   #stage = 0;
   #outcome: AttemptOutcome | undefined;
   #httpStatus = 0;
@@ -172,12 +179,27 @@ export class LiveSession implements VoiceConnection {
     diagnostics: DiagnosticsSink | undefined,
     onFailure: () => void,
     attempt: number,
+    clientAction?: ClientActionHandler,
+    localCapabilities?: LocalCapabilities,
   ) {
     this.#request = request;
     this.#clock = clock;
     this.#diagnostics = diagnostics;
     this.#onFailure = onFailure;
+    this.#recall = localCapabilities?.memory?.takeRecall;
+    this.#timerStatus = localCapabilities?.memory?.timerStatus;
+    request.signal.addEventListener("abort", () => { this.#waitingRecall?.cancel(); }, { once: true });
     this.#attempt = attempt;
+    this.#noActionCommentary = localCapabilities?.timer === true || localCapabilities?.coach === true
+      ? LOCAL_PROPOSAL_COMMENTARY : NO_ACTION_COMMENTARY;
+    this.#actions = clientAction === undefined ? undefined : new ClientActionSession({
+      handler: clientAction, clock, signal: request.signal, beginWork: request.beginWork,
+      report: (id, status) => {
+        if (this.#phase !== "active" || this.#halted || request.signal.aborted) return;
+        if (status !== "confirmed") this.counters.delegationsDeclined++;
+        this.#send((eventId) => encodeCommentary(eventId, id, CLIENT_ACTION_COMMENTARY[status]));
+      },
+    });
   }
 
   /** Record that startup reached `stage`. Stages only move forward. */
@@ -216,6 +238,7 @@ export class LiveSession implements VoiceConnection {
 
   /** `connect` gave up on this attempt: report it now, since the engine never closes it. */
   abandon(): void {
+    this.#actions?.stop();
     this.#report();
   }
 
@@ -272,12 +295,18 @@ export class LiveSession implements VoiceConnection {
       return;
     }
     this.#halted = true;
+    this.#actions?.stop();
     this.#emit({ type: "failed", failure });
     this.#onFailure();
   }
 
   close(signal: AbortSignal): Promise<CloseOutcome> {
-    this.#closing ??= this.#close(signal);
+    if (this.#closing === undefined) {
+      let resolve: (outcome: CloseOutcome) => void = () => undefined;
+      let reject: (error: unknown) => void = () => undefined;
+      this.#closing = new Promise((fulfilled, rejected) => { resolve = fulfilled; reject = rejected; });
+      void this.#close(signal).then(resolve, reject);
+    }
     return this.#closing;
   }
 
@@ -307,6 +336,7 @@ export class LiveSession implements VoiceConnection {
         this.settle("start_provider_closed");
         this.#confirmClose();
         this.#halted = true;
+        this.#actions?.stop();
         this.#emit({ type: "closed" });
         this.#onFailure();
         return;
@@ -329,6 +359,7 @@ export class LiveSession implements VoiceConnection {
         return;
       case "transcript":
         this.counters.transcriptFragments++;
+        this.#actions?.observe(event.speaker, event.text, event.startMs);
         this.#trackSpeech(event.speaker, event.startMs);
         this.#emit({ type: "transcript", speaker: event.speaker, text: event.text });
         return;
@@ -338,6 +369,7 @@ export class LiveSession implements VoiceConnection {
       case "closed":
         this.#confirmClose();
         this.#halted = true;
+        this.#actions?.stop();
         this.#emit({ type: "closed" });
         return;
       case "fatal":
@@ -403,9 +435,8 @@ export class LiveSession implements VoiceConnection {
   }
 
   /**
-   * Zero-module sessions have no capability to delegate to. Each new delegation is recorded
-   * once and answered with a spoken note that no action is available; a replayed ID is
-   * ignored. The transcript that led to it is never read as an instruction.
+   * Claim each identity before consulting the trusted host. No host keeps the original
+   * zero-module decline. A replay can never request a second proposal.
    */
   #onDelegation(id: string, target: string): void {
     if (target !== "client") {
@@ -421,8 +452,25 @@ export class LiveSession implements VoiceConnection {
       return;
     }
     this.#delegations.add(id);
+    if (this.#actions !== undefined && this.#sessionId !== undefined) {
+      this.#actions.propose(this.#sessionId, id);
+      return;
+    }
+    if (this.#recall !== undefined && this.#waitingRecall === undefined) {
+      const answer = (): void => {
+        this.#waitingRecall = undefined;
+        if (this.#phase !== "active" || this.#halted || this.#request.signal.aborted) return;
+        const excerpt = this.#recall?.() ?? (this.#timerStatus === undefined ? undefined :
+          "Current local Timer status only. No action was performed by this lookup. " + timerStatusText(this.#timerStatus()));
+        const reply = excerpt !== undefined && Buffer.byteLength(excerpt) <= 1500 ? excerpt : this.#noActionCommentary;
+        if (reply === this.#noActionCommentary) this.counters.delegationsDeclined++;
+        this.#send((eventId) => encodeCommentary(eventId, id, reply));
+      };
+      this.#waitingRecall = this.#clock.setTimer(900, answer);
+      return;
+    }
     this.counters.delegationsDeclined++;
-    this.#send((eventId) => encodeCommentary(eventId, id, NO_ACTION_COMMENTARY));
+    this.#send((eventId) => encodeCommentary(eventId, id, this.#noActionCommentary));
   }
 
   #onError(clientEventId: string | undefined): void {
@@ -470,7 +518,9 @@ export class LiveSession implements VoiceConnection {
     const wasActive = this.#phase === "active";
     this.#phase = "closing";
     // Media first: nothing captured before this point may be sent once close begins.
-    const revoked = this.#peer === undefined ? "killed" : await this.#peer.revokeMedia(MEDIA_REVOKE_MS);
+    const revoking = this.#peer?.revokeMedia(MEDIA_REVOKE_MS);
+    this.#actions?.stop();
+    const revoked = revoking === undefined ? "killed" : await revoking;
     if (this.#peer !== undefined && revoked === "killed") {
       this.counters.mediaRevokeKills++;
       this.#noteCloseTermination("media_revoke_killed");

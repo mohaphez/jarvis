@@ -1,6 +1,6 @@
 import type { Profile } from "@jarvis/configuration";
 import { inputPreferencesPath, loadProfile, permissionsPath, profilePath, saveProfile } from "@jarvis/configuration/files";
-import { acquireProfileOwnership, privateRuntimeDirectory } from "@jarvis/security";
+import { acquireProfileOwnership, privateRuntimeDirectory, type ProfileOwnership } from "@jarvis/security";
 
 import { PATH_ERROR_TEXT, PROFILE_ERROR_TEXT } from "./copy.js";
 
@@ -54,13 +54,13 @@ export async function writeProfile(file: string, profile: Profile): Promise<{ re
  * for its whole life. A profile or key can therefore never change under a running Jarvis:
  * the change is refused until it shuts down.
  */
-export async function whileOwned<T>(location: ProfileLocation, change: () => Promise<T>): Promise<T | Refused> {
+export async function whileOwned<T>(location: ProfileLocation, change: (ownership: ProfileOwnership) => Promise<T>): Promise<T | Refused> {
   const owned = await acquireProfileOwnership(location.runtime, location.file);
   if (!owned.ok) {
     return refused(PATH_ERROR_TEXT[owned.error.code]);
   }
   try {
-    return await change();
+    return await change(owned.ownership);
   } finally {
     await owned.ownership.release();
   }

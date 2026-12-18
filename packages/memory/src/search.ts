@@ -1,5 +1,3 @@
-import { DatabaseSync } from "node:sqlite";
-
 import { MEMORY_LIMITS, type MemoryRecord } from "./summary.js";
 
 /**
@@ -38,6 +36,7 @@ export function topicTerms(topic: unknown): readonly string[] | null {
  */
 export function rankByTopic(records: readonly MemoryRecord[], terms: readonly string[], limit: number): MemoryRecord[] {
   if (records.length === 0) return [];
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
   const database = new DatabaseSync(":memory:");
   try {
     database.exec("CREATE VIRTUAL TABLE notes USING fts5(body, tokenize = 'unicode61 remove_diacritics 2')");

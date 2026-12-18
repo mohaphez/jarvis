@@ -75,6 +75,34 @@ waiting, interruption/drop counts or first-audible timing. A local cue also leav
 speech-end timestamp for the real reply. Lifecycle changes invalidate pending synthesis before
 awaiting cleanup; cue output failures are contained.
 
+### Trusted local Timer alert
+
+The production Linux adapter also implements the optional
+`timerAlert(authority: AbortSignal, cue?: TimerCue): boolean` method. During the original
+session, `timer-started` requests fixed local speech or two rising tones after verified
+start progress. Active sessions can also request one of the fixed
+[Timer status phrases](../../docs/milestones/voice-cues.md#revocable-timer-pattern).
+Hands-free completion uses `timer-complete` with an alarm and optional local speech.
+Expiration can interrupt a Timer cue. The default is one fixed nonverbal Timer
+expiration pattern, 600 ms of generated 48 kHz mono signed-16-bit PCM. It accepts no text,
+duration, resource path or audio. It uses no speech synthesizer, provider or microphone.
+This separate entry point works in manual mode without enabling ordinary transition cues.
+
+The trusted in-process caller must first claim the notification once and validate its opt-in,
+exact elapsed Timer receipt and privacy eligibility. Use [ConversationHost.timerAlert](../conversation/README.md#trusted-local-timer-alert)
+to enforce the current conversation pause. Pass a live signal and abort it synchronously on
+lock or authority revocation. Audio owns neither permissions nor the one-time claim.
+
+`false` refuses an aborted signal, a closed adapter, an existing cue or replay, or a previous
+session or replay player that has not exited. A resting conversation can still have a player
+shutting down. `true` accepts current work only. Output may fail or the session may cease to be safe;
+neither acceptance nor synthetic PCM writes prove audible delivery. There is no retry or queue
+of future alerts. Authority abort, lifecycle cancellation, a new session, ordinary feedback,
+user speech and provider audio can discard it permanently. It uses the existing session player
+or bounded outside replay and wake-reflection guard. The authority handler belongs to that cue
+generation and detaches on finish, cancellation or replacement, so a late abort cannot stop a
+new cue. The CLI supplies the authority for the installed Timer.
+
 `voice.metrics()` returns cumulative numeric counters: drops, underruns, interruptions, gate
 recoveries, output and reply timing. Its counters keep their lifetime meaning (including audio-check
 capture-drop deltas); timing and gauge fields describe the latest session. `voice.conversationMetrics()`
