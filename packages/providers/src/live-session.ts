@@ -153,7 +153,14 @@ export class LiveSession implements VoiceConnection {
   readonly #attempt: number;
   readonly #actions: ClientActionSession | undefined;
   readonly #noActionCommentary: string;
+  readonly #suppressAssistant: (() => boolean) | undefined;
+  readonly #localActionCandidate: ((text: string) => boolean) | undefined;
+  readonly #localActionEpoch: (() => number) | undefined;
   readonly #recall: (() => string | undefined) | undefined;
+  #earlyActionGate = false;
+  #earlyCandidate = "";
+  #earlyEpoch = 0;
+  #lastUserTranscriptAt = Number.NEGATIVE_INFINITY;
   readonly #timerStatusFor: NonNullable<LocalCapabilities["memory"]>["timerStatusFor"];
   #waitingRecall: Timer | undefined;
   /** Bounded user transcript fragments, for correlating one Timer-status lookup. */
@@ -193,6 +200,9 @@ export class LiveSession implements VoiceConnection {
     this.#onFailure = onFailure;
     this.#recall = localCapabilities?.memory?.takeRecall;
     this.#timerStatusFor = localCapabilities?.memory?.timerStatusFor;
+    this.#suppressAssistant = localCapabilities?.suppressAssistant;
+    this.#localActionCandidate = localCapabilities?.localActionCandidate;
+    this.#localActionEpoch = localCapabilities?.localActionEpoch;
     request.signal.addEventListener("abort", () => { this.#waitingRecall?.cancel(); }, { once: true });
     this.#attempt = attempt;
     this.#noActionCommentary = localCapabilities?.timer === true || localCapabilities?.coach === true ||
@@ -287,6 +297,12 @@ export class LiveSession implements VoiceConnection {
       this.counters.inboundFramesEarlyOrLate++;
       return;
     }
+    if (this.#assistantSuppressed()) {
+      // Drop this frame before enqueue. Flushing the shared player here would also
+      // erase the local confirmation, even for an incoming frame of silence.
+      this.counters.playbackDropped++;
+      return;
+    }
     this.counters.inboundFrames++;
     if (this.#request.playback.enqueue({ samples })) {
       this.#assistantAudioQueued = true;
@@ -373,9 +389,16 @@ export class LiveSession implements VoiceConnection {
         if (this.#recentTranscripts.length > 16) this.#recentTranscripts.shift();
         this.counters.transcriptFragments++;
         if (event.speaker === "assistant") {
+          if (this.#assistantSuppressed()) {
+            // Never present an ungrounded model success/status in place of trusted local feedback.
+            this.#actions?.observe(event.speaker, event.text, event.startMs);
+            this.#trackSpeech(event.speaker, event.startMs);
+            return;
+          }
           // A fresh assistant boundary ends the prior user turn for status correlation.
           this.#userFragments = [];
         } else if (event.text.length > 0) {
+          this.#observeEarlyCandidate(event.text);
           this.#userFragments.push(event.text);
           this.#userFragments = this.#userFragments.slice(-16);
         }
@@ -410,6 +433,45 @@ export class LiveSession implements VoiceConnection {
         this.counters.unknownEvents++;
         return;
     }
+  }
+
+  #actionEpoch(): number {
+    if (this.#localActionEpoch === undefined) return 0;
+    try { const value = this.#localActionEpoch(); return Number.isSafeInteger(value) ? value : 0; } catch { return 0; }
+  }
+
+  #observeEarlyCandidate(text: string): void {
+    const epoch = this.#actionEpoch();
+    const now = this.#clock.now();
+    if (epoch !== this.#earlyEpoch || now - this.#lastUserTranscriptAt > 1_300) {
+      this.#earlyCandidate = "";
+      this.#earlyActionGate = false;
+      this.#earlyEpoch = epoch;
+    }
+    this.#lastUserTranscriptAt = now;
+    if (this.#localActionCandidate === undefined) return;
+    this.#earlyCandidate = appendSpeechFragment(this.#earlyCandidate, text);
+    let candidate = false;
+    try { candidate = this.#localActionCandidate(this.#earlyCandidate); } catch { candidate = true; }
+    if (candidate) this.#earlyActionGate = true;
+  }
+
+  #assistantSuppressed(): boolean {
+    if (this.#suppressAssistant !== undefined) {
+      let host = false;
+      try { host = this.#suppressAssistant(); } catch { host = true; }
+      if (host) {
+        this.#earlyActionGate = false;
+        this.#earlyCandidate = "";
+        this.#earlyEpoch = this.#actionEpoch();
+        return true;
+      }
+    }
+    if (this.#earlyActionGate && this.#actionEpoch() !== this.#earlyEpoch) {
+      this.#earlyActionGate = false;
+      this.#earlyCandidate = "";
+    }
+    return this.#earlyActionGate;
   }
 
   #trackSpeech(speaker: "user" | "assistant", startMs: number | undefined): void {

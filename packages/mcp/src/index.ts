@@ -40,3 +40,18 @@ export {
   type PublicPageRefusal,
 } from "./public-page.js";
 export type { ObjectSchema, SchemaNode } from "./schema.js";
+export {
+  LOCAL_ACTIONS_CONTRACT,
+  LOCAL_ACTIONS_EVENT,
+  LOCAL_ACTIONS_MAX_EVENT_BYTES,
+  LOCAL_ACTIONS_MAX_RESULT_BYTES,
+  openLocalActionsSession,
+  parseLocalEvent,
+  parseLocalReceipt,
+  type LocalActionsCallOutcome,
+  type LocalActionsOpenError,
+  type LocalActionsOpenRequest,
+  type LocalActionsSession,
+  type LocalEvent,
+  type LocalReceipt,
+} from "./local-actions.js";

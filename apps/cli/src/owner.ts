@@ -45,7 +45,7 @@ import { memoryData } from "./memory/review.js";
 import { coachAvailable, openReviewedCoach } from "./coach/source.js";
 import { offerStarterModules } from "./modules/starter.js";
 import { buildCapabilityInventory, capabilityReasonText, liveDesktopCapability, type CapabilityInventory } from "./capabilities.js";
-import { REVIEWED_INSTALLED_ADAPTERS, selectReviewedAdapter, selectTypedAdapterCommand } from "./adapters/registry.js";
+import { resemblesReviewedAdapterSpeech, REVIEWED_INSTALLED_ADAPTERS, selectReviewedAdapter, selectTypedAdapterCommand } from "./adapters/registry.js";
 import { deliverOneDue, readReminderConfig, ReminderStore } from "./reminders/service.js";
 import {
   classifyTimerRequest,
@@ -58,6 +58,7 @@ import {
 } from "./spoken-action.js";
 import { withoutJarvisAddress } from "./spoken-prefix.js";
 import { REVIEWED_TIMER } from "./timer/source.js";
+import { parseTimerIntent } from "./timer/intent.js";
 
 export interface RunOptions extends VoiceUsageOptions {
   readonly handsFree?: boolean;
@@ -180,7 +181,7 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
     }
     if (ports.starterDirectory !== undefined && ports.jobs === undefined && ports.stdout.privateTerminal && ports.stderr.privateTerminal) {
       const pins = Object.values(VOICE_ACTIONS).map(({ pin }) => ({ module: pin.id, version: pin.version, sha256: pin.sha256 }));
-      await offerStarterModules({ ...ports, stdin: () => input }, moduleStorePath(location), ports.starterDirectory, pins);
+      await offerStarterModules({ ...ports, stdin: () => input }, moduleStorePath(location), location.file, ports.starterDirectory, pins);
       if (input.closed || !(await input.fresh())) return 1;
     }
     const permissions = await PermissionStore.open(location.permissions);
@@ -269,6 +270,9 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
               ...memory?.context(timerStatus, timerStatus === undefined ? undefined : (text) => isSpokenTimerStatus(text) ? owner.timerStatus() : undefined),
               timer: capabilities.timer && desktop?.allowsVoice("timer") === true,
               coach: capabilities.coach && desktop?.allowsVoice("coach") === true,
+              suppressAssistant: () => owner.suppressAssistantOutput(),
+              localActionCandidate: (text: string) => owner.isLocalActionCandidate(text),
+              localActionEpoch: () => owner.localActionEpoch(),
               handsFree: capabilities.handsFree === true,
               ...(capabilities.tools === undefined || capabilities.tools.length === 0 ? {} : { tools: capabilities.tools }),
             };
@@ -391,6 +395,9 @@ class Owner {
   #clarificationAnswered = 0;
   readonly #proposalDiag = { turns: 0, stale: 0, undisclosable: 0, status: 0, timer: 0, clarify: 0, other: 0, ambiguous: 0, adapter: 0 };
   #timerFeedbackAbort: AbortController | undefined;
+  /** True while a local action turn owns the outcome; provider assistant audio/text is suppressed. */
+  #actionGate = false;
+  #actionEpoch = 0;
   #pastedInput = false;
   #pasteTail = "";
   readonly #stopped: Promise<StopCause>;
@@ -838,6 +845,32 @@ class Owner {
   /** Clear feedback that belongs to earlier speech without disturbing an open clarification. */
   userSpeechStarted(): void {
     this.#abortTimerFeedback();
+    if (this.#actionGate) {
+      this.#actionGate = false;
+      this.#actionEpoch++;
+    }
+  }
+
+  /** Provider adapter reads this to suppress ungrounded assistant success/status on local action turns. */
+  suppressAssistantOutput(): boolean { return this.#actionGate; }
+  localActionEpoch(): number { return this.#actionEpoch; }
+
+  /** Early provider-side candidate check for fresh user transcripts, including splits/failed requests. */
+  isLocalActionCandidate(text: string): boolean {
+    if (typeof text !== "string" || text.length === 0 || text.length > 256) return false;
+    if (parseTimerIntent(text).kind !== "none" || parseSpokenTimerProposal(text) !== null) return true;
+    if (isIncompleteTimerSpeech(text)) return true;
+    return selectReviewedAdapter(text) !== null || resemblesReviewedAdapterSpeech(text);
+  }
+
+  #beginTrustedActionTurn(): void {
+    this.#actionGate = true;
+    this.#actionEpoch++;
+  }
+
+  #noLocalAction(): false {
+    this.#actionEpoch++;
+    return false;
   }
 
   /** A plausible local Timer request was rejected for speech/assistant overlap; ask for a retry. */
@@ -848,9 +881,10 @@ class Owner {
     }
     const parsed = parseSpokenTimerProposal(input);
     const request = classifyTimerRequest(input);
-    if (parsed === null && request.kind === "none") return;
+    if (parsed === null && request.kind === "none" && parseTimerIntent(input).kind === "none") return;
     this.#proposalDiag.ambiguous++;
     this.#abortTimerFeedback();
+    this.#beginTrustedActionTurn();
     const feedback = new AbortController();
     this.#timerFeedbackAbort = feedback;
     this.#jobs.timerReply(feedback.signal, "ambiguous");
@@ -862,20 +896,20 @@ class Owner {
     if (signal.aborted || status?.session !== session || status.state !== "active") {
       this.#proposalDiag.stale++;
       this.#clearTimerClarification();
-      return false;
+      return this.#noLocalAction();
     }
     const pending = this.#clarification;
     if (pending !== undefined) {
       const fresh = speechStartedAt !== undefined && speechStartedAt >= pending.askedAt && startedAt >= pending.askedAt;
       if (pending.session !== session || performance.now() >= pending.expiresAt || !fresh) {
         this.#clearTimerClarification();
-        if (!fresh) return false;
+        if (!fresh) return this.#noLocalAction();
       }
     }
     if (!this.#jobsDisclosable()) {
       this.#proposalDiag.undisclosable++;
       this.#clearTimerClarification();
-      return false;
+      return this.#noLocalAction();
     }
     const recall = this.#memory?.recall(input, signal);
     if (recall !== undefined) {
@@ -884,10 +918,10 @@ class Owner {
       else this.#screen.showPrivate([`Conversation · ${recall.day} · ${recall.category}`, memoryData((recall.request || recall.title).slice(0, 500))]);
       return true;
     }
-    if (this.#handsFree && this.#capabilities.timer && isSpokenTimerStatus(input)) {
-      this.#proposalDiag.status++;
+    if (this.#jobs.timerTargetClarificationActive() &&
+        this.#jobs.answerTimerTarget(input, signal, session, startedAt, speechStartedAt)) {
       this.#clearTimerClarification();
-      this.#jobs.timerReply(signal, "status");
+      this.#beginTrustedActionTurn();
       return true;
     }
     const active = this.#clarification;
@@ -896,69 +930,107 @@ class Owner {
       const answer = resolveTimerClarification(active.pending, input);
       if (answer.kind === "start") {
         this.#clarificationAnswered++;
+        this.#beginTrustedActionTurn();
         this.#jobs.localProposal(answer.seconds, signal, this.#handsFree ? "hands-free" : "review", this.#memory?.timerOutcome(session));
         return true;
       }
       if (answer.kind === "clarify") {
         if (this.#handsFree && this.#capabilities.timer) {
           this.#setTimerClarification(answer.pending, session);
-          this.#jobs.timerReply(signal, "clarify-unit");
+          this.#jobs.timerReply(signal, "clarify-unit", session);
           return true;
         }
-        return false;
+        return this.#noLocalAction();
       }
       if (answer.kind === "refused") {
         if (this.#handsFree && this.#capabilities.timer) {
           this.#memory?.timerOutcome(session)?.("Timer request not recognized. Nothing started.");
-          this.#jobs.timerReply(signal, "refused");
+          this.#jobs.timerReply(signal, "refused", session);
           return true;
         }
-        return false;
+        return this.#noLocalAction();
       }
       // Unrelated text cancels the open question and continues through ordinary handling.
     } else if (active !== undefined) {
       this.#clearTimerClarification();
     }
+    const intent = parseTimerIntent(input);
+    if (intent.kind !== "none") {
+      const mode = this.#handsFree ? "hands-free" : "review";
+      if (!this.#capabilities.timer) {
+        // A recognized action turn stays local even when the reviewed module is unavailable:
+        // the host reports the real reason and never lets a model guess an outcome.
+        this.#proposalDiag.timer++;
+        this.#clearTimerClarification();
+        this.#beginTrustedActionTurn();
+        const entry = this.#inventory?.entries.find((candidate) => candidate.id === REVIEWED_TIMER.id);
+        const message = entry === undefined ? "Timer is unavailable in this host." : capabilityReasonText(entry);
+        this.#memory?.timerOutcome(session)?.(message);
+        this.#screen.line(message);
+        if (this.#handsFree) this.#jobs.timerReply(signal, "refused", session);
+        return true;
+      }
+      if (intent.kind === "start") {
+        this.#proposalDiag.timer++;
+        this.#clearTimerClarification();
+        this.#beginTrustedActionTurn();
+        this.#jobs.localTimerIntent(intent, signal, mode, this.#memory?.timerOutcome(session), session);
+        return true;
+      }
+      if (intent.kind === "status" || intent.kind === "cancel" || intent.kind === "list") {
+        this.#proposalDiag.status++;
+        this.#clearTimerClarification();
+        this.#beginTrustedActionTurn();
+        this.#jobs.localTimerIntent(intent, signal, mode, this.#memory?.timerOutcome(session), session);
+        return true;
+      }
+      if (intent.kind === "clarify-duration" || intent.kind === "clarify-unit") {
+        if (this.#handsFree) {
+          this.#proposalDiag.clarify++;
+          this.#beginTrustedActionTurn();
+          this.#setTimerClarification(
+            intent.kind === "clarify-unit" ? { kind: "unit", amount: intent.amount } : { kind: "duration" },
+            session,
+          );
+          this.#jobs.timerReply(signal, intent.kind, session);
+          return true;
+        }
+      }
+      if (intent.kind === "refused" && this.#handsFree) {
+        this.#memory?.timerOutcome(session)?.("Timer request not recognized. Nothing started.");
+        this.#beginTrustedActionTurn();
+        this.#jobs.timerReply(signal, "refused", session);
+        return true;
+      }
+    }
     const timer = parseSpokenTimerProposal(input);
     if (timer !== null && this.#capabilities.timer) {
       this.#proposalDiag.timer++;
+      this.#beginTrustedActionTurn();
       this.#jobs.localProposal(timer.seconds, signal, this.#handsFree ? "hands-free" : "review", this.#memory?.timerOutcome(session));
-      return true;
-    }
-    const request = classifyTimerRequest(input);
-    if ((request.kind === "clarify-duration" || request.kind === "clarify-unit") &&
-        this.#handsFree && this.#capabilities.timer) {
-      this.#proposalDiag.clarify++;
-      this.#setTimerClarification(
-        request.kind === "clarify-unit" ? { kind: "unit", amount: request.amount } : { kind: "duration" },
-        session,
-      );
-      this.#jobs.timerReply(signal, request.kind);
-      return true;
-    }
-    if (this.#handsFree && this.#capabilities.timer && request.kind === "refused") {
-      this.#memory?.timerOutcome(session)?.("Timer request not recognized. Nothing started.");
-      this.#jobs.timerReply(signal, "refused");
       return true;
     }
     const selectedAdapter = selectReviewedAdapter(input);
     if (selectedAdapter !== null) {
       const entry = this.#inventory?.entries.find((candidate) => candidate.id === selectedAdapter.adapter.pin.module);
+      this.#clearTimerClarification();
+      this.#proposalDiag.adapter++;
+      this.#beginTrustedActionTurn();
       if (entry?.installedValid === true) {
-        this.#clearTimerClarification();
-        this.#proposalDiag.adapter++;
         this.#jobs.localAdapterProposal(selectedAdapter.adapter.id, selectedAdapter.fields, signal, this.#handsFree ? "hands-free" : "review");
         return true;
       }
+      this.#screen.line(entry === undefined ? `${selectedAdapter.adapter.label} is unavailable in this host.` : capabilityReasonText(entry));
+      return true;
     }
     if (!this.#capabilities.coach || input.length > 160 || /[\p{Cc}\p{Cf}]/u.test(input)) {
       this.#proposalDiag.other++;
-      return false;
+      return this.#noLocalAction();
     }
     const phrase = withoutJarvisAddress(input.trim().toLowerCase().replace(/ +/gu, " "));
     if (!/^(?:(?:can|could|would) you )?(?:please )?(?:start|use|select|switch to|open) (?:the )?english coach(?: (?:mode|session))?(?:,? please)?[.!?]?$/u.test(phrase)) {
       this.#proposalDiag.other++;
-      return false;
+      return this.#noLocalAction();
     }
     this.#requestCoach({ session, signal });
     return true;

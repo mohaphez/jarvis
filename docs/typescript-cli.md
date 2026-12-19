@@ -8,7 +8,7 @@
 
 - Jarvis talks. It answers questions, keeps track of the current conversation for follow-ups and helps with language questions.
 - The optional [English Coach](#english-coach) adds reviewed practice instructions to one voice conversation. Your conversation memory settings also apply to practice sessions.
-- The [installed Timer](#installed-timer-in-the-owner-terminal) and [Text Stats](#text-stats-and-other-reviewed-local-tools) can run with local permission and retain bounded private results after voice closes; Timer and Text Stats are the reviewed production local tools. Jarvis cannot browse or access accounts. The [module manager](#external-modules) installs and configures local artifacts and launches nothing itself.
+- The [installed Timer](#installed-timer-and-standalone-timer-service) and [Text Stats](#text-stats-and-other-reviewed-local-tools) can run with local permission and retain bounded private results after voice closes; Timer and Text Stats are the reviewed production local tools. Jarvis cannot browse or access accounts. The [module manager](#external-modules) installs and configures local artifacts and launches nothing itself.
 - Local microphone use, wake standby and each exact hosted destination have separate permission questions. Choose `once`, `process` (until Jarvis stops), `always` for that one scope, or `deny`. Legacy `yes` remains temporary. Only `always` is saved, and saved choices can be inspected and revoked.
 - Conversation text is shown in the terminal only when standard output is a terminal. Local transcript storage is opt-in. Jarvis keeps no audio recording.
 
@@ -37,7 +37,7 @@ start of a connected English command is fine.
 - Ask “How much time is left?” or “What’s our timer status?” during this conversation
   or a later wake. The local answer uses whole seconds up to a minute and rounds longer
   estimates to minutes or hours. An estimate reaching zero cannot confirm completion.
-- Listen for the three-note alarm or “Timer finished” after Jarvis saves the result.
+- Listen for the three-note alarm or “Timer finished” when the module reports completion.
   Leave Jarvis running and unlocked. The alert can play at a quiet pause, even after sleep
   or during a later wake. It never reconnects to a model. Without [local speech](milestones/voice-cues.md#revocable-timer-pattern)
   Jarvis falls back to tones and reports details in the terminal.
@@ -261,19 +261,19 @@ jarvis modules help
 jarvis modules catalog /absolute/catalog.json
 jarvis modules catalog /absolute/catalog.json --sha256 CATALOG_SHA256 --query timer
 jarvis modules browse /absolute/catalog.json --sha256 CATALOG_SHA256
-jarvis modules install-catalog /absolute/catalog.json timer 0.2.0 --sha256 CATALOG_SHA256
-jarvis modules inspect /absolute/timer-0.2.0.jmod
-jarvis modules inspect /absolute/timer-0.2.0.jmod --sha256 ARTIFACT_SHA256
-jarvis modules install /absolute/timer-0.2.0.jmod --sha256 ARTIFACT_SHA256
+jarvis modules install-catalog /absolute/catalog.json timer 0.3.0 --sha256 CATALOG_SHA256
+jarvis modules inspect /absolute/timer-0.3.0.jmod
+jarvis modules inspect /absolute/timer-0.3.0.jmod --sha256 ARTIFACT_SHA256
+jarvis modules install /absolute/timer-0.3.0.jmod --sha256 ARTIFACT_SHA256
 jarvis modules list
 jarvis modules status timer
-jarvis modules enable timer 0.2.0 --sha256 ARTIFACT_SHA256
-jarvis modules approve timer 0.2.0 timer --sha256 ARTIFACT_SHA256
-jarvis modules revoke timer 0.2.0 timer --sha256 ARTIFACT_SHA256
-jarvis modules disable timer 0.2.0 --sha256 ARTIFACT_SHA256
-jarvis modules update /absolute/timer-0.2.1.jmod --sha256 NEW_ARTIFACT_SHA256
-jarvis modules rollback /absolute/timer-0.2.0.jmod --sha256 ARTIFACT_SHA256
-jarvis modules remove timer 0.2.0 --sha256 ARTIFACT_SHA256
+jarvis modules enable timer 0.3.0 --sha256 ARTIFACT_SHA256
+jarvis modules approve timer 0.3.0 timer --sha256 ARTIFACT_SHA256
+jarvis modules revoke timer 0.3.0 timer --sha256 ARTIFACT_SHA256
+jarvis modules disable timer 0.3.0 --sha256 ARTIFACT_SHA256
+jarvis modules update /absolute/timer-0.3.1.jmod --sha256 NEW_ARTIFACT_SHA256
+jarvis modules rollback /absolute/timer-0.3.0.jmod --sha256 ARTIFACT_SHA256
+jarvis modules remove timer 0.3.0 --sha256 ARTIFACT_SHA256
 ```
 
 Replace the uppercase digest placeholders with the actual 64 lowercase hex characters.
@@ -473,7 +473,7 @@ Reasoning and job budgets are separate. See [voice usage](milestones/voice-usage
 ### English Coach
 
 With staged starter files, `jarvis run` offers each missing package in the private terminal:
-Timer 0.2.0, English Coach 0.1.0 and optional Text Stats 0.1.0 when its artifact is staged.
+Timer 0.3.0, English Coach 0.1.0 and optional Text Stats 0.2.0 when its artifact is staged.
 Check each exact version, digest and declared local-capability disclosure. Press `2` for one
 explicit setup choice to install and enable that package; Timer additionally approves only its
 declared `timer` local capability, while Text Stats is never approved automatically and needs
@@ -513,7 +513,27 @@ retries a failed request. Live teaching quality and language support remain unve
 
 ### Text Stats and other reviewed local tools
 
-Text Stats is a second installed local tool beyond Timer. Guided setup from a staged `text-stats-0.1.0.jmod` reviews its exact digest and local `text-stats` capability, then one choice installs and enables it without approving the capability automatically; skipping installs nothing and a prior revocation is never renewed. Review `jarvis modules status text-stats` and approve its local capability deliberately through the [module commands](#external-modules) before use. You can also install the pinned artifact manually and approve its local capability deliberately. In hands-free mode say “Count the words in hello world” (split speech intervals are joined safely) or type `wordcount hello world` while Jarvis is running. It returns a clear bounded private result such as “Text Stats: 2 words, 11 characters.” and keeps the job in `jobs` history; it never starts a hosted call or shares results with the model. Raw module summaries are never sent as model instructions; capability inventory drives local guidance and generic provider guidance. A Text Stats-only installation never advertises Timer, and a Timer-only installation never advertises Text Stats; starts and real wake-authorized connections refresh that exact view, fail closed on refresh failure and honor the current desktop lock when publishing tool availability. A missing, disabled, changed or unapproved installation is refused rather than launched. The staged artifact, three-module catalog, local peer/desktop fixtures and a private terminal are still required for verification; no real account or service is used.
+Text Stats 0.2.0 is the second consumer of the shared `jarvis.local-actions/1` contract
+(artifact SHA-256 `6fbdbf8967657670714b044ccc0ea82a54ba82d2639d56396e5c84ebac5967e7`). Guided
+setup from a staged `text-stats-0.2.0.jmod` reviews its exact digest and local `text-stats`
+capability, then one choice installs and enables it without approving the capability
+automatically; skipping installs nothing and a prior revocation is never renewed. Review
+`jarvis modules status text-stats` and approve its local capability deliberately through the
+[module commands](#external-modules) before use. You can also install the pinned artifact
+manually and approve its local capability deliberately. In hands-free mode say “Count the
+words in hello world” (split speech intervals are joined safely) or type `wordcount hello
+world` while Jarvis is running. It returns a clear bounded private result such as “Text
+Stats: 2 words, 11 characters.” through the module's immediate receipt; requests are not
+written into legacy `jobs` history, never start a hosted call and are never shared with the
+model. Raw module summaries are never sent as model instructions; capability inventory drives
+local guidance and generic provider guidance. A Text Stats-only installation never advertises
+Timer, and a Timer-only installation never advertises Text Stats; starts and real
+wake-authorized connections refresh that exact view, fail closed on refresh failure and
+honor the current desktop lock when publishing tool availability. A missing, disabled,
+changed or unapproved installation is consumed locally as unavailable rather than launched,
+and the trusted-action gate prevents a model's premature result from being presented in its
+place. The staged artifact, three-module catalog, local peer/desktop fixtures and a private
+terminal are still required for verification; no real account or service is used.
 
 ### Local agent, desktop, connectors, reminders and tray
 
@@ -525,80 +545,81 @@ These routes are opt-in, local-only and disabled by default; all need a private 
 - `jarvis tray` provides private IPC `status`/`pause`/`resume`/`emergency-stop`/`quit`; emergency-stop sends the owner's `shutdown` and stops owner work, not separate `jarvis desktop` sessions or unrelated apps. `autostart on|off|status` manages only an owned marked `$XDG_CONFIG_HOME/autostart/jarvis-tray.desktop` atomically, refuses/preserves foreign or symlinked entries, is idempotent, and invokes the stable installed `<prefix>/bin/jarvis` launcher so upgrades keep working.
 Settings exposes them under More apps, diagnostics and help. All synthetic evidence uses disposable loopback peers, Xvfb/GJS fixtures, synthetic lock observers and XDG roots; no real account, owner desktop, physical tray or local peer service is bundled.
 
-### Installed Timer in the owner terminal
+### Installed Timer and standalone Timer service
 
-After selecting a supported voice model, run `jarvis run`. A typed `timer 30` works without
-a provider key, microphone permission or an open conversation. Timer must first be installed
-from the independently reviewed pinned artifact, enabled and approved for its exact local
-`timer` capability using starter setup or the [module commands](#external-modules). Configuration grants no permission
-to execute it. Other modules are not execution choices here.
+Timer 0.3.0 owns its countdown state, stable IDs, optional titles, alarms and event log in a
+private module store. It can be used independently of Jarvis with its own SQLite state and
+owner-only detached service. With the optional standalone command installed, try
 
-Typed actions and private job history start denied. Keep Jarvis open, lock and unlock your
-local graphical desktop once to establish the observer. The Linux `gjs` helper and a supported
-local session are required. Missing, stale, changed or failed observations deny access; there
-is no override. Plain conversation remains usable. Restart Jarvis after an observer failure.
+```sh
+jarvis-timer start 5m --title Tea --sound chime
+jarvis-timer start 90s --title Eggs --sound bell
+jarvis-timer list
+jarvis-timer completed
+jarvis-timer stop
+```
 
-Use `timer 55`, `timer 2 minutes` or `timer 1 hour`. Timer 0.2.0 accepts whole durations
-from 1 second to 24 hours. Jarvis
-first asks whether it may discover the installed reviewed Timer in the Linux sandbox. Discovery
-checks the exact artifact and tool fingerprint; it does not start a countdown. A separate
-question shows the exact canonical seconds, module, version, tool, capability, local destination,
-one operation, limits, absolute deadline, result retention and cancellation rules. No network,
-account, provider or paid action is requested by the Timer. Only the canonical seconds reach it.
+Use `jarvis-timer status ID` or `jarvis-timer cancel ID` with an ID from the list.
+From a trusted checkout of the modules project, use `./modules/timer/timer.py` in place
+of `jarvis-timer`. The engine installer alone does not install the standalone command.
 
-Outside a [hands-free spoken Timer](#hands-free-voice-actions), every positive discovery,
-countdown, alert, read, cancel or delete choice needs the exact word
-and a fresh one-use numeric code shown separately in that current prompt. Enter the word, one
-space and the code. Bare words, wrong or old codes, control characters and marked paste are
-refused. Queued input is discarded at each fresh boundary. Bracketed paste protection also
-rejects fragmented and multiline marked paste and its remaining lines. Read-only `usage`
-keeps the original question and deadline, drains queued answers and then re-prompts. Stop,
-mute, quit, lock, input closure and expiry withdraw a pending choice. Speech and remote
-commands cannot approve. A local terminal is the trust boundary: unmarked bytes identical to
-a correct fresh answer cannot prove physical typing. No timing heuristic authenticates keys.
+Durations are 1 second through 24 hours (plain seconds or `s/m/h` combinations); `--json`
+returns bounded machine receipts. `--sound chime|bell|off` chooses one generated fixed bounded
+Linux `pw-cat` tone pattern per timer or silence (`--alarm off` is silent too); the standalone
+service records one honest `timer.alarm_failed` event and failed delivery file if playback is
+unavailable, never plays a claimed/delivered completion twice, and keeps its lock file while
+never unlinking a live owner's socket/pid. `start` returns an immediate accepted receipt and exits
+while the detached service keeps running without Jarvis, voice or a terminal; another
+invocation sees the same state. A duplicate title is a separate timer; missing/invalid
+durations and late cancellations are refused; idempotent retries return the original
+receipt. With `alarm on`, completion writes exactly one `alarm-<eventId>.json` file into the
+alarm sink (`<state-dir>/alarms` by default) using exclusive creation; `alarm off` writes
+none. Stopping or killing the service means alarms do not fire while stopped; the next start
+recovers persisted wall-clock deadlines, marks overdue timers elapsed and attempts pending
+alarm delivery once. No system service or autostart is installed. State is owner-only and
+bounded (32 pending, 256 stored, 512 events/idempotency entries).
 
-The alert question defaults off. Explicitly choose `silent` with its code to continue without
-alerts, or `alerts` with its code to allow one generic notice and one nonverbal cue for this
-operation, including after voice closes. An unknown answer, timeout, withdrawal or failed
-display cancels the pending countdown permission. Nothing is saved as a persistent grant.
-Jarvis re-verifies the installation after these choices. Setup and approval share a short
-deadline separate from the requested countdown. Longer timers do not extend voice sessions.
+For Jarvis, install and approve the reviewed Timer 0.3.0 artifact using starter setup or the
+[module commands](#external-modules). Jarvis uses a separate private work directory beside
+the profile (`profile.json.module-state-timer`) mounted into the Linux sandbox at `/work`;
+it never reads or cancels standalone state. The reviewed exact artifact digest and aggregate
+action-set fingerprint are checked before launch. Typed `timer 55`, `timer 2 minutes`,
+`timer 1 hour` (append `silent` for alarm off), `timer list`, `timer status [title]` and
+`timer cancel [title]` work in a verified private terminal. Starting and cancelling require
+fresh confirmation. Hands-free mode uses the existing explicit verification setting
+(default off only for Timer) and current lock checks. The module is authoritative: typed and
+spoken status/list/remaining time are read from it after sleep or reconnect, not estimated by
+the host, and events are reconciled across disconnects.
 
-The countdown runs independently after its durable claim. Saying sleep or typing stop ends
-only voice. `jobs cancel <job-id>`, lock, lost authority and quit cancel the job. A start
-notification is progress only. Success requires the exact elapsed receipt and saved result for
-the same job. An uncertain outcome is never retried and can block another Timer. There is no
-Timer reconciliation service. Normal completion allows a new explicit request with a fresh
-source. Restart never resumes work or replays notices.
+Hands-free requests use a bounded English grammar. Try “Set a tea timer for two minutes”,
+“Cancel the eggs timer” or “How much time is left on the tea timer?” Retrospective narrative,
+quoted speech, negation, multiple actions and genuinely overlapping
+assistant audio do not launch; overlap gets a clear non-executing retry. Incomplete duration
+or unit asks one bounded clarification; two or more active timers make a no-target status/
+cancel ask “Which timer?” and only a fresh, unique target answer acts (stale answers expire
+and do nothing). A start receipt produces “Timer started for N seconds.” and one local cue;
+completion produces one truthful “Timer finished.” line and cue when the timer's alarm is on.
+Mute defers completion delivery until a safe unmuted pause (or expiry); a refused cue reports
+that local audio was unavailable instead of claiming delivery. The provider receives only
+current status/remaining time (or a bounded multiple-timer count) on the already opted-in
+exact status-sharing route, never titles, IDs or module text. During a recognized local
+action turn the host drops incoming provider audio and suppresses assistant
+transcript text, so a model's premature success/status guess cannot be presented as an
+outcome.
 
-Say “Hey Jarvis, could you set timer for one minute”, “Set up one minute timer”,
-“I need to have a one minute timer” or “Timer for 55 seconds”. “One minute” alone does not
-start anything; an incomplete request asks one bounded clarification for the missing duration
-or unit and ignores an unrelated turn, negation, control, lock, revocation or expiry.
-Look for “Timer started for 60 seconds.” for the one-minute example. Only the
-[opted-in Timer status](#hands-free-voice-actions) is available live to the voice model,
-and only when a recent user question is recognized as a Timer status question. Jarvis checks
-the completed local speech turn without waiting for a provider tool call. See
-[voice actions](milestones/voice-actions.md#spoken-timer-proposal-data).
-Partial phrases, unsupported languages, negation, overlapping requests and speech-only yes
-cannot grant permission. English terminal questions remain the same in every locale. Ordinary
-conversation does not launch a module. Ending voice during approval withdraws it; ending voice
-after independent permission leaves the job running without another provider connection.
-
-After successful saving, an explicitly allowed generic notice and cue can be attempted once
-at a fresh safe pause in the originating conversation or while no conversation is open.
-Hands-free Timer alerts can also reach a later conversation in this run. Busy
-output, mute, unsafe pauses, lock and expired authority suppress delivery.
-No module text reaches the model or automatic sound. Accepted playback is not proof of audibility,
-and unknown, suppressed or failed output is never retried. A new Timer retires the previous
-operation's pending alert. Notices also expire with that operation's original absolute deadline.
-
-`jobs`, `jobs status`, `jobs topic` and `jobs day` show metadata only. `jobs read <result-id>`
-requires the fresh `show` choice; `jobs delete <job-id>` requires `delete`. Without an active
-Timer these use the restricted source-free inbox, so history remains accessible after module
-removal without launching it. The exclusive writer drains before switching views. Results stay
-private and untrusted, retained for up to 24 hours; metadata stays up to seven days. Redirected
-output or a locked desktop refuses access. See [background work](milestones/background-work.md#production-owner-timer).
+Jarvis-owned timers survive voice idle/disconnect/reconnect while Jarvis stays open. Quit,
+a detected lock, withdrawal/revocation, shutdown or terminal closure stop the broker and
+cancel this run's Jarvis-owned pending timers before closing the module sandbox; standalone
+timers are untouched. Existing `jobs` history remains readable for older jobs; new
+module-service operations and results are not written into that legacy job store.
+Updating Timer or Text Stats requires the manager's exact new pin; update clears approvals
+and disables the module until explicit reapproval, and rollback preserves the old artifact
+with cleared approvals. Guided starter setup additionally offers a previously approved active
+Timer 0.2.0 one exact reviewed upgrade to 0.3.0 (old/new digests, effects, copied verification
+overrides, preserved settings/job history, retained rollback artifact); skip leaves bytes
+unchanged, disabled/revoked grants are never renewed, and Text Stats remains optional and
+separately approved. Physical audio/STT, real desktop lock hardware, live providers and a
+real 24-hour wall-clock expiry remain unverified.
 
 ### Background jobs (trusted hosts only)
 

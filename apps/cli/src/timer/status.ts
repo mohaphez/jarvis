@@ -1,11 +1,14 @@
 import { withoutJarvisAddress } from "../spoken-prefix.js";
 
 const TIMER_QUESTIONS = [
-  /^(?:what(?:['’]s| is)? )?(?:timer(?:['’]s)? status|status of timer|timer status)(?: is)?$/u,
-  /^how (?:much time|long)(?: is|['’]s)? (?:left|remaining)(?: (?:on|for) timer)?$/u,
-  /^how much time (?:do (?:we|i) have|does timer have) left(?: on timer)?$/u,
-  /^(?:is|has|did) timer (?:still running|running|done|finished|finish|expired|go off|start|started)$/u,
-  /^(?:timer (?:remaining|time left)|how is timer doing|what is left on timer|what is remaining on timer)$/u,
+  /^(?:what(?:['’]s| is)? )?(?:timer(?:['’]s)? status|status (?:of|for) timer|timer status)(?: is)?$/u,
+  /^how (?:much(?: time)?|long)(?: is|['’]s)? (?:left|remaining)(?: (?:on|for|of|in))?(?: (?:the |my |our |that |this )?(?:[a-z0-9' -]{1,60} )?)?timer(?: [a-z0-9' -]{1,60})?$/u,
+  /^how (?:much(?: time)?|long)(?: is|['’]s)? (?:left|remaining)$/u,
+  /^what(?:['’]s| is)? (?:left|remaining)$/u,
+  /^how much time (?:do (?:we|i) have|does (?:the |my |our )?timer have) left(?: (?:on|for|of) [a-z0-9' -]{0,60})?$/u,
+  /^(?:is|has|did) (?:the |my |our )?(?:[a-z0-9' -]{1,60} )?timer (?:still running|running|done|finished|finish|expired|go off|start|started)$/u,
+  /^(?:timer (?:remaining|time left)|how is (?:the |my |our )?(?:[a-z0-9' -]{1,60} )?timer doing|what is (?:left|remaining) (?:on|for|of) (?:the |my |our )?(?:[a-z0-9' -]{1,60} )?timer|status (?:of|for) (?:the |my |our )?(?:[a-z0-9' -]{1,60} )?timer)$/u,
+  /^(?:what(?:['’]s| is)? left|remaining time|time left)(?: (?:on|for|of))?(?: (?:the |my |our )?[a-z0-9' -]{0,60} )?timer$/u,
 ];
 
 /** Read-only. A status question can never double as a start request. */

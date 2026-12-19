@@ -1,42 +1,22 @@
 import { randomUUID } from "node:crypto";
 
-import {
-  INDEPENDENT_JOB_LIMITS,
-  JOB_LIMITS,
-  IndependentJobRunner,
-  type IndependentToolEvent,
-  type IndependentIntent,
-} from "@jarvis/agents";
 import type { ConversationActionRequest } from "@jarvis/conversation";
-import { ModuleStore } from "@jarvis/modules";
+import type { LocalEvent } from "@jarvis/mcp";
 import type { ClientActionResult } from "@jarvis/providers";
 import type { ProfileOwnership } from "@jarvis/security";
 
 import type { DesktopJobs } from "../desktop-jobs.js";
-import { approvalQuestion, type JobsTerminal } from "../owner-jobs.js";
-import { openReviewedInstalledAdapter, type ReviewedInstalledSource } from "./installed.js";
+import { ReviewedModuleBroker, type ReviewedModulePin } from "../modules/broker.js";
+import type { JobQuestion, JobsTerminal } from "../owner-jobs.js";
 import type { ReviewedInstalledAdapter } from "./registry.js";
 
 interface AdapterOperation {
-  readonly adapter: ReviewedInstalledAdapter;
-  readonly operationId: string;
-  readonly requestId: string;
-  readonly fields: Readonly<Record<string, string>>;
-  readonly expiresAt: number;
-  readonly approvalExpiresAt: number;
   readonly abort: AbortController;
-  readonly pending: AbortController;
-  readonly origin: symbol | null;
-  readonly handsFree: boolean;
+  readonly signal: AbortSignal;
+  readonly mode: "review" | "hands-free";
+  readonly fields: Readonly<Record<string, string>>;
+  readonly idempotencyKey: string;
   readonly resolve: (result: ClientActionResult) => void;
-  source: ReviewedInstalledSource | undefined;
-  runner: IndependentJobRunner | undefined;
-  job: string | undefined;
-  granted: boolean;
-  finished: boolean;
-  saved: boolean;
-  timer: ReturnType<typeof setTimeout> | undefined;
-  approvalTimer: ReturnType<typeof setTimeout> | undefined;
 }
 
 export interface AdapterOwnerOptions {
@@ -48,25 +28,39 @@ export interface AdapterOwnerOptions {
   readonly adapter: ReviewedInstalledAdapter;
 }
 
-/** One reviewed installed local adapter beyond Timer, using the same source, runner and approval path. */
+/** One reviewed installed local-actions adapter beyond Timer, using the shared contract broker. */
 export class ReviewedAdapterOwner {
   readonly #options: AdapterOwnerOptions;
+  readonly #pin: ReviewedModulePin;
+  #broker: ReviewedModuleBroker | undefined;
+  #brokerGeneration = 0;
   #operation: AdapterOperation | undefined;
+  #retiring: Promise<void> = Promise.resolve();
   #work: Promise<void> = Promise.resolve();
-  #draining: Promise<void> = Promise.resolve();
   #closed = false;
+  #lifecycleAbort = new AbortController();
+  #eventsSeen = new Set<string>();
   readonly #diag = {
     requests: 0,
     dispatches: 0,
     settled: 0,
     refusals: 0,
     failures: 0,
+    events: 0,
+    reconciliation: 0,
     deliveryAttempts: 0,
     deliveryAccepted: 0,
     deliveryRefused: 0,
   };
 
-  constructor(options: AdapterOwnerOptions) { this.#options = options; }
+  constructor(options: AdapterOwnerOptions) {
+    this.#options = options;
+    const pin = options.adapter.pin;
+    this.#pin = Object.freeze({
+      module: pin.module, version: pin.version, sha256: pin.sha256, capability: pin.capability,
+      server: pin.server, actions: pin.actions, fingerprint: pin.fingerprint,
+    });
+  }
 
   diagnostics(): Readonly<Record<string, number>> {
     const prefix = this.#options.adapter.diagnosticsPrefix;
@@ -76,6 +70,8 @@ export class ReviewedAdapterOwner {
       [`${prefix}Settled`]: this.#diag.settled,
       [`${prefix}Refusals`]: this.#diag.refusals,
       [`${prefix}Failures`]: this.#diag.failures,
+      [`${prefix}Events`]: this.#diag.events,
+      [`${prefix}Reconciliation`]: this.#diag.reconciliation,
       [`${prefix}DeliveryAttempts`]: this.#diag.deliveryAttempts,
       [`${prefix}DeliveryAccepted`]: this.#diag.deliveryAccepted,
       [`${prefix}DeliveryRefused`]: this.#diag.deliveryRefused,
@@ -83,44 +79,37 @@ export class ReviewedAdapterOwner {
   }
 
   async supportsVoiceActions(): Promise<boolean> {
-    try { return !this.#closed && await this.#installation() !== null; }
-    catch { return false; }
+    if (this.#closed) return false;
+    try {
+      const probe = new ReviewedModuleBroker({
+        storePath: this.#options.storePath, profilePath: this.#options.profilePath,
+        pin: this.#pin, isAllowed: () => false, onEvent: () => undefined, lifetimeMs: 1_000,
+      });
+      return (await probe.verifyInstallation()).ok;
+    } catch { return false; }
   }
 
-  async #installation(): Promise<ModuleStore | null> {
-    const pin = this.#options.adapter.pin;
-    const opened = await ModuleStore.open(this.#options.storePath);
-    if (!opened.ok) return null;
-    const record = await opened.value.verify(pin.module);
-    return record.ok && record.value.status === "active" && record.value.id === pin.module &&
-      record.value.version === pin.version && record.value.sha256 === pin.sha256 &&
-      record.value.capabilities.some((entry) => entry.capability.id === pin.capability && entry.capability.kind === "local" && entry.approved)
-      ? opened.value : null;
-  }
-
-  invalidate(): void { this.#operation?.runner?.invalidateDisclosure(); }
-
-  turnChanged(): void { /* No queued notice or audio belongs to this adapter. */ }
+  invalidate(): void { /* No queued local-adapter output to invalidate. */ }
+  turnChanged(): void { /* Results are shown once from a current module receipt. */ }
 
   typed(fields: unknown): void {
-    const valid = this.#options.adapter.validateFields(fields);
+    const adapter = this.#options.adapter;
+    const valid = adapter.validateFields(fields);
     if (valid === null) {
-      this.#options.terminal.line(`Use ${this.#options.adapter.command} <text>, at most 300 printable characters.`);
+      this.#options.terminal.line(`Use ${adapter.command} <text>, at most 300 printable characters.`);
       return;
     }
-    void this.#request(valid, undefined, "review").then((result) => {
-      if (result.status === "confirmed") this.#options.terminal.line(`${this.#options.adapter.label} completed and its result was saved.`);
+    void this.#run(valid, undefined, "review").then((result) => {
+      if (result.status === "confirmed") this.#options.terminal.line(`${adapter.label} completed.`);
     });
   }
 
-  localProposal(fields: unknown, signal: AbortSignal, mode: "review" | "hands-free" = "review"): void {
+  localProposal(fields: unknown, signal: AbortSignal, mode: "review" | "hands-free"): void {
     const valid = this.#options.adapter.validateFields(fields);
     if (signal.aborted || valid === null) return;
-    void this.#request(valid, signal, mode).then((result) => {
+    void this.#run(valid, signal, mode).then((result) => {
       if (mode !== "hands-free" || signal.aborted || !this.#options.terminal.disclosable()) return;
-      if (result.status === "unavailable" || result.status === "denied") {
-        this.#options.terminal.line(`${this.#options.adapter.label} was not started.`);
-      }
+      if (result.status === "unavailable" || result.status === "denied") this.#options.terminal.line(`${this.#options.adapter.label} was not started.`);
     });
   }
 
@@ -133,284 +122,244 @@ export class ReviewedAdapterOwner {
         pause?.conversation === null || pause?.conversation === undefined || !terminal.disclosable()) {
       return Promise.resolve({ status: "unavailable" });
     }
-    return this.#request(valid, request.signal, "review");
+    return this.#run(valid, request.signal, "review");
   }
 
-  cancelJob(job: string): boolean {
-    const operation = this.#operation;
-    if (operation?.job !== job || operation.finished) return false;
-    operation.pending.abort();
-    void this.#retire("revoked");
-    return true;
+  #brokerInstance(): ReviewedModuleBroker {
+    if (this.#broker !== undefined && !this.#broker.closed) return this.#broker;
+    const broker = new ReviewedModuleBroker({
+      storePath: this.#options.storePath,
+      profilePath: this.#options.profilePath,
+      pin: this.#pin,
+      isAllowed: () => this.#brokerAllowed(),
+      onEvent: (event) => { this.#onEvent(event); },
+      lifetimeMs: 3_600_000,
+    });
+    this.#broker = broker;
+    this.#brokerGeneration++;
+    return broker;
   }
 
-  #request(fields: Readonly<Record<string, string>>, proposalSignal?: AbortSignal, mode: "review" | "hands-free" = "review"): Promise<ClientActionResult> {
+  #brokerAllowed(): boolean {
+    if (this.#closed) return false;
+    try { return this.#options.desktop.allowsVoice(this.#options.adapter.action) || this.#options.desktop.available(); } catch { return false; }
+  }
+
+  #allowed(mode: "review" | "hands-free"): boolean {
+    if (this.#closed) return false;
+    try {
+      return mode === "hands-free" ? this.#options.desktop.allowsVoice(this.#options.adapter.action)
+        : this.#options.desktop.available() && this.#options.desktop.allowsVoice(this.#options.adapter.action);
+    } catch { return false; }
+  }
+
+  #onEvent(event: LocalEvent): void {
+    this.#diag.events++;
+    if (this.#eventsSeen.has(event.eventId)) return;
+    this.#eventsSeen.add(event.eventId);
+    if (this.#eventsSeen.size > 512) {
+      const first = this.#eventsSeen.values().next().value;
+      if (first !== undefined) this.#eventsSeen.delete(first);
+    }
+  }
+
+  async #run(fields: Readonly<Record<string, string>>, proposalSignal: AbortSignal | undefined, mode: "review" | "hands-free"): Promise<ClientActionResult> {
     const adapter = this.#options.adapter;
     const terminal = this.#options.terminal;
-    const origin = terminal.pause()?.conversation ?? null;
     this.#diag.requests++;
-    if (mode === "hands-free" && (origin === null || proposalSignal?.aborted !== false)) {
+    if (mode === "hands-free" && proposalSignal?.aborted !== false) {
       this.#diag.refusals++;
-      return Promise.resolve({ status: "denied" });
+      return { status: "denied" };
     }
-    const allowed = this.#allowed(mode);
-    if (!allowed || !terminal.disclosable() || (this.#operation !== undefined && !this.#operation.finished)) {
+    if (!this.#allowed(mode) || !terminal.disclosable() || (this.#operation !== undefined)) {
       this.#diag.refusals++;
-      terminal.line(!allowed
+      terminal.line(!this.#allowed(mode)
         ? `${adapter.label} not started. ${this.#options.desktop.guidance()}`
         : `A ${adapter.label} request or question is already active. Nothing new was started.`);
-      return Promise.resolve({ status: "unavailable" });
+      return { status: "unavailable" };
     }
-    const previous = this.#retire("revoked");
-    let settle: (result: ClientActionResult) => void = () => undefined;
-    const result = new Promise<ClientActionResult>((resolve) => { settle = resolve; });
-    let resolved = false;
-    const approvalExpiresAt = Date.now() + JOB_LIMITS.maxTimeoutMs;
-    const operation: AdapterOperation = {
-      adapter, operationId: randomUUID(), requestId: randomUUID(), fields: Object.freeze({ ...fields }),
-      expiresAt: approvalExpiresAt + 10_000, approvalExpiresAt,
-      abort: new AbortController(), pending: new AbortController(), origin, handsFree: mode === "hands-free",
-      source: undefined, runner: undefined, job: undefined, granted: false, finished: false, saved: false, timer: undefined, approvalTimer: undefined,
-      resolve: (value) => {
-        if (resolved) return;
-        resolved = true;
-        proposalSignal?.removeEventListener("abort", withdrawn);
-        settle(value);
-      },
-    };
-    const withdrawn = (): void => {
-      if (!operation.granted) {
-        operation.pending.abort();
-        if (this.#operation === operation) void this.#retire("revoked");
-      }
-      operation.resolve({ status: operation.granted ? "indeterminate" : "denied" });
-    };
+    await this.#retiring;
+    if (this.#closed || !this.#allowed(mode) || !terminal.disclosable()) return { status: "unavailable" };
+    const abort = new AbortController();
+    const signal = AbortSignal.any([abort.signal, this.#lifecycleAbort.signal, AbortSignal.timeout(10_000)]);
+    let resolve: (value: ClientActionResult) => void = () => undefined;
+    const result = new Promise<ClientActionResult>((settle) => { resolve = settle; });
+    const operation: AdapterOperation = { abort, signal, mode, fields, idempotencyKey: `jarvis-${randomUUID()}`, resolve };
     this.#operation = operation;
-    operation.approvalTimer = setTimeout(() => {
-      if (!operation.granted && this.#operation === operation) void this.#retire("revoked");
-    }, JOB_LIMITS.maxTimeoutMs);
-    operation.timer = setTimeout(() => {
-      operation.resolve({ status: operation.granted ? "indeterminate" : "denied" });
-      if (this.#operation === operation) void this.#retire("revoked");
-    }, Math.max(0, operation.expiresAt - Date.now()));
+    const withdrawn = (): void => {
+      if (this.#operation !== operation) return;
+      operation.abort.abort();
+      this.#operation = undefined;
+      operation.resolve({ status: "denied" });
+    };
     proposalSignal?.addEventListener("abort", withdrawn, { once: true });
     if (proposalSignal?.aborted === true) withdrawn();
-    this.#work = this.#prepare(operation, previous).catch(() => {
+    this.#work = this.#execute(operation, proposalSignal).catch(() => {
       this.#diag.failures++;
-      operation.resolve({ status: operation.granted ? "indeterminate" : "unavailable" });
-      terminal.line(`${adapter.label} preparation or storage failed. Nothing is retried; inspect jobs for any existing claim.`);
-      if (this.#operation === operation) void this.#retire("revoked");
+      if (this.#operation === operation) this.#operation = undefined;
+      operation.resolve({ status: "unavailable" });
+      terminal.line(`${adapter.label} preparation or storage failed. Nothing was retried.`);
     }).finally(() => {
-      if (operation.runner === undefined && this.#operation === operation) void this.#retire("revoked");
+      proposalSignal?.removeEventListener("abort", withdrawn);
+      if (this.#operation === operation) this.#operation = undefined;
     });
     return result;
   }
 
-  async #prepare(operation: AdapterOperation, previous: Promise<void>): Promise<void> {
-    await previous;
-    if (!this.#pending(operation)) return;
-    const adapter = operation.adapter;
+  async #execute(operation: AdapterOperation, proposalSignal: AbortSignal | undefined): Promise<void> {
+    const adapter = this.#options.adapter;
     const terminal = this.#options.terminal;
-    const store = await this.#installation();
-    if (!this.#pending(operation)) return;
-    if (store === null) {
-      this.#diag.failures++;
-      terminal.line(`${adapter.label} is missing, disabled, unapproved or changed. Quit and use jarvis modules status ${adapter.id} to review the installed version and digest. Nothing was launched.`);
-      operation.resolve({ status: "unavailable" });
-      return;
-    }
-    const prepared = await openReviewedInstalledAdapter({
-      store, pin: adapter.pin, id: adapter.id, inputFields: adapter.inputFields, maxResultBytes: adapter.maxResultBytes,
-      acceptResult: (receipt) => adapter.acceptResult(receipt.arguments, receipt.structuredContent, receipt.isError),
-      signal: operation.abort.signal, lifetimeMs: Math.max(1, operation.expiresAt - Date.now()),
-      isAllowed: () => this.#current(operation) && (operation.granted || !operation.pending.signal.aborted),
-    });
-    if (!prepared.ok) {
-      this.#diag.failures++;
-      terminal.line(`Reviewed ${adapter.label} is unavailable [${prepared.code}]. Check the reviewed installation and Linux sandbox; nothing is retried.`);
-      operation.resolve({ status: "unavailable" });
-      return;
-    }
-    operation.source = prepared.source;
-    if (!this.#pending(operation)) { await prepared.source.close(); return; }
-    const runner = await IndependentJobRunner.open({
-      ownership: this.#options.ownership, profilePath: this.#options.profilePath, tool: prepared.source.tool,
-      onToolEvent: (event) => { this.#toolEvent(operation, event); },
-      approval: {
-        isAllowed: () => this.#current(operation) && (operation.granted || !operation.pending.signal.aborted),
-        approve: async (intent, signal) => {
-          let approved = false;
-          try { approved = await this.#approve(operation, intent, signal); return approved; }
-          finally {
-            if (!approved) {
-              operation.resolve({ status: "denied" });
-              if (this.#operation === operation) void this.#retire("revoked");
-            }
-          }
-        },
-      },
-    });
-    if (!this.#pending(operation)) { await runner.stop("revoked"); return; }
-    operation.runner = runner;
-    const started = runner.start({
-      requestId: operation.requestId, operationId: operation.operationId, label: adapter.id, inputs: operation.fields,
-      expiresAt: operation.expiresAt, retention: { contentMs: 24 * 60 * 60 * 1000, metadataMs: INDEPENDENT_JOB_LIMITS.maxMetadataMs },
-      limits: { timeoutMs: 10_000, operations: 1, resultBytes: adapter.maxResultBytes },
-    }, operation.handsFree ? undefined : operation.origin ?? undefined);
-    if (!started.ok) {
-      this.#diag.failures++;
-      terminal.line(`${adapter.label} reservation refused [${started.reason}]. Nothing was dispatched and nothing is retried. Use jobs to inspect existing history.`);
-      operation.resolve({ status: "unavailable" });
-      if (this.#operation === operation) void this.#retire("revoked");
-      return;
-    }
-    operation.job = started.job.job;
-  }
-
-  async #approve(operation: AdapterOperation, intent: IndependentIntent, runnerSignal: AbortSignal): Promise<boolean> {
-    const adapter = operation.adapter;
-    const source = operation.source;
-    if (source === undefined || !this.#pending(operation) || intent.operationId !== operation.operationId || intent.requestId !== operation.requestId ||
-        JSON.stringify(intent.inputs) !== JSON.stringify(operation.fields) || intent.expiresAt !== operation.expiresAt) return false;
-    const terminal = this.#options.terminal;
-    const signal = AbortSignal.any([runnerSignal, operation.abort.signal, operation.pending.signal]);
-    if (!operation.handsFree) {
-      const question = approvalQuestion(intent, { kind: "tool", tool: source.tool, inputs: operation.fields });
-      if (question === null || !(await terminal.confirm(question, signal))) return false;
-    }
-    const verified = await source.reverify();
-    if (!verified || !this.#pending(operation) || wasAborted(signal) || !terminal.disclosable() ||
-        source.status !== "ready" || operation.expiresAt - Date.now() <= 10_000) {
-      terminal.line(`The exact ${adapter.label} approval expired or could not be verified with enough time left. Nothing was dispatched.`);
-      operation.resolve({ status: "denied" });
-      return false;
-    }
-    operation.granted = true;
-    this.#diag.dispatches++;
-    if (!operation.handsFree) terminal.line(`Approved once for ${adapter.label}. The runner must save its claim before dispatch; completion is still pending.`);
-    return true;
-  }
-
-  #toolEvent(operation: AdapterOperation, event: IndependentToolEvent): void {
-    if (!this.#current(operation) || !operation.granted || operation.finished || event.job !== operation.job ||
-        event.requestId !== operation.requestId || event.operationId !== operation.operationId) return;
-    if (event.kind !== "settled") return;
-    operation.finished = true;
-    const terminal = this.#options.terminal;
-    if (event.state === "succeeded" && event.resultAvailable) {
-      operation.saved = true;
-      this.#diag.settled++;
-      void this.#showResult(operation);
-    } else {
-      this.#diag.failures++;
-      const message = `${operation.adapter.label} did not complete. No result is available.`;
-      if (terminal.disclosable()) terminal.showPrivate([message]);
-      void this.#releaseRunner(operation);
-      operation.resolve({ status: "indeterminate" });
-      void operation.source?.close();
-    }
-  }
-
-  async #releaseRunner(operation: AdapterOperation): Promise<void> {
-    const runner = operation.runner;
-    operation.runner = undefined;
-    if (runner !== undefined) await runner.stop("shutdown").catch(() => undefined);
-  }
-
-  async #showResult(operation: AdapterOperation): Promise<void> {
-    const adapter = operation.adapter;
-    const terminal = this.#options.terminal;
-    let text: string | null = null;
-    try {
-      const runner = operation.runner;
-      const listed = runner === undefined ? null : await runner.lookup({ job: operation.job ?? "" });
-      const entry = listed?.status === "match" ? listed.entries[0] : undefined;
-      const result = entry?.resultAvailable === true && entry.resultId !== null && runner !== undefined
-        ? await runner.readResult(entry.resultId) : null;
-      if (result !== null) {
-        const parsed: unknown = JSON.parse(result.text);
-        const output = typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
-        if (output !== null && output["isError"] === false && adapter.acceptResult(operation.fields, output["structuredContent"], false)) {
-          text = adapter.resultText(output["structuredContent"]);
-        }
+    if (isAborted(operation.signal)) { operation.resolve({ status: "denied" }); return; }
+    if (!this.#allowed(operation.mode)) { this.#diag.refusals++; terminal.line(`${adapter.label} unavailable. ${this.#options.desktop.guidance()}`); operation.resolve({ status: "unavailable" }); return; }
+    if (operation.mode === "review") {
+      if (!(await this.#confirm(operation, proposalSignal))) {
+        operation.abort.abort();
+        if (this.#operation === operation) this.#operation = undefined;
+        operation.resolve({ status: "denied" });
+        return;
       }
-    } catch {
-      text = null;
+      if (isAborted(operation.signal) || !this.#allowed(operation.mode) || !terminal.disclosable()) { operation.resolve({ status: "denied" }); return; }
     }
-    if (text === null) {
-      this.#diag.failures++;
-      if (this.#current(operation) && terminal.disclosable()) terminal.line(`${adapter.label} returned an unrecognized result. Nothing else was run.`);
-      await this.#releaseRunner(operation);
-      operation.resolve({ status: "indeterminate" });
-      void operation.source?.close();
+    const broker = this.#brokerInstance();
+    const generation = broker.generation;
+    this.#diag.dispatches++;
+    const beforeEffect = (): boolean => !isAborted(operation.signal) && this.#allowed(operation.mode) && terminal.disclosable();
+    const outcome = await broker.call("text_stats.analyze", {
+      contract: "jarvis.local-actions/1", text: operation.fields["text"] ?? "", idempotencyKey: operation.idempotencyKey,
+    }, operation.signal, { effect: true, beforeEffect });
+    if (isAborted(operation.signal)) { operation.resolve({ status: "indeterminate" }); return; }
+    if (!this.#allowed(operation.mode) || !terminal.disclosable()) {
+      this.#diag.refusals++;
+      operation.resolve({ status: "unavailable" });
       return;
     }
-    await this.#releaseRunner(operation);
-    if (this.#current(operation) && terminal.disclosable()) {
+    if (outcome.kind === "receipt" && outcome.receipt.accepted) {
+      if (broker.generation !== generation) this.#diag.reconciliation++;
+      const structured = outcome.receipt as unknown;
+      if (!adapter.acceptResult({ text: operation.fields["text"] ?? "" }, structured, false)) {
+        this.#diag.failures++;
+        terminal.line(`${adapter.label} returned an unrecognized result. Nothing else was run.`);
+        operation.resolve({ status: "indeterminate" });
+        return;
+      }
+      const text = adapter.resultText(structured);
+      if (text === null) {
+        this.#diag.failures++;
+        operation.resolve({ status: "indeterminate" });
+        return;
+      }
+      this.#diag.settled++;
       this.#diag.deliveryAttempts++;
       const shown = terminal.showPrivate([text]);
       if (shown === "written") this.#diag.deliveryAccepted++;
       else {
         this.#diag.deliveryRefused++;
-        terminal.line(`${adapter.label} finished. Type jobs to read its result.`);
+        terminal.line(`${adapter.label} finished.`);
       }
-    } else {
-      this.#diag.deliveryRefused++;
-      if (!operation.abort.signal.aborted) terminal.line(`${adapter.label} finished. Type jobs to read its result.`);
+      operation.resolve({ status: "confirmed" });
+      return;
     }
-    operation.resolve({ status: "confirmed" });
-    void operation.source?.close();
+    if (outcome.kind === "receipt") {
+      this.#diag.refusals++;
+      const code = outcome.receipt.code ?? "refused";
+      terminal.line(`${adapter.label} not completed [${code}]. Nothing else was run.`);
+      operation.resolve({ status: "denied" });
+      return;
+    }
+    if (outcome.kind === "not_sent" || outcome.kind === "unauthorized") {
+      this.#diag.refusals++;
+      terminal.line(`${adapter.label} was not started. The installation, approval or authority changed.`);
+      operation.resolve({ status: "unavailable" });
+      return;
+    }
+    // Lost/error: never invent success; reconcile by the module's status action.
+    this.#diag.failures++;
+    const reconciled = await this.#reconcile(operation);
+    if (reconciled !== null) { operation.resolve(reconciled); return; }
+    terminal.line(`${adapter.label} outcome is unconfirmed. Nothing was retried.`);
+    operation.resolve({ status: "indeterminate" });
   }
 
-  #allowed(mode: "review" | "hands-free"): boolean {
-    return mode === "hands-free"
-      ? !this.#closed && this.#options.desktop.allowsVoice(this.#options.adapter.action)
-      : !this.#closed && this.#options.desktop.available() && this.#options.desktop.allowsVoice(this.#options.adapter.action);
+  async #reconcile(operation: AdapterOperation): Promise<ClientActionResult | null> {
+    const adapter = this.#options.adapter;
+    const broker = this.#broker;
+    if (broker === undefined || broker.closed) return null;
+    this.#diag.reconciliation++;
+    try {
+      const outcome = await broker.call("text_stats.status", { contract: "jarvis.local-actions/1", idempotencyKey: operation.idempotencyKey }, AbortSignal.timeout(5_000));
+      if (outcome.kind === "receipt" && outcome.receipt.accepted) {
+        const text = adapter.resultText(outcome.receipt);
+        if (text === null) return null;
+        const terminal = this.#options.terminal;
+        if (this.#allowed(operation.mode) && terminal.disclosable()) {
+          if (terminal.showPrivate([text]) === "written") this.#diag.deliveryAccepted++;
+          else terminal.line(text);
+        }
+        return { status: "confirmed" };
+      }
+    } catch { /* leave unknown */ }
+    return null;
   }
 
-  #current(operation: AdapterOperation): boolean {
-    return this.#operation === operation && !operation.abort.signal.aborted && this.#allowed(operation.handsFree ? "hands-free" : "review");
-  }
-
-  #pending(operation: AdapterOperation): boolean {
-    return this.#current(operation) && !operation.pending.signal.aborted && Date.now() < operation.approvalExpiresAt &&
-      (!operation.handsFree || this.#options.terminal.pause()?.conversation === operation.origin);
+  async #confirm(operation: AdapterOperation, proposalSignal: AbortSignal | undefined): Promise<boolean> {
+    const adapter = this.#options.adapter;
+    const text = operation.fields["text"] ?? "";
+    const terminal = this.#options.terminal;
+    const custom: JobQuestion = {
+      lines: [
+        `Jarvis proposes one local ${adapter.label} request:`,
+        `  Text (${String(text.length)} characters): ${text}`,
+        `  Module: ${adapter.pin.module} ${adapter.pin.version}; capability ${adapter.pin.capability} [local].`,
+        "  No network, account, device, provider or paid operation is requested. Nothing is saved to jobs history.",
+      ],
+      prompt: "Type run to approve this request; anything else declines [decline]: ",
+      word: "run",
+      accepted: "Approved once for this request.",
+      declined: "Declined. Nothing was sent.",
+      withdrawn: "Question closed. Nothing was sent.",
+    };
+    const confirmed = await terminal.confirm(custom, AbortSignal.any([operation.signal, ...(proposalSignal === undefined ? [] : [proposalSignal])]));
+    return confirmed && !isAborted(operation.signal) && this.#allowed(operation.mode) && terminal.disclosable();
   }
 
   withdrawQuestion(): void {
     const operation = this.#operation;
-    if (operation !== undefined && !operation.granted) {
-      operation.pending.abort();
-      void this.#retire("revoked");
-    }
+    if (operation === undefined) return;
+    operation.abort.abort();
+    this.#operation = undefined;
+    operation.resolve({ status: "denied" });
   }
 
-  revoke(reason: "locked" | "revoked" | "shutdown"): void { void this.#retire(reason); }
+  revoke(reason: "locked" | "revoked" | "shutdown"): void {
+    switch (reason) {
+      case "locked":
+      case "revoked":
+      case "shutdown":
+        void this.#retire();
+        break;
+    }
+  }
 
   async close(): Promise<void> {
     this.#closed = true;
-    await this.#retire("shutdown");
+    await this.#retire();
     await this.#work;
-    await this.#draining;
   }
 
-  #retire(reason: "locked" | "revoked" | "shutdown"): Promise<void> {
-    this.invalidate();
+  #retire(): Promise<void> {
+    this.#lifecycleAbort.abort();
+    this.#lifecycleAbort = new AbortController();
     const operation = this.#operation;
     this.#operation = undefined;
     if (operation !== undefined) {
-      if (operation.granted && !operation.finished) this.#diag.failures++;
       operation.abort.abort();
-      operation.pending.abort();
-      clearTimeout(operation.timer);
-      clearTimeout(operation.approvalTimer);
-      operation.resolve({ status: operation.granted ? "indeterminate" : "denied" });
+      operation.resolve({ status: "denied" });
     }
-    this.#draining = Promise.allSettled([
-      this.#draining, this.#work, operation?.source?.close(), operation?.runner?.stop(reason),
-    ]).then(() => undefined);
-    return this.#draining;
+    const broker = this.#broker;
+    this.#broker = undefined;
+    this.#retiring = Promise.allSettled([this.#retiring, this.#work, broker?.stop() ?? Promise.resolve()]).then(() => undefined);
+    return this.#retiring;
   }
 }
 
-function wasAborted(signal: AbortSignal): boolean { return signal.aborted; }
+function isAborted(signal: AbortSignal): boolean { return signal.aborted; }

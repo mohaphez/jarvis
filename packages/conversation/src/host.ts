@@ -578,8 +578,13 @@ export class ConversationHost {
     const pause = this.pause();
     const allowed = pause.safe || (localFallback && pause.conversation !== null &&
       (pause.kind === "unanswered" || pause.kind === "waiting" || pause.kind === "silent" || pause.kind === "cancelled"));
-    return allowed && (cue === "timer-expired" || cue === "timer-complete" || pause.conversation !== null) &&
+    const completion = cue === "timer-expired" || cue === "timer-complete";
+    const accepted = allowed && (completion || pause.conversation !== null) &&
       (this.#localVoice?.timerAlert?.(authority, cue) ?? false);
+    // A local reply takes the place of the provider reply. An independent alarm
+    // must not dismiss a pending wait for an unrelated conversation turn.
+    if (accepted && !completion && this.#live?.origin === pause.conversation) this.#live.wait.cancel();
+    return accepted;
   }
 
   /** Numeric diagnostics, or `null` while the profile has diagnostics off. */

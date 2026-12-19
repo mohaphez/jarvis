@@ -67,10 +67,12 @@ export class McpConnection {
   #unsolicited = 0;
   #ended: EndReason | null = null;
   #pipeTimer: ReturnType<typeof setTimeout> | undefined;
+  readonly #onLocalActionsEvent: ((params: unknown) => boolean) | undefined;
 
-  constructor(process: ModuleProcess, onEnd: (reason: EndReason) => void) {
+  constructor(process: ModuleProcess, onEnd: (reason: EndReason) => void, options: { readonly onLocalActionsEvent?: (params: unknown) => boolean } = {}) {
     this.#process = process;
     this.#onEnd = onEnd;
+    this.#onLocalActionsEvent = options.onLocalActionsEvent;
     this.#exited = process.exited;
     process.stdout.on("data", (chunk: Buffer) => {
       this.#receive(chunk);
@@ -238,6 +240,16 @@ export class McpConnection {
           this.#end("tools_changed");
         } else if (message.method === "notifications/progress") {
           this.#started(message.params);
+        } else if (message.method === "notifications/jarvis.local-actions/1.event") {
+          let valid = false;
+          try {
+            valid = this.#onLocalActionsEvent?.(message.params) === true;
+          } catch {
+            valid = false;
+          }
+          if (!valid) {
+            this.#end("protocol_violation");
+          }
         }
         return;
     }

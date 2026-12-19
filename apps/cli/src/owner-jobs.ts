@@ -308,13 +308,25 @@ export class OwnerJobs {
     return Object.freeze(diagnostics);
   }
 
-  timerReply(signal: AbortSignal, kind: "status" | "refused" | "ambiguous" | "clarify-duration" | "clarify-unit"): void {
-    if (!this.#busy && this.#terminal.disclosable()) this.#timer?.voiceReply(signal, kind);
+  timerReply(signal: AbortSignal, kind: "status" | "refused" | "ambiguous" | "clarify-duration" | "clarify-unit", session?: number): void {
+    if (!this.#busy && this.#terminal.disclosable()) this.#timer?.voiceReply(signal, kind, session);
   }
 
-  localProposal(seconds: string, signal: AbortSignal, mode: "review" | "hands-free", outcome?: (event: string) => void): void {
+  localProposal(seconds: string, signal: AbortSignal, mode: "review" | "hands-free", outcome?: (event: string) => void, title?: string): void {
     if (this.#busy || !this.#terminal.disclosable()) { this.#terminal.line(JOB_TEXT.busy); return; }
-    this.#timer?.localProposal(seconds, signal, mode, outcome);
+    this.#timer?.localProposal(seconds, signal, mode, outcome, title);
+  }
+
+  localTimerIntent(intent: Parameters<TimerOwner["localIntent"]>[0], signal: AbortSignal, mode: "review" | "hands-free", outcome?: (event: string) => void, session?: number): void {
+    if (this.#busy || !this.#terminal.disclosable()) { this.#terminal.line(JOB_TEXT.busy); return; }
+    this.#timer?.localIntent(intent, signal, mode, outcome, session);
+  }
+
+  timerTargetClarificationActive(): boolean { return this.#timer?.hasTargetClarification() === true; }
+
+  answerTimerTarget(input: string, signal: AbortSignal, session: number, startedAt: number, speechStartedAt: number | undefined): boolean {
+    if (this.#busy || !this.#terminal.disclosable()) return false;
+    return this.#timer?.answerTargetClarification(input, signal, session, startedAt, speechStartedAt) === true;
   }
 
   timerCommand(text: string): void {
@@ -770,9 +782,7 @@ export class OwnerJobs {
       return;
     }
     if (action === "cancel") {
-      const activeCancelled = [...this.#adapters.values()].some((owner) => owner.cancelJob(job));
-      const cancelled = activeCancelled || (runner instanceof IndependentJobRunner && await runner.cancel(job));
-      if (cancelled) this.#timer?.revoke("revoked");
+      const cancelled = runner instanceof IndependentJobRunner && await runner.cancel(job);
       this.#terminal.line(cancelled ? JOB_TEXT.cancelled : JOB_TEXT.notCancelled);
     } else {
       this.#terminal.line((await runner.delete(job)) ? JOB_TEXT.deleted : JOB_TEXT.notDeleted);

@@ -218,7 +218,7 @@ fixed English and uses the same safe-pause local cue path as status and refusal.
 
 ### Production owner approval
 
-The [owner terminal](../typescript-cli.md#installed-timer-in-the-owner-terminal) supplies the
+The [owner terminal](../typescript-cli.md#installed-timer-and-standalone-timer-service) supplies the
 local callback only through its trusted in-process composition. It checks the current session
 and cancellation signal, refuses consumed or overlapping proposals, and
 shares one operation path with typed Timer. The default path asks about discovery, execution
@@ -395,3 +395,11 @@ pauses, overlap assistant audio with fresh speech, clarify missing duration/unit
 real one-minute sandbox Timer for start/status/completion/elapsed cues; package the same flow
 for the Linux bundle. No repository tests changed. Live model patience/timing, physical audio
 and hardware remain NOT VERIFIED.
+
+## Structured intents and truthful playback update (19 December 2026)
+
+The production local proposal path now uses `apps/cli/src/timer/intent.ts` for whole-utterance structured intents over the module contract: framed starts with optional printable titles, status/cancel with optional targets, list, duration/unit clarification, and target clarification (“Which timer?”) with TTL and speech-freshness rejection of stale answers. Direct requests, polite introductions and titled variants are covered by parser and synthetic PTY journeys. Retrospective narrative, quoted/reported speech, negation, overlap, multiple actions, revoked/unapproved capabilities and unavailable verified desktop do not launch; recognised but unavailable tool turns are consumed locally so a model guess is not shown. `LocalCapabilities.suppressAssistant` gates provider assistant audio/text during local action turns (verified with injected premature success speech/audio). Named concurrent timers, targeted status/cancel, ambiguity/stale follow-up, lock/quit cancellation, mute deferral and cue failure are recorded in [local module service](local-module-service.md); physical speech/audio and live model timing remain NOT VERIFIED.
+
+### Intent validation and early replies (19 December 2026)
+
+Structured intent validation now rejects alternative/compound durations, conditions, multi-action tails and unknown title fallback, supports explicit `for <title> for <duration>` and general polite/acknowledgement framing, and keeps ambiguous status target clarification/frozen-ID cancellation. The provider early action gate suppresses assistant transcript and PCM for fresh action candidates (including split, status and failed requests) before local receipts while ordinary chat plays normally; verified with distinguishable synthetic PCM. All new fixed cue clips are present in pack3 (`ec450b03…a4bb`); no clip is missing.

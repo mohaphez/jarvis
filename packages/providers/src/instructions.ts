@@ -44,6 +44,7 @@ export const CLIENT_ACTION_INSTRUCTIONS = [
 
 /** Only this process's hands-free countdown. No request, job identity or result text. */
 export type TimerStatus = { readonly state: "idle" | "pending" | "elapsed" | "unknown" } |
+  { readonly state: "multiple"; readonly count: number } |
   { readonly state: "running"; readonly remainingSeconds: number };
 
 export function timerStatusText(status: TimerStatus): string {
@@ -52,9 +53,15 @@ export function timerStatusText(status: TimerStatus): string {
     case "pending": return "Timer confirmation is pending.";
     case "elapsed": return "The Timer finished.";
     case "unknown": return "Timer status is unconfirmed.";
+    case "multiple":
+      if (Number.isSafeInteger(status.count) && status.count >= 2 && status.count <= 32) {
+        return `${String(status.count)} local timers are running.`;
+      }
+      return "Timer status is unconfirmed.";
     case "running":
       if (Number.isSafeInteger(status.remainingSeconds) && status.remainingSeconds > 0 && status.remainingSeconds <= 86_400) {
-        return `Timer running. About ${String(status.remainingSeconds)} second${status.remainingSeconds === 1 ? "" : "s"} remaining.`;
+        const rounded = Math.round(status.remainingSeconds);
+        return `Timer running. About ${String(rounded)} second${rounded === 1 ? "" : "s"} remaining.`;
       }
       return "Timer status is unconfirmed.";
   }
@@ -76,6 +83,12 @@ export interface LocalCapabilities {
   readonly handsFree?: boolean;
   /** Additional curated local tools; guidance is generated from data, not a branch per tool. */
   readonly tools?: readonly LocalCapabilityTool[];
+  /** True while the trusted host owns a local action turn; provider assistant output is not trusted then. */
+  readonly suppressAssistant?: () => boolean;
+  /** True when an in-progress user transcript is a local action candidate (including splits/failures). */
+  readonly localActionCandidate?: (text: string) => boolean;
+  /** Opaque host turn epoch; a change invalidates provider-side early candidate suppression. */
+  readonly localActionEpoch?: () => number;
   readonly memory?: {
     readonly destination: ProviderDestination;
     readonly previous: string;

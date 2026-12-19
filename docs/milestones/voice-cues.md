@@ -38,7 +38,10 @@ speech phrase for the unit question is the shorter “Which time unit?” that f
 Flite clip bound, with “How long should the timer be?” unchanged. Both the original 151-clip
 manifest (`2283d3751cedd2ffb482a66ecc843de0987a644e7f24993802e88589525f0b8c`) and the
 compatible 153-clip manifest (`d7f164c494e5b94608c80eca5952121e0454c68418076588c0ee373b80831abe`)
-are accepted after digest verification; a missing clip falls back to eSpeak NG or generated tones. Status, start, refusal
+and the compatible 156-clip manifest (`ec450b03fbec358d660dc3daa417ea912d1db12215602394469d14031582a4bb`)
+adding `timer-status`, `timer-cancelled` and `timer-ask-target` are accepted after digest
+verification; a missing clip falls back to eSpeak NG or generated tones. With pack3 those
+three newer cues use pinned clips and need no espeak-ng; no fixed clip is missing after pack3. Status, start, refusal
 and clarification cues normally wait for a safe pause so a hosted reply can finish first;
 in a still-open conversation the owner allows one bounded local fallback after 600 ms when
 no hosted reply has started. If that attempt is refused the terminal reports the fixed
@@ -142,3 +145,9 @@ The installed Timer host supplies authorization, verified receipts, unique notif
 claims, safe-pause routing and synchronous revocation. Audio cannot establish them.
 
 Change cue meanings only at the host transition mapping and [cue pattern table](../../packages/voice/src/cues.ts), then verify both outside wake gating and session metric isolation. A new spoken cue requires a fixed identifier and fallback in that same module, plus permission/privacy review. The next useful evidence is an owner-run physical listening check after integrated offline CLI verification; it requires separate hardware authorization.
+
+## Module event cues (19 December 2026)
+
+Timer 0.3.0 cues now follow authoritative module events rather than host-elapsed job notices. The closed Timer vocabulary adds `timer-ask-target` (“Which timer?”), `timer-cancelled` (“Timer cancelled.”) and `timer-status` (“Here is the timer status.”); when the pinned speech pack lacks a clip, the existing bounded eSpeak/tone fallback is used. Start, status, cancel, clarification and completion each have one local cue attempt at a safe pause with explicit failure output; completion is permitted while resting and deferred across mute until a safe unmuted pause or expiry. No title, ID or module text enters synthesis. Synthetic 60-second PTY evidence and cue-refusal/mute behavior are in [local module service](local-module-service.md); physical audibility remains unverified.
+
+On a recognized action turn, suppressed model frames never enter the shared audio player. This preserves a local cue already playing. A synthetic overlapping reply produced no model frames at the sink and the start cue remained audible in the PCM trace.

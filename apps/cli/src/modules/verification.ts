@@ -47,6 +47,21 @@ function required(entries: readonly Rule[], action: VoiceAction): boolean {
     ?? settings.find((entry) => entry.action === null)?.required ?? spec.required;
 }
 
+/** Keep the old digest's rules for rollback. The 0.2 start action was renamed in 0.3. */
+export async function copyTimerVerification(profile: string, oldSha: string): Promise<boolean> {
+  const entries = await load(profile);
+  if (entries === null) return false;
+  const next = [...entries];
+  for (const entry of entries) {
+    if (entry.module !== REVIEWED_TIMER.id || entry.sha256 !== oldSha) continue;
+    const action = entry.action === "start_timer" ? REVIEWED_TIMER.tool : entry.action;
+    if (next.some((existing) => matches(existing, REVIEWED_TIMER) && existing.action === action)) continue;
+    next.push({ ...entry, action, sha256: REVIEWED_TIMER.sha256 });
+  }
+  if (next.length === entries.length) return true;
+  return rules.safeParse(next).success && (await writePreferenceFile(profile, "verification", JSON.stringify(next))).ok;
+}
+
 export async function verificationPolicy(profile: string): Promise<Readonly<Record<VoiceAction, boolean>> | null> {
   const entries = await load(profile);
   if (entries === null) return null;

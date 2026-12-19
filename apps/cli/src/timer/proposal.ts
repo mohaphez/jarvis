@@ -32,7 +32,7 @@ export const TIMER_ANSWER_TTL_MS = 15_000;
  * Map common STT curly apostrophes and double quotes to ASCII before the printable-ASCII bound.
  * Other non-ASCII text remains unsupported here (translated forms stay in spoken-action).
  */
-function canonicalText(input: unknown): string | null {
+export function timerCanonicalText(input: unknown): string | null {
   if (typeof input !== "string" || input.length === 0 || input.length > 256) return null;
   const normalized = input
     .replace(/[’‘ʼ′]/gu, "'")
@@ -41,8 +41,8 @@ function canonicalText(input: unknown): string | null {
 }
 
 /** Lowercase printable ASCII with punctuation collapsed to single spaces. */
-function loose(input: unknown): string | null {
-  const canonical = canonicalText(input);
+export function timerLooseText(input: unknown): string | null {
+  const canonical = timerCanonicalText(input);
   if (canonical === null) return null;
   return canonical.trim().toLowerCase().replace(/[.,!?;:]+/g, " ").replace(/\s+/g, " ").trim();
 }
@@ -66,6 +66,8 @@ const LEADING_FILLERS: readonly RegExp[] = [
   /^jarvis(?: |$)/u,
   /^(?:i'?m|i am) (?:good|fine|okay|ok|well|done)(?: |$)/u,
   /^(?:okay|ok|alright|all right|so|well|hi|hello|hey|um|uh|thanks|thank you|great|sure|yes|yeah)(?: |$)/u,
+  /^(?:nice(?: one| job| work)?|good(?: one| job| work)?|great|perfect|awesome|excellent|cool|wonderful|brilliant|lovely|good job|well done)(?: |$)/u,
+  /^(?:that was great|that's great|that is great|that was nice|that's nice|that is nice|you're great|appreciate it|cheers)(?: |$)/u,
 ];
 
 /** Politeness and answer corrections, none of which by itself proves Timer request intent. */
@@ -111,7 +113,7 @@ function stripArticle(text: string): string {
   return rest;
 }
 
-interface Framed {
+export interface TimerFraming {
   readonly text: string;
   readonly intent: boolean;
   /** A direct polite request wrapper such as "I want to ask you to" was consumed. */
@@ -119,7 +121,7 @@ interface Framed {
 }
 
 /** Remove conversational framing while recording whether a genuine request phrase was present. */
-function stripFraming(text: string): Framed {
+export function stripTimerFraming(text: string): TimerFraming {
   let next = stripTrailing(text).trim();
   let intent = false;
   let direct = false;
@@ -149,17 +151,17 @@ function stripFraming(text: string): Framed {
   }
 }
 
-function isReported(text: string): boolean {
+export function timerIsReported(text: string): boolean {
   return /^(?:say|tell (?:me|him|her|them)|ask|repeat|what did .+ say|he said|she said|they said|someone said|i said|if i (?:say|said))(?: |$)/u.test(text);
 }
 
-function isNegative(text: string): boolean {
+export function timerIsNegative(text: string): boolean {
   return /\b(?:don'?t|do not|does not|did not|never|not|no|without|stop|cancel|remove|delete|clear|forget|ignore)\b/u.test(text);
 }
 
 const COMMAND_WORD = /\b(?:set(?:\s+up)?|start|create|make|put on|give me|gimme|get me|need|want|i'd like|i would like)\b/u;
 
-function hasQuote(canonical: string): boolean {
+export function timerHasQuote(canonical: string): boolean {
   return /["`]/u.test(canonical) || /^'|'$/u.test(canonical.trim());
 }
 
@@ -207,25 +209,25 @@ function mapDuration(parsed: ReturnType<typeof parseDurationExpression>): TimerR
  * before any start, clarification or refusal.
  */
 export function classifyTimerRequest(input: unknown): TimerRequest {
-  const canonical = canonicalText(input);
+  const canonical = timerCanonicalText(input);
   if (canonical === null) return { kind: "none" };
   if (isTimerStatusRequest(input)) return { kind: "none" };
-  const raw = loose(canonical);
+  const raw = timerLooseText(canonical);
   if (raw === null) return { kind: "none" };
   if (!/\btimer\b/u.test(raw)) return { kind: "none" };
-  const quoted = hasQuote(canonical);
-  const framed = stripFraming(raw);
-  const intentFramed = quoted ? stripFraming(withoutQuotes(raw)) : framed;
-  const reported = isReported(framed.text);
+  const quoted = timerHasQuote(canonical);
+  const framed = stripTimerFraming(raw);
+  const intentFramed = quoted ? stripTimerFraming(withoutQuotes(raw)) : framed;
+  const reported = timerIsReported(framed.text);
   const commandWord = COMMAND_WORD.test(raw);
   const intent = intentFramed.intent || timerShapeIntent(intentFramed.text);
   if (quoted && (intent || commandWord)) return { kind: "refused", reason: "quoted" };
   if (reported && (intent || commandWord)) return { kind: "refused", reason: "quoted" };
   if (!intent) {
-    if (isNegative(framed.text)) return { kind: "refused", reason: "negated" };
+    if (timerIsNegative(framed.text)) return { kind: "refused", reason: "negated" };
     return { kind: "none" };
   }
-  if (isNegative(framed.text)) return { kind: "refused", reason: "negated" };
+  if (timerIsNegative(framed.text)) return { kind: "refused", reason: "negated" };
   const matches = [...framed.text.matchAll(/\btimer\b/gu)];
   if (matches.length !== 1) return { kind: "refused", reason: "unsupported" };
   const index = matches[0]?.index ?? -1;
@@ -260,12 +262,12 @@ export function resemblesTimerRequest(input: string): boolean {
  * continuation window open for its final words. Complete, refused and unrelated speech are false.
  */
 export function isIncompleteTimerSpeech(input: unknown): boolean {
-  const canonical = canonicalText(input);
+  const canonical = timerCanonicalText(input);
   if (canonical === null) return false;
   if (/[?]\s*$/u.test(canonical)) return false;
   if (isTimerStatusRequest(input)) return false;
-  if (hasQuote(canonical)) return false;
-  const raw = loose(canonical);
+  if (timerHasQuote(canonical)) return false;
+  const raw = timerLooseText(canonical);
   if (raw === null) return false;
   const classification = classifyTimerRequest(input);
   if (classification.kind === "clarify-duration" || classification.kind === "clarify-unit") return true;
@@ -282,7 +284,7 @@ export function isIncompleteTimerSpeech(input: unknown): boolean {
   }
   if (classification.kind === "refused") return false;
 
-  const framedResult = stripFraming(raw);
+  const framedResult = stripTimerFraming(raw);
   const framed = framedResult.text;
   if (framed.length === 0) return framedResult.direct;
   if (/\b(?:set up|set|start|create|make|put on|give me|i need|i want|i'd like)(?: (?:a|an|the))?(?: timer)?$/u.test(raw)) {
@@ -294,16 +296,16 @@ export function isIncompleteTimerSpeech(input: unknown): boolean {
 
 /** Resolve one fresh answer to a pending clarification; unrelated text returns `none`. */
 export function resolveTimerClarification(pending: TimerClarification, input: unknown): TimerClarificationAnswer {
-  const canonical = canonicalText(input);
+  const canonical = timerCanonicalText(input);
   if (canonical === null) return { kind: "none" };
   if (isTimerStatusRequest(input)) return { kind: "none" };
-  if (hasQuote(canonical)) return { kind: "refused", reason: "quoted" };
-  const raw = loose(canonical);
+  if (timerHasQuote(canonical)) return { kind: "refused", reason: "quoted" };
+  const raw = timerLooseText(canonical);
   if (raw === null) return { kind: "none" };
-  if (isReported(raw)) return { kind: "refused", reason: "quoted" };
-  if (isNegative(raw)) return { kind: "refused", reason: "negated" };
+  if (timerIsReported(raw)) return { kind: "refused", reason: "quoted" };
+  if (timerIsNegative(raw)) return { kind: "refused", reason: "negated" };
   if (/\btimer\b/u.test(raw)) return { kind: "none" }; // a fresh whole request, not an answer
-  const framed = stripFraming(raw).text.replace(/^(?:for|of)(?: |$)/u, "").trim();
+  const framed = stripTimerFraming(raw).text.replace(/^(?:for|of)(?: |$)/u, "").trim();
   if (framed.length === 0) return { kind: "none" };
   if (pending.kind === "unit") {
     const unit = /^(?:a |an )?(seconds?|minutes?|hours?)$/u.exec(framed)?.[1];

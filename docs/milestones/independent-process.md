@@ -188,3 +188,7 @@ approval, lock withdrawal and operation-specific evidence checks through this in
 Extend the shared lifecycle when both process and offline behavior change; extend connection
 correlation when the pinned protocol changes. Broader capabilities require a separate
 review of sandbox support and authorization, never a transport-based default.
+
+## Local-actions module service update (19 December 2026)
+
+Timer 0.3.0 moves from the single blocking `start_timer` exchange to a standalone stateful service plus the versioned `jarvis.local-actions/1` MCP contract (`timer.describe/start/list/status/cancel/events/ack`). The module owns stable IDs, optional titles, concurrent timers, alarms and durable events; `start` returns immediately. The engine's shared `LocalActionsSession` (`packages/mcp/src/local-actions.ts`) and sandbox `ReviewedModuleBroker` (`apps/cli/src/modules/broker.ts`) validate all action schemas, the aggregate fingerprint, receipts and notifications, mount a private work directory at `/work`, and reconcile after disconnect. Text Stats 0.2.0 is the second real consumer. The historical single-tool `IndependentMcpTool` library and Timer 0.2.0 artifacts remain for compatibility/rollback; the production pin is Timer 0.3.0. Jarvis-owned state is separate from standalone Timer state and lock/quit cancels only Jarvis-owned pending timers. See [local module service](local-module-service.md) for the working matrix, lifecycle and limitations.

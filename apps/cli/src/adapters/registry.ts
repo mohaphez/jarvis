@@ -10,6 +10,7 @@ export interface ReviewedAdapterPin {
   readonly capability: string;
   readonly server: string;
   readonly tool: string;
+  readonly actions: readonly string[];
   readonly fingerprint: string;
 }
 
@@ -44,12 +45,13 @@ export const REVIEWED_TEXT_STATS: ReviewedInstalledAdapter = Object.freeze({
   ownerGuidance: "Say “Count the words in hello world” or type wordcount <text>.",
   pin: Object.freeze({
     module: "text-stats",
-    version: "0.1.0",
-    sha256: "5a68c591535b95b45d24e6f893cfbd6d044702aafdbdd5e22efcb4480bb4ca98",
+    version: "0.2.0",
+    sha256: "6fbdbf8967657670714b044ccc0ea82a54ba82d2639d56396e5c84ebac5967e7",
     capability: "text-stats",
     server: "text-stats",
-    tool: "analyze_text",
-    fingerprint: "75c8b2c316b14ef58b85db6e96e56dd128f211e25e5a5b10f3576907f8a4329a",
+    tool: "text_stats.analyze",
+    actions: Object.freeze(["text_stats.describe", "text_stats.analyze", "text_stats.status"]),
+    fingerprint: "97ffad7f4129a705fd547651d0be1413d745c647b7572e84ad8efab886604556",
   }),
   inputFields: Object.freeze(["text"]),
   maxResultBytes: 1024,
@@ -116,24 +118,33 @@ function observableRecord(value: unknown, keys: readonly string[]): Record<strin
   return value as Record<string, unknown>;
 }
 
+function receiptResult(structuredContent: unknown): { readonly words: unknown; readonly characters: unknown; readonly accepted: unknown; readonly state: unknown } | null {
+  if (typeof structuredContent !== "object" || structuredContent === null || Array.isArray(structuredContent)) return null;
+  const receipt = structuredContent as Record<string, unknown>;
+  const result = receipt["result"];
+  if (typeof result !== "object" || result === null || Array.isArray(result)) return null;
+  const content = observableRecord(result, ["words", "characters"]);
+  if (content === null) return null;
+  return { words: content["words"], characters: content["characters"], accepted: receipt["accepted"], state: receipt["state"] };
+}
+
 function acceptTextStatsResult(argumentsValue: unknown, structuredContent: unknown, isError: unknown): boolean {
-  if (isError !== false) return false;
-  const args = observableRecord(argumentsValue, ["text"]);
-  const content = observableRecord(structuredContent, ["words", "characters"]);
-  if (args === null || content === null || typeof args["text"] !== "string") return false;
-  const expected = expectedCounts(args["text"]);
+  if (isError !== false || typeof argumentsValue !== "object" || argumentsValue === null || Array.isArray(argumentsValue)) return false;
+  const text = (argumentsValue as Record<string, unknown>)["text"];
+  if (typeof text !== "string") return false;
+  const expected = expectedCounts(text);
   if (expected === null) return false;
-  const words = content["words"];
-  const characters = content["characters"];
-  return Number.isSafeInteger(words) && Number.isSafeInteger(characters) &&
-    words === expected.words && characters === expected.characters;
+  const receipt = receiptResult(structuredContent);
+  if (receipt?.accepted !== true || receipt.state !== "succeeded") return false;
+  return Number.isSafeInteger(receipt.words) && Number.isSafeInteger(receipt.characters) &&
+    receipt.words === expected.words && receipt.characters === expected.characters;
 }
 
 function textStatsResultText(structuredContent: unknown): string | null {
-  const content = observableRecord(structuredContent, ["words", "characters"]);
-  if (content === null) return null;
-  const words = content["words"];
-  const characters = content["characters"];
+  const receipt = receiptResult(structuredContent);
+  if (receipt?.accepted !== true || receipt.state !== "succeeded") return null;
+  const words = receipt.words;
+  const characters = receipt.characters;
   if (typeof words !== "number" || typeof characters !== "number" || !Number.isSafeInteger(words) || !Number.isSafeInteger(characters) ||
       words < 0 || words > MAX_TEXT_CHARS || characters < 0 || characters > MAX_TEXT_CHARS) return null;
   return `Text Stats: ${String(words)} word${words === 1 ? "" : "s"}, ${String(characters)} character${characters === 1 ? "" : "s"}.`;
@@ -151,6 +162,14 @@ export function selectReviewedAdapter(input: unknown): SelectedReviewedAdapter |
     if (fields !== null) return Object.freeze({ adapter, fields });
   }
   return null;
+}
+
+/** Early speech-candidate prefilter for installed adapters, including split/incomplete phrasing. */
+export function resemblesReviewedAdapterSpeech(input: unknown): boolean {
+  if (typeof input !== "string" || input.length === 0 || input.length > 400 || /[\p{Cc}\p{Cf}]/u.test(input)) return false;
+  const trimmed = input.trim().replace(/\s+/gu, " ");
+  return /^(?:(?:hey|okay|ok|please)[,\s]+)*(?:(?:jarvis)[,\s]+)?(?:please\s+)?(?:count(?:\s+(?:the(?:\s+words?(?:\s+in)?)?)?)?|how\s+many(?:\s+(?:words?(?:\s+are(?:\s+in)?)?)?)?)$/iu.test(trimmed) ||
+    SPEECH_PATTERNS.some((pattern) => pattern.test(trimmed));
 }
 
 /** Select one reviewed adapter from a typed owner command; fields are null when arguments are missing/invalid. */

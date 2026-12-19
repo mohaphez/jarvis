@@ -33,7 +33,7 @@ exception policy. Physical lock behavior remains unverified.
 owned profile store path, an absolute staged directory and reviewed artifact pins. The owner
 terminal calls it under the profile lease before voice startup. The installed Linux runtime
 looks for `beta-2/<module>-<version>.jmod` under its installation prefix. The engine pins
-Timer 0.2.0, English Coach 0.1.0 and the optional Text Stats 0.1.0 independently of any
+Timer 0.3.0, English Coach 0.1.0 and the optional Text Stats 0.2.0 independently of any
 catalog. Text Stats is optional: when an older sidecar directory contains only Timer and
 English Coach, guided setup stays quiet about the missing optional package and continues to
 work. No network lookup runs.
@@ -163,3 +163,13 @@ still need their host, tutor and physical distribution evidence.
 ## Extension point
 
 The owner terminal composes `loadCatalog`, `resolveCatalogInstall` and `ModuleStore`. Timer supplies a declared executable and capability; English Coach supplies skill-only guidance. Both use the same external artifact contract, without copying their implementations into the engine. A new artifact format requires coordinated authoring and store changes. A second manifest schema, automatic download, runtime grant or engine-specific module path would violate this design.
+
+## Local module service update (19 December 2026)
+
+Timer 0.3.0 (artifact `f1eafd8d4eb320eb57e723ea99bd12b39fedf4cf026c34f154882e87ad7432b1`, seven `timer.*` actions) and Text Stats 0.2.0 (artifact `6fbdbf8967657670714b044ccc0ea82a54ba82d2639d56396e5c84ebac5967e7`, three `text_stats.*` actions) replace the earlier reviewed pins in the engine. The engine starter setup now stages those exact versions; the old 0.2.0/0.1.0 artifacts and catalogs remain valid rollback inputs. Update clears all approvals and leaves the module disabled; denial or enable-only never approves the new bytes; explicit reapproval is required. Text Stats remains installed/enabled without automatic capability approval. The host inventory checks the complete reviewed action set and aggregate fingerprint for each module. See [local module service](local-module-service.md) and run the portable update/rollback journey described there. Physical audio remains unverified.
+
+### Guided Timer upgrade (19 December 2026)
+
+Guided starter setup now recognises a previously approved active Timer 0.2.0 and offers one exact reviewed upgrade to the staged 0.3.0 artifact: full old/new digests, replacement/enable/fresh capability approval effects, copied Timer verification overrides (old rules retained for rollback), preserved settings and legacy job history, separate standalone state and a retained rollback artifact under the private profile `module-rollback` directory. Skipping keeps bytes unchanged; disabled or revoked Timer grants are never offered/auto-renewed; Text Stats remains optional and separately approved and is left unchanged without extra prompts; Coach is untouched. Text Stats capability disclosure now mentions its private bounded idempotency work directory rather than claiming no file access. Synthetic PTY evidence covered skip, accept-and-use, restart without re-prompt, override preservation, rollback artifact digest and disabled/revoked staying blocked.
+
+The upgrade maps an explicit `start_timer` rule to `timer.start` on the new digest and retains the original rule for rollback. A failed preference save stops the upgrade before the current installation changes. Disposable profiles exercised an explicit verification requirement and a full settings file.

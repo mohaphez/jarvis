@@ -136,12 +136,15 @@ function reviewedAction(
   const capabilityApproved = capabilityId === undefined
     ? true
     : source?.capabilities.some((entry) => entry.capability.id === capabilityId && entry.capability.kind === "local" && entry.approved) === true;
-  const expectedTool = action === "timer"
-    ? { server: REVIEWED_TIMER.id, tool: REVIEWED_TIMER.tool, capability: REVIEWED_TIMER.id }
-    : adapter === undefined ? undefined : { server: adapter.pin.server, tool: adapter.pin.tool, capability: adapter.pin.capability };
+  const expectedTools = action === "timer"
+    ? { server: REVIEWED_TIMER.server, capability: REVIEWED_TIMER.capability, actions: REVIEWED_TIMER.actions }
+    : adapter === undefined ? undefined : { server: adapter.pin.server, capability: adapter.pin.capability, actions: adapter.pin.actions };
   const integrityValid = status === "active" && store !== null && activeSnapshot(store, pin.id) &&
-    (expectedTool === undefined || source?.manifest?.mcpServers.some((server) => server.id === expectedTool.server &&
-      server.tools.length === 1 && server.tools[0]?.name === expectedTool.tool && server.tools[0].capability === expectedTool.capability) === true);
+    (expectedTools === undefined || source?.manifest?.mcpServers.some((server) =>
+      server.id === expectedTools.server &&
+      server.tools.length === expectedTools.actions.length &&
+      expectedTools.actions.every((name) => server.tools.some((tool) => tool.name === name && tool.capability === expectedTools.capability)) &&
+      server.tools.every((tool) => expectedTools.actions.includes(tool.name) && tool.capability === expectedTools.capability)) === true);
   const installedValid = installed && pinned && enabled && capabilityApproved && integrityValid;
   let reason: CapabilityReason = "available";
   if (store === null) reason = "configuration_unreadable";
