@@ -1,6 +1,6 @@
 import { isProxy } from "node:util/types";
 
-import { type MonotonicClock, SESSION_BOUNDS, type Speaker, type Timer, type WorkTicket } from "@jarvis/core";
+import { appendSpeechFragment, type MonotonicClock, SESSION_BOUNDS, type Speaker, type Timer, type WorkTicket } from "@jarvis/core";
 
 export const CLIENT_ACTION_LIMITS = Object.freeze({ inputChars: 4_096, inputFragments: 16, inputAgeMs: 15_000 });
 
@@ -88,7 +88,7 @@ export class ClientActionSession {
     this.#candidateTimed = startMs !== undefined;
     this.#lastUserStart = Math.max(this.#lastUserStart, startMs ?? -1);
     this.#fragments++;
-    this.#input += text;
+    this.#input = appendSpeechFragment(this.#input, text);
   }
 
   propose(sessionId: string, delegationId: string): void {

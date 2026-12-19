@@ -97,8 +97,18 @@ export interface ConversationHostOptions extends VoiceUsageOptions {
   readonly clientAction?: ConversationActionHandler;
   /** Synchronously consume one completed live local turn for trusted owner review only. */
   readonly localProposal?: LocalProposalHandler;
+  /**
+   * Trusted observation for the same completed-turn grammar: return true when the assembled
+   * user text is demonstrably incomplete and should keep a short bounded quiet window open for
+   * the final words. It never supplies text, authority or a completion decision.
+   */
+  readonly incompleteSpeech?: (text: string) => boolean;
+  /** Trusted observation for a plausible local turn rejected because speech overlapped audio. */
+  readonly ambiguousSpeech?: (request: { readonly session: number; readonly input: string }) => void;
   /** Local capability guidance sampled at each connection; no module text or execution authority. */
   readonly localCapabilities?: LocalCapabilities | (() => LocalCapabilities);
+  /** Numeric only: bounded capability stage/failure counters from the trusted owner. No text or payloads. */
+  readonly capabilityDiagnostics?: () => Readonly<Record<string, number>>;
   readonly clock?: MonotonicClock;
 }
 
@@ -167,6 +177,8 @@ export interface ConversationDiagnostics {
     readonly sessionEndHookFaults: number;
     readonly listenerFaults: number;
     readonly voiceFaults: number;
+    readonly turnRejects: Readonly<Record<"closed" | "overlap" | "blocked" | "noSpeech" | "control" | "invalid" | "stale", number>>;
+    readonly capabilities: Readonly<Record<string, number>>;
   };
 }
 
@@ -242,6 +254,12 @@ interface HostSession {
   replyAudio: "none" | "playing" | "drained";
   /** A spoken control is being published and applied. */
   applyingControl: boolean;
+  /** Incremented by each confirmed local speech segment; repeated text in a new segment is fresh. */
+  speechGeneration: number;
+  /** Last accepted user transcript, to ignore an exact provider replay in the same turn. */
+  lastUserTranscript: { readonly text: string; readonly at: number; readonly speechGeneration: number } | undefined;
+  /** Actual assistant audio was audible when this local speech segment began. */
+  assistantOverlap: boolean;
 }
 
 /**
@@ -259,6 +277,9 @@ export class ConversationHost {
   readonly #clock: MonotonicClock;
   readonly #clientAction: ConversationActionHandler | undefined;
   readonly #localProposal: LocalProposalHandler | undefined;
+  readonly #incompleteSpeech: ((text: string) => boolean) | undefined;
+  readonly #ambiguousSpeech: ((request: { readonly session: number; readonly input: string }) => void) | undefined;
+  readonly #capabilityDiagnostics: (() => Readonly<Record<string, number>>) | undefined;
   readonly #liveProviders: boolean;
   readonly #voiceDestination: ProviderDestination | null;
   #startingCoach = false;
@@ -274,6 +295,9 @@ export class ConversationHost {
   readonly #feed = new EventFeed<ConversationEvent>();
   readonly #controlCounters: ControlCounters = emptyControlCounters();
   readonly #waitCounters: WaitCounters = { notices: 0 };
+  readonly #turnRejects: Record<"closed" | "overlap" | "blocked" | "noSpeech" | "control" | "invalid" | "stale", number> = {
+    closed: 0, overlap: 0, blocked: 0, noSpeech: 0, control: 0, invalid: 0, stale: 0,
+  };
   readonly #unsubscribe: () => void;
   #live: HostSession | undefined;
   #endCueSession: number | undefined;
@@ -299,6 +323,18 @@ export class ConversationHost {
       throw new TypeError("localProposal must be a trusted host callback");
     }
     this.#localProposal = options.providers.kind === "live" ? options.localProposal : undefined;
+    if (options.incompleteSpeech !== undefined && typeof options.incompleteSpeech !== "function") {
+      throw new TypeError("incompleteSpeech must be a trusted host callback");
+    }
+    this.#incompleteSpeech = options.providers.kind === "live" ? options.incompleteSpeech : undefined;
+    if (options.ambiguousSpeech !== undefined && typeof options.ambiguousSpeech !== "function") {
+      throw new TypeError("ambiguousSpeech must be a trusted host callback");
+    }
+    this.#ambiguousSpeech = options.providers.kind === "live" ? options.ambiguousSpeech : undefined;
+    if (options.capabilityDiagnostics !== undefined && typeof options.capabilityDiagnostics !== "function") {
+      throw new TypeError("capabilityDiagnostics must be a trusted host callback");
+    }
+    this.#capabilityDiagnostics = options.capabilityDiagnostics;
     this.#liveProviders = options.providers.kind === "live";
     this.#voiceDestination = destinationOf(profile.value, "voice");
     this.#diagnosticsEnabled = profile.value.diagnostics.enabled;
@@ -538,9 +574,11 @@ export class ConversationHost {
    * The caller claims once and validates opt-in, expiry and privacy before calling, then
    * aborts authority synchronously on lock or revocation. `true` never proves delivery.
    */
-  timerAlert(authority: AbortSignal, cue: TimerCue = "timer-expired"): boolean {
+  timerAlert(authority: AbortSignal, cue: TimerCue = "timer-expired", localFallback = false): boolean {
     const pause = this.pause();
-    return pause.safe && (cue === "timer-expired" || cue === "timer-complete" || pause.conversation !== null) &&
+    const allowed = pause.safe || (localFallback && pause.conversation !== null &&
+      (pause.kind === "unanswered" || pause.kind === "waiting" || pause.kind === "silent" || pause.kind === "cancelled"));
+    return allowed && (cue === "timer-expired" || cue === "timer-complete" || pause.conversation !== null) &&
       (this.#localVoice?.timerAlert?.(authority, cue) ?? false);
   }
 
@@ -585,8 +623,30 @@ export class ConversationHost {
         sessionEndHookFaults: this.#hookFaults,
         listenerFaults: this.#listenerFaults,
         voiceFaults: this.#voiceFaults,
+        turnRejects: Object.freeze({ ...this.#turnRejects }),
+        capabilities: this.#capabilityCounters(),
       }),
     });
+  }
+
+  /** Numeric, bounded capability diagnostics only; malformed values are omitted, never text. */
+  #capabilityCounters(): Readonly<Record<string, number>> {
+    if (this.#capabilityDiagnostics === undefined) return Object.freeze({});
+    try {
+      const value: unknown = this.#capabilityDiagnostics();
+      if (typeof value !== "object" || value === null || Array.isArray(value)) return Object.freeze({});
+      const counters: Record<string, number> = {};
+      let count = 0;
+      for (const [name, raw] of Object.entries(value as Record<string, unknown>)) {
+        if (count >= 64 || !/^[A-Za-z]{1,48}$/u.test(name)) continue;
+        if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) continue;
+        counters[name] = Math.floor(raw);
+        count++;
+      }
+      return Object.freeze(counters);
+    } catch {
+      return Object.freeze({});
+    }
   }
 
   /** Synchronous listener. It must return quickly; exceptions are contained and counted. */
@@ -724,7 +784,19 @@ export class ConversationHost {
           this.#localVoice?.cancelCue();
           owner.wait.assistantOutput();
         } else {
-          if (event.text.length > 0) owner.actions?.userActivity();
+          if (event.text.length > 0) {
+            const now = this.#clock.now();
+            const last = owner.lastUserTranscript;
+            const lastAt = last?.at ?? 0;
+            const sameSpeech = last?.speechGeneration === owner.speechGeneration;
+            const duplicateWindow = owner.speechBoundaries ? 800 : 100;
+            if (last?.text === event.text && sameSpeech && now - lastAt < duplicateWindow) {
+              this.#controlCounters.duplicates++;
+              return;
+            }
+            owner.lastUserTranscript = { text: event.text, at: now, speechGeneration: owner.speechGeneration };
+            owner.actions?.userActivity();
+          }
           owner.controls.userText(event.text);
           this.#userTextTurn(owner);
         }
@@ -777,8 +849,16 @@ export class ConversationHost {
       checkInAt: undefined,
       replyAudio: "none",
       applyingControl: false,
+      speechGeneration: 0,
+      assistantOverlap: false,
+      lastUserTranscript: undefined,
       actions: this.#clientAction === undefined && this.#localProposal === undefined ? undefined :
-        new ActionTurn(this.#clock, id, this.#clientAction, this.#localProposal),
+        new ActionTurn(this.#clock, id, this.#clientAction, this.#localProposal, (turn, reason) => {
+          this.#turnRejects[reason]++;
+          if (reason === "overlap" && this.#isCurrent(owner)) {
+            this.#ambiguousSpeech?.({ session: owner.id, input: turn.phrase });
+          }
+        }),
       controls: new PhraseControls(
         this.#clock,
         this.#controlCounters,
@@ -788,6 +868,7 @@ export class ConversationHost {
         (turn) => {
           this.#onTurn(owner, turn);
         },
+        this.#incompleteSpeech,
       ),
       wait: new ReplyWait(this.#clock, this.#waitCounters, (waiting, outcome) => {
         if (waiting || outcome === null) {
@@ -870,13 +951,20 @@ export class ConversationHost {
 
   #onActivity(owner: HostSession, activity: SessionActivity): void {
     switch (activity) {
-      case "user-speech-started":
+      case "user-speech-started": {
+        owner.speechGeneration++;
+        // Inspect actual playback at barge-in before and after opening the turn; ActionTurn's
+        // speechStarted/userActivity may open a new turn and reset its blocked flag.
+        const overlapAtStart = owner.assistantOverlap || this.#engine.snapshot().playbackPending;
         owner.actions?.speechStarted();
+        if (overlapAtStart || this.#engine.snapshot().playbackPending) owner.actions?.overlap();
+        owner.assistantOverlap = false;
         this.#localVoice?.cancelCue();
         owner.controls.speechStarted();
         owner.replyAudio = "none";
         owner.wait.userTurnStarted();
         return;
+      }
       case "user-speech-ended":
         owner.actions?.speechEnded();
         owner.speechBoundaries = true;
@@ -888,6 +976,10 @@ export class ConversationHost {
         this.#localVoice?.cancelCue();
         owner.replyAudio = "playing";
         owner.wait.assistantOutput();
+        return;
+      case "assistant-interrupted":
+        owner.assistantOverlap = true;
+        owner.actions?.overlap();
         return;
       case "assistant-drained":
         owner.replyAudio = "drained";

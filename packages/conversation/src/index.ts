@@ -1,6 +1,8 @@
 export {
   matchControl,
   normalizePhrase,
+  PHRASE_CONTINUATION_MS,
+  type PhraseTurn,
   PHRASE_FRAGMENT_LIMIT,
   PHRASE_GAP_MS,
   PHRASE_LIMIT,

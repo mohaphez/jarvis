@@ -26,6 +26,7 @@ export {
   MAX_MODEL_INPUT_BYTES,
   ModelBudget,
   modelJob,
+  scopeAllows,
   type DestinationConsent,
   type ModelBudgetLimits,
   type ModelJobResult,
@@ -33,6 +34,7 @@ export {
   type ModelReply,
   type ModelRequest,
   type ModelRoute,
+  type ModelScope,
   type ModelTask,
   type ModelWorker,
 } from "./model-job.js";
@@ -65,3 +67,15 @@ export {
   INDEPENDENT_RECONCILE_LIMITS, isReconcilable, type IndependentEvidence, type IndependentEvidenceRequest,
   type IndependentEvidenceSource, type IndependentReconcileOutcome,
 } from "./reconciliation.js";
+export {
+  boundedCapabilityOutput,
+  capabilityStatusFromEntry,
+  validateCapabilityInput,
+  type CapabilityInputField,
+  type CapabilityInputResult,
+  type CapabilityLifetime,
+  type CapabilityOutputResult,
+  type CapabilityReason,
+  type CapabilityState,
+  type CapabilityStatus,
+} from "./capability.js";

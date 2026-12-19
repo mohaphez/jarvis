@@ -29,12 +29,22 @@ The Linux source selects wake sounds independently of the optional conversation 
 ### Revocable Timer pattern
 
 In [hands-free mode](voice-actions.md) the host also accepts `timer-started` for the
-original active conversation at a safe pause, only after correlated start progress.
-Two rising notes introduce “Timer started”. After a saved result, `timer-complete`
-uses the alarm followed by “Timer finished”. A later status question can play
-`timer-elapsed` without the alarm. Remaining time, idle, pending, refusal and unconfirmed
-status use a [closed vocabulary](../../packages/voice/src/timer-phrases.ts).
-Status and start cues require an active session. Completion can also play during standby.
+original active conversation only after correlated start progress. Two rising notes
+introduce “Timer started”. After a saved result, `timer-complete` uses the alarm followed by
+“Timer finished”. A later status question can play `timer-elapsed` without the alarm.
+Remaining time, idle, pending, refusal, clarification questions and unconfirmed status use
+the [closed vocabulary](../../packages/voice/src/timer-phrases.ts); the local clarification
+speech phrase for the unit question is the shorter “Which time unit?” that fits the pinned
+Flite clip bound, with “How long should the timer be?” unchanged. Both the original 151-clip
+manifest (`2283d3751cedd2ffb482a66ecc843de0987a644e7f24993802e88589525f0b8c`) and the
+compatible 153-clip manifest (`d7f164c494e5b94608c80eca5952121e0454c68418076588c0ee373b80831abe`)
+are accepted after digest verification; a missing clip falls back to eSpeak NG or generated tones. Status, start, refusal
+and clarification cues normally wait for a safe pause so a hosted reply can finish first;
+in a still-open conversation the owner allows one bounded local fallback after 600 ms when
+no hosted reply has started. If that attempt is refused the terminal reports the fixed
+status or question and an actionable audio-unavailable line instead of claiming delivery.
+Status and start cues require an active session. Completion can also play during standby
+with the one-time safe-pause claim; completion does not open a provider connection.
 
 For offline speech, build the voice package and run
 `node packaging/linux/timer-speech.mjs OUTPUT_DIRECTORY` with Flite 2.2 and the slt voice.
@@ -105,6 +115,24 @@ Monitoring also found an existing ordinary end-transition limitation: its replay
 released session player's process exits. The same condition reproduced on the preceding code
 without any Timer call. Process lifetime overlap does not establish audible overlap; this
 ordinary transition remains a separate follow-up.
+
+**19 December 2026 synthetic Timer trace with fixed local speech:** a compatible 153-clip
+pack (manifest SHA-256 `d7f164c494e5b94608c80eca5952121e0454c68418076588c0ee373b80831abe`)
+was copied into each disposable `HOME/.local/share/jarvis/timer-speech` and verified by digest
+before playback. Through the production host and CLI owner, one real 60-second sandbox
+countdown produced six accepted sink bursts in this order: a two-frame assistant backchannel,
+79 audible frames for start (the 18-frame rising tone prefix plus the 64-frame clip), 84
+audible frames for running status after idle disconnect (the one-second-later `timer-second-38`
+clip), 83 audible frames for completion while resting (the 30-frame alarm plus the 61-frame
+clip), 66 frames for elapsed status at the next wake, and 71 frames for idle status after
+restart. Start and finish bursts were about 59.5–60.1 seconds apart in the synthetic sink
+measurement; the packaged Linux build matched the source path. The same fixed-clip journey
+proved refusal (85 frames), duration question (98), unit question (58), singular start (79),
+completion (83), elapsed (66) and repeated fresh status (74/66) in the boundary driver, and
+overlap retry/fresh start with 250 ms and 750 ms splits in the overlap driver;
+`Which time unit?` is the fixed speech phrase while the terminal still shows “Seconds,
+minutes, or hours?”. A separate packaged run with no speech pack kept the prior generated
+tone-fallback evidence: six bursts with frame counts 2/15/7/22/7 and 55 audible frames.
 
 **NOT VERIFIED:** actual loudness and phrase quality, physical room reflections, ordinary-install speech availability beyond the configured contract, real wake recognition, provider acknowledgment, billing and live connection behavior. Synthetic sink writes do not establish that a person heard a cue.
 

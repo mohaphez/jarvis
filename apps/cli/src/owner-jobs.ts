@@ -191,7 +191,7 @@ export interface JobsTerminal {
   showPrivate(texts: readonly string[]): DirectWrite;
   /** The conversation host's in-process turn observation, once the host exists. */
   pause(): ConversationPause | undefined;
-  timerAlert?(authority: AbortSignal, cue?: TimerCue): boolean;
+  timerAlert?(authority: AbortSignal, cue?: TimerCue, localFallback?: boolean): boolean;
 }
 
 export interface OwnerJobsOptions {
@@ -273,7 +273,9 @@ export class OwnerJobs {
 
   timerStatus(): TimerStatus { return this.#timer?.voiceStatus() ?? { state: "unknown" }; }
 
-  timerReply(signal: AbortSignal, kind: "status" | "refused"): void {
+  capabilityDiagnostics(): Readonly<Record<string, number>> { return this.#timer?.diagnostics() ?? Object.freeze({}); }
+
+  timerReply(signal: AbortSignal, kind: "status" | "refused" | "ambiguous" | "clarify-duration" | "clarify-unit"): void {
     if (!this.#busy && this.#terminal.disclosable()) this.#timer?.voiceReply(signal, kind);
   }
 

@@ -60,19 +60,56 @@ export function timerStatusText(status: TimerStatus): string {
   }
 }
 
+export interface LocalCapabilityTool {
+  /** Stable reviewed tool id from the trusted host inventory, never module-supplied prose. */
+  readonly id: string;
+  /** Fixed English display label curated by the trusted host. */
+  readonly label: string;
+  readonly lifetime: "independent-job" | "session-skill";
+  readonly available: boolean;
+  readonly reason?: string;
+}
+
 export interface LocalCapabilities {
   readonly timer: boolean;
   readonly coach: boolean;
   readonly handsFree?: boolean;
+  /** Additional curated local tools; guidance is generated from data, not a branch per tool. */
+  readonly tools?: readonly LocalCapabilityTool[];
   readonly memory?: {
     readonly destination: ProviderDestination;
     readonly previous: string;
     readonly takeRecall: () => string | undefined;
+    /** Connection-only snapshot when the owner enabled status sharing for this exact route. */
     readonly timerStatus?: () => TimerStatus;
+    /** Fresh status for one correlated Timer-status question; undefined for unrelated delegations. */
+    readonly timerStatusFor?: (userText: string) => TimerStatus | undefined;
   };
 }
 
 /** Fixed local-only guidance. No provider delegation or module-supplied descriptions. */
+const TOOL_ID = /^[a-z][a-z0-9._-]{0,63}$/u;
+const TOOL_REASON = /^[a-z][a-z0-9_]{0,47}$/u;
+
+function localTools(value: unknown): readonly LocalCapabilityTool[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 32) throw new TypeError("invalid local capability tools");
+  const seen = new Set<string>();
+  return value.map((entry) => {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) throw new TypeError("invalid local capability tools");
+    const record = entry as Record<string, unknown>;
+    const { id, label, lifetime, available, reason } = record;
+    if (typeof id !== "string" || !TOOL_ID.test(id) || seen.has(id) || typeof label !== "string" ||
+        label.length === 0 || label.length > 64 || /[\p{Cc}\p{Cf}]/u.test(label) ||
+        (lifetime !== "independent-job" && lifetime !== "session-skill") || typeof available !== "boolean" ||
+        (reason !== undefined && (typeof reason !== "string" || !TOOL_REASON.test(reason)))) {
+      throw new TypeError("invalid local capability tool");
+    }
+    seen.add(id);
+    return Object.freeze({ id, label, lifetime, available, ...(reason === undefined ? {} : { reason }) });
+  });
+}
+
 export function localConversationInstructions(capabilities: unknown): string {
   if (capabilities === null || typeof capabilities !== "object" ||
       !("timer" in capabilities) || !("coach" in capabilities) ||
@@ -81,25 +118,36 @@ export function localConversationInstructions(capabilities: unknown): string {
     throw new TypeError("local capability flags must be booleans");
   }
   const handsFree = "handsFree" in capabilities && capabilities.handsFree === true;
+  const extraTools = localTools("tools" in capabilities ? capabilities.tools : undefined);
+  const availableTools = extraTools.filter((tool) => tool.available);
+  const unavailableTools = extraTools.filter((tool) => !tool.available);
+  const toolParagraph = extraTools.length === 0 ? undefined : [
+    availableTools.length === 0
+      ? "No additional local tool was available at connection."
+      : `Additional local tools available at connection: ${availableTools.map((tool) => `${tool.label} (${tool.lifetime === "independent-job" ? "independent local job" : "one local session skill"})`).join(", ")}.`,
+    unavailableTools.length === 0 ? "" : `Unavailable local tools: ${unavailableTools.map((tool) => tool.label).join(", ")}. Do not offer them or claim their effects.`,
+    "The local app routes recognized requests, owns verification, dispatch, progress and settlement, and speaks or shows truthful outcomes. For these tools never invent arguments, claim an effect ran, promise a confirmation or suggest a workaround; ask the speaker to give the missing detail naturally or state the refusal briefly.",
+  ].filter(Boolean).join(" ");
   return [
     CONVERSATION_STYLE,
     CONVERSATION_CONTEXT,
-    "You speak for Jarvis. The local app handles Timer and Coach. Delegation can only read information, never dispatch actions. Do not browse or read accounts. Do not claim memories beyond the context explicitly supplied.",
+    "You speak for Jarvis. The local app handles Timer and Coach plus any listed local tools. Delegation can only read information, never dispatch actions. Do not browse or read accounts. Do not claim memories beyond the context explicitly supplied.",
     "This is ordinary conversation, including language help, unless the fixed selected-session instructions below explicitly select English Coach. Never imply that ordinary tutoring has selected an installed lesson.",
     capabilities.timer
-      ? "Timer was available at connection. It needs one complete command with a duration from 1 second to 24 hours. During timer setup, if the speaker gives only a duration or says yes, ask them to say the whole request, such as ‘Set a timer for one minute’. Never ask for just an amount or unit."
+      ? "Timer was available at connection. The local app recognizes whole spoken Timer requests from 1 second to 24 hours, including natural English with fillers, article-free or duration-first forms, and may ask one short follow-up for a missing duration or unit. Do not tell the speaker to repeat a whole request because they paused."
       : "Timer was unavailable at connection. Do not offer to start one or tell the speaker to listen for a start sound.",
-    "A request, an earlier assistant reply and elapsed time prove nothing about execution. Never guess a start, finish, missed sound or remaining time. Never suggest a duplicate. Without live status, say briefly that you cannot check. The local app can announce hands-free status after your reply.",
+    "A request, an earlier assistant reply and elapsed time prove nothing about execution. Never guess a start, finish, missed sound or remaining time. Never suggest a duplicate. Never confirm that a Timer started, never say it is running or set, and never tell the speaker to listen for a confirmation sound; the local app speaks verified outcomes itself. Without live status, say briefly that you cannot check.",
     capabilities.coach
       ? "English Coach is installed. If asked whether you have that skill, say yes and suggest saying ‘Start English Coach’. Ordinary English practice alone does not select the module."
       : "English Coach was unavailable at connection. Ordinary language questions remain normal conversation.",
-    !capabilities.timer && !capabilities.coach
+    toolParagraph,
+    !capabilities.timer && !capabilities.coach && extraTools.length === 0
       ? "Local actions were unavailable at connection. For a Timer or Coach request, say briefly that the action is unavailable and nothing was queued. Never suggest a phone, counting aloud or another workaround."
       : handsFree
-        ? "Hands-free mode is on for available modules only. Never ask for approval. For a complete request to an available Timer say only ‘Listen for the local confirmation.’ Never say you are starting or have set a timer. The local app speaks the verified outcome. For a supported Coach switch, wait for the new conversation."
+        ? "Hands-free mode is on for available modules only. Never ask for approval. For a Timer request, do not announce or confirm it and do not tell the speaker to hear a confirmation; the local app asks a short follow-up when needed and speaks the verified outcome itself. Keep any reply very short or stay silent so the local cue is not talked over. For a supported Coach switch, wait for the new conversation."
         : "A spoken request only proposes an action. The owner must approve it in the terminal with the displayed code. If no prompt appeared, there is nothing to approve.",
     "You cannot see the desktop or any prompt. Never ask the speaker to lock or unlock the screen, claim you are checking it, invent a review screen or claim you forwarded a request. Spoken agreement cannot grant permission. Never claim success or a selected lesson without the corresponding trusted host outcome.",
-  ].join(" ");
+  ].filter((entry): entry is string => entry !== undefined).join(" ");
 }
 
 export function withConversationMemory(instructions: string, previous: string): string {

@@ -111,8 +111,12 @@ completion. A withdrawn provider response stays withdrawn even if the independen
 succeeds. The existing single [`JobNotices`](../../apps/cli/src/job-notices.ts) listener observes
 bounded metadata and filters to that exact job. The runner owns eligibility and its durable
 one-time claim; `ConversationHost.timerAlert` is called only inside a permitted generic
-emission, using revocable operation authority. No result text is read for automatic delivery.
-Busy, suppressed, uncertain and failed output never proves playback and is never retried.
+emission, using revocable operation authority. The host accepts an explicit trusted
+`localFallback` option only for bounded hands-free status, refusal, clarification and start
+cues after the owner's 600 ms wait; completion keeps the ordinary safe-pause rule. No result
+text is read for automatic delivery. A refused start or completion cue reports a fixed
+terminal line, never delivery. Busy, suppressed, uncertain and failed output never proves
+playback and is never retried.
 
 A fresh safe pause must belong to the originating conversation, or to no conversation with
 this operation's explicit offline permission. Only a hands-free Timer uses `RUN_NOTICE`
@@ -127,6 +131,14 @@ confirmations for content or mutation. History after module removal starts no sa
 no credential and offers no replay. Active Timer history uses that Timer's runner. Both paths
 use the same checkpoint and exclusive writer, with synchronous invalidation and awaited stop
 before handoff. Timer has no reconciliation service; unknown outcomes block new work.
+
+## Host capability inventory and shared adapter contract
+
+Checked 19 December 2026 with synthetic local inputs. [`buildCapabilityInventory`](../../apps/cli/src/capabilities.ts) is the single host view used for run guidance, help and model capability flags. Each entry carries separate install, enable, reviewed pin, capability approval, integrity, per-action verification requirement, current desktop allowance, provider-route, hands-free run mode and provider-status-sharing fields, with one explicit reason (`not_installed`, `pin_mismatch`, `disabled`, `damaged`, `incompatible`, `capability_not_approved`, `integrity_unavailable`, `desktop_verification_required`, `desktop_locked`, `desktop_unavailable`, `provider_unavailable`, `no_production_route` or `configuration_unreadable`). Generic installed modules are listed without sending their descriptions to a model. Timer keeps its hands-free default without a verified login session; a lock still withdraws authority; Coach keeps its verified-desktop session-skill rule.
+
+`@jarvis/agents` exports `validateCapabilityInput`, `boundedCapabilityOutput` and `capabilityStatusFromEntry` plus named capability lifetime/state/reason types. Two concrete consumers demonstrate the shared path: Timer 0.2.0 through the real sandbox adapter and the existing offline read-only page example through its in-memory peer. Both used the same `IndependentJobRunner`, durable approval, typed fixed inputs, bounded result and status mapping in a disposable profile; no repository test files were added. `LocalCapabilities.tools` gives curated additional-tool entries to the provider, which emits one generic guidance paragraph rather than a new hard-coded branch per tool; schema/format errors fail closed and raw module text never enters guidance.
+
+Numeric diagnostics are exposed at `host.capabilities`: `requests`, `clarifications`, `dispatches`, `starts`, `settled`, `cancelled`, `failures`, `refusals`, `deliveryAttempts`, `deliveryAccepted`, `deliveryRefused`, `lastStage` (0 none, 1 request, 2 preparing, 3 approved, 4 dispatch granted, 5 verified start, 6 settled, 7 delivery) and `lastRefusal` (0 none, 1 installation, 2 policy, 3 busy, 4 preparation/claim, 5 approval, 6 settlement, 7 delivery), plus `timerClarificationsAsked`/`timerClarificationAnswers` and owner proposal routing counters `localProposalTurns`, `localProposalStale`, `localProposalUndisclosable`, `localProposalStatus`, `localProposalTimer`, `localProposalClarify`, `localProposalOther`, `localProposalAmbiguous`. The conversation host also exposes `host.turnRejects` with separate numeric counts for `closed`, `overlap`, `blocked`, `noSpeech`, `control`, `invalid` and `stale` completed-turn rejections, so a missing local proposal can be attributed without transcript text. The conversation host keeps only 64 safe letter-only keys (`A-Za-z`, 1–48 characters) with finite non-negative numbers; text, negative values and malformed keys are dropped. These counters never carry transcripts, arguments, identifiers, paths or result text.
 
 ## History without an execution source
 
@@ -539,10 +551,24 @@ offline example is the first caller. Preparation copies only the chosen inputs. 
 origins list is limited to one to eight entries, matching the [SDK manifest](../../packages/sdk/src/manifest.ts).
 It adds no I/O, timer or registry. The runner and executor still enforce limits and grants.
 
+**Scoped agent delegation (19 December 2026).** `ModelTask.scope` may carry an explicit
+normalized absolute `workspace` (no trailing separator, controls or `..`) and 1–16 unique
+`allowedOperations` ids. Validation is strict with no ambient or inherited scope; the frozen
+scope reaches only the configured worker in `ModelRequest.scope`. `scopeAllows(scope,
+operation, targetPath?)` provides the lexical operation allowlist and workspace containment
+boundary for the adapter; the real worker must enforce it at its own filesystem/process
+boundary. A disposable local peer verified exact destination/provider/model preservation,
+scope/context/instruction bounds, one charged handoff, progress stage, cancellation aborting
+the worker signal, thrown-peer failure, exhausted budget and 12 refusal/malformed-scope cases.
+No real paid agent or external route was used. Production CLI selection of a configured
+supported agent remains unexposed.
+
 Extension point: a conversation host maps an allowed provider tool call, or its own decision,
 to `SessionJobChoice` and passes the session's shared budget. Choosing a tool automatically,
 falling back after a failed tool, paid independent work or currency limits each need a new
-decision.
+decision. Selecting a configured agent route/objective/workspace/operations through a
+trusted CLI or desktop owner is the next consumer of `ModelTask.scope`; do not add a second
+job runner or bypass consent/budget.
 
 ## Implemented local checkpoint interface
 

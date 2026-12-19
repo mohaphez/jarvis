@@ -15,7 +15,12 @@ allows access. Setup explains the separate [hands-free launch](../typescript-cli
 Neither setup nor the Settings standby choice enables hands-free actions.
 
 This is the terminal portion of [M6](../DEFINITION_OF_DONE.md#m6-desktop), not completion of
-that gate. Home also opens the [Conversations menu](reviewed-memory.md#conversation-archive).
+that gate. Home and Settings both open the [Conversations menu](reviewed-memory.md#conversation-archive)
+(sharing, local archive and deletion), while Settings also opens Modules (including
+per-action verification), Memory (reviewed vault), voice limits, diagnostics, keys, audio and
+wake options. A desktop tray, login-startup opt-in, notification preferences and a system
+tray pause/emergency-stop control remain unimplemented; the terminal `mute`, `stop`,
+`shutdown`, urgent commands and control socket remain the current pause/stop path.
 On 18 December 2026 a disposable terminal exercised its direct command for opt-in,
 search, thread display, deletion and sharing withdrawal. Settings can request wake options and limits
 for one reviewed run during the current menu visit. Conversation can use languages the selected model actually

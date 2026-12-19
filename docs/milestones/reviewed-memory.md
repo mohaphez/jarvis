@@ -28,6 +28,19 @@ delegation can consume a fresh local search result once, within five seconds, up
 including its label. No tool authority flows from saved text. A missed delegation can leave
 an older lookup visible only in the terminal until the next wake.
 
+On 19 December 2026 topic retrieval gained a small fixed local synonym map (for example
+countdown/timer, lesson/learning/coach, reminder/schedule/planning, project/software/development,
+preference/setting). Each search runs one grouped FTS5 `MATCH` with one fixed semantic for
+every offset and page size: a single term requires its alias group (AND), while a multi-term
+query matches any alias group (OR) ranked by relevance. There is no page-dependent switch
+between AND and OR, so pagination cannot duplicate or introduce unrelated fallback entries.
+No embedding, model or network call is involved. Search by date plus topic, thread
+continuation, route isolation, local outcome provenance, deletion and pagination were verified
+in a disposable profile: 12 matching rows plus 3 unrelated rows returned pages
+`[5,5,2]` with 12 unique records and 0 unrelated records, and prepared-statement counts were
+`1` at both 5 and 50 rows for single-term and multi-term queries. The reviewed vault remains
+separate and still owns explicit correction/forget.
+
 The optional `shareTimerStatus` preference adds [hands-free Timer status](voice-actions.md#hands-free-timer-status)
 for the same approved destination. Turning off saving or spoken recall clears this choice.
 It does not scan archived requests to estimate a running countdown.

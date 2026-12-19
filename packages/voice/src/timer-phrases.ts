@@ -7,6 +7,8 @@ export const timerPhrases = new Map<string, string>([
   ["timer-pending", "Timer pending."],
   ["timer-unknown", "Timer not confirmed."],
   ["timer-refused", "Timer not started."],
+  ["timer-ask-duration", "How long should the timer be?"],
+  ["timer-ask-unit", "Which time unit?"],
 ]);
 for (const [unit, maximum] of [["second", 60], ["minute", 60], ["hour", 24]] as const) {
   for (let count = 1; count <= maximum; count++) {
@@ -16,7 +18,8 @@ for (const [unit, maximum] of [["second", 60], ["minute", 60], ["hour", 24]] as 
 }
 
 export type TimerCue = "timer-started" | "timer-expired" | "timer-complete" | "timer-elapsed" | "timer-idle" |
-  "timer-pending" | "timer-unknown" | "timer-refused" | `timer-${"second" | "minute" | "hour"}-${number}`;
+  "timer-pending" | "timer-unknown" | "timer-refused" | "timer-ask-duration" | "timer-ask-unit" |
+  `timer-${"second" | "minute" | "hour"}-${number}`;
 
 export function remainingCue(seconds: number): TimerCue {
   if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 86_400) return "timer-unknown";

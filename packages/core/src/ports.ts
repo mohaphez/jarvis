@@ -30,12 +30,15 @@ export interface AudioFrame {
  *   Once per segment. An adapter that cannot tell where speech ends never reports it; its
  *   sessions then have no typed speech boundary.
  * - `playback-audible`: a non-silent frame was queued for playback.
+ * - `playback-interrupted`: local speech started while audible assistant playback was queued
+ *   or active, before that playback is discarded. Adapters without local interruption never
+ *   send it.
  * - `playback-drained`: queued playback finished or was flushed. It counts as activity only
  *   when it ends audible playback reported earlier; a drain of silent-only or empty queues,
  *   or a repeated drain, changes nothing.
  * Reporting is a cheap in-memory update; adapters may call it once per frame.
  */
-export type ActivitySignal = "speech" | "speech-ended" | "playback-audible" | "playback-drained";
+export type ActivitySignal = "speech" | "speech-ended" | "playback-audible" | "playback-interrupted" | "playback-drained";
 
 /**
  * Who stops assistant audio when the user talks over it.

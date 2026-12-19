@@ -1,89 +1,312 @@
-import { withoutJarvisAddress } from "../spoken-prefix.js";
+import { parseDurationExpression } from "./duration.js";
+import { isTimerStatusRequest } from "./status.js";
 
-const ENGLISH_SMALL = [
-  "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-  "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
-] as const;
-const NUMBERS = new Map<string, number>();
-for (const [index, word] of ENGLISH_SMALL.entries()) NUMBERS.set(word, index + 1);
-for (const [tens, word] of [[20, "twenty"], [30, "thirty"], [40, "forty"], [50, "fifty"], [60, "sixty"], [70, "seventy"], [80, "eighty"], [90, "ninety"]] as const) {
-  NUMBERS.set(word, tens);
-  for (const [index, unit] of ENGLISH_SMALL.slice(0, 9).entries()) {
-    NUMBERS.set(`${word} ${unit}`, tens + index + 1);
-  }
-}
-
-export const TIMER_MAX_SECONDS = 86_400;
-
-function underThousand(text: string): number | null {
-  const small = NUMBERS.get(text);
-  if (small !== undefined) return small;
-  const hundred = /^([a-z]+) hundred(?: (?:and )?(.+))?$/.exec(text);
-  const hundreds = NUMBERS.get(hundred?.[1] ?? "");
-  const rest = hundred?.[2];
-  if (hundreds === undefined || hundreds > 9 || (rest !== undefined && !NUMBERS.has(rest))) return null;
-  return hundreds * 100 + (rest === undefined ? 0 : NUMBERS.get(rest) ?? 0);
-}
-
-function quantity(text: string): number | null {
-  if (/^[1-9][0-9]{0,4}$/.test(text)) return Number(text);
-  const words = text.replace(/(?<=[a-z])-(?=[a-z])/g, " ");
-  const thousands = /^(.+) thousand(?: (.+))?$/.exec(words);
-  if (thousands === null) return underThousand(words);
-  const count = NUMBERS.get(thousands[1] ?? "");
-  const rest = thousands[2] === undefined ? 0 : underThousand(thousands[2]);
-  return count === undefined || rest === null ? null : count * 1000 + rest;
-}
-
-function normalized(input: unknown): string | null {
-  if (typeof input !== "string" || input.length === 0 || input.length > 256 || /[^\x20-\x7e]/.test(input)) return null;
-  return input.trim().replace(/ +/g, " ").toLowerCase();
-}
-
-/** A bounded duration token for both trusted typed input and untrusted voice proposals. */
-export function parseTimerSeconds(input: unknown): string | null {
-  const text = normalized(input);
-  if (text === null) return null;
-  const duration = /^(.+?) (seconds?|minutes?|hours?)$/.exec(text);
-  const amount = quantity(duration?.[1] ?? text);
-  const unit = duration?.[2];
-  const multiplier = unit?.startsWith("hour") ? 3600 : unit?.startsWith("minute") ? 60 : 1;
-  const seconds = amount === null ? 0 : amount * multiplier;
-  return seconds >= 1 && seconds <= TIMER_MAX_SECONDS ? String(seconds) : null;
-}
+export { TIMER_MAX_SECONDS, parseTimerSeconds } from "./duration.js";
 
 export interface TimerProposal {
   readonly seconds: string;
 }
 
-function timerRequest(input: unknown): string | null {
-  const text = normalized(input);
-  if (text === null) return null;
-  const request = text.replace(/[.!?]$/, "").trim().replace(/^(?:hi|hello|great|okay|ok)[,.!]? +/, "");
-  return withoutJarvisAddress(request)
-    .replace(/^(?:please +|(?:could|can|would) you (?:please +)?)/, "")
-    .replace(/,? please$/, "").replace(/ for me$/, "");
+/** Request classification for one bounded English utterance. Data only, never authority. */
+export type TimerRequest =
+  | { readonly kind: "start"; readonly seconds: string }
+  | { readonly kind: "clarify-duration" }
+  | { readonly kind: "clarify-unit"; readonly amount: number }
+  | { readonly kind: "refused"; readonly reason: "negated" | "quoted" | "over_limit" | "unsupported" }
+  | { readonly kind: "none" };
+
+/** A still-open clarification asks for the missing piece once; its answer must be fresh speech. */
+export type TimerClarification =
+  | { readonly kind: "duration" }
+  | { readonly kind: "unit"; readonly amount: number };
+
+export type TimerClarificationAnswer =
+  | { readonly kind: "start"; readonly seconds: string }
+  | { readonly kind: "clarify"; readonly pending: TimerClarification }
+  | { readonly kind: "refused"; readonly reason: "negated" | "quoted" | "over_limit" | "unsupported" }
+  | { readonly kind: "none" };
+
+export const TIMER_ANSWER_TTL_MS = 15_000;
+
+/**
+ * Map common STT curly apostrophes and double quotes to ASCII before the printable-ASCII bound.
+ * Other non-ASCII text remains unsupported here (translated forms stay in spoken-action).
+ */
+function canonicalText(input: unknown): string | null {
+  if (typeof input !== "string" || input.length === 0 || input.length > 256) return null;
+  const normalized = input
+    .replace(/[’‘ʼ′]/gu, "'")
+    .replace(/[“”„‟]/gu, '"');
+  return /[^\x20-\x7e]/u.test(normalized) ? null : normalized;
 }
 
-/** For negative feedback only. Never dispatch from a partial match. */
-export function resemblesTimerRequest(input: string): boolean {
-  return /^(?:set(?: up)?|start) .*\btimer\b/u.test(timerRequest(input) ?? "");
+/** Lowercase printable ASCII with punctuation collapsed to single spaces. */
+function loose(input: unknown): string | null {
+  const canonical = canonicalText(input);
+  if (canonical === null) return null;
+  return canonical.trim().toLowerCase().replace(/[.,!?;:]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
-/** Whole explicit forms only. This returns data, never approval or dispatch authority. */
-export function parseTimerProposal(input: unknown): TimerProposal | null {
-  const whole = timerRequest(input);
-  if (whole === null) return null;
-  const command = /^(?:set(?: up)?|start) (?:(?:a|the) )?(.+)$/.exec(whole)?.[1];
-  let duration: string | undefined;
-  if (command === undefined) {
-    duration = /^timer(?: for)? (.+)$/.exec(whole)?.[1];
-  } else {
-    const compound = /^(.+)[ -](seconds?|minutes?|hours?) timer$/.exec(command);
-    duration = compound?.[1] !== undefined && compound[2] !== undefined
-      ? `${compound[1]} ${compound[2]}`
-      : /^timer for (.+ (?:seconds?|minutes?|hours?))$/.exec(command)?.[1];
+function stripTrailing(text: string): string {
+  let next = text;
+  for (;;) {
+    const stripped = next.replace(/(?:^| )(?:please|now|thanks|thank you|for me)$/u, "").trim();
+    if (stripped === next) return next;
+    next = stripped;
   }
-  const seconds = duration === undefined ? null : parseTimerSeconds(duration);
-  return seconds === null ? null : Object.freeze({ seconds });
+}
+
+const LEADING_FILLERS: readonly RegExp[] = [
+  /^hey jarvis(?: |$)/u,
+  /^jarvis(?: |$)/u,
+  /^(?:i'?m|i am) (?:good|fine|okay|ok|well|done)(?: |$)/u,
+  /^(?:okay|ok|alright|all right|so|well|hi|hello|hey|um|uh|thanks|thank you|great|sure|yes|yeah)(?: |$)/u,
+];
+
+/** Politeness and answer corrections, none of which by itself proves Timer request intent. */
+const LEADING_COURTESY: readonly RegExp[] = [
+  /^please(?: |$)/u,
+  /^(?:(?:could|can|would|will) you)(?: please)?(?: |$)/u,
+  /^(?:actually|make it|set it to|change it to)(?: |$)/u,
+];
+
+/** Request verbs/nouns that express genuine Timer intent. */
+const LEADING_INTENT: readonly RegExp[] = [
+  /^(?:can|could|may) i(?: please)? (?:get|have)(?: |$)/u,
+  /^i(?:'d| would)? (?:like|love|want|need)(?: to)?(?: have| get| set| start| create| make| put| put on| begin)?(?: |$)/u,
+  /^(?:give me|gimme|get me)(?: |$)/u,
+  /^(?:set up|set|start|create|make|put on|put|begin)(?: |$)/u,
+];
+
+const UNIT_WORD = /^(?:seconds?|minutes?|hours?)$/u;
+
+/**
+ * Strip a leading article, except "a"/"an" directly before a duration unit: those are the
+ * quantity one ("a minute timer" is 60 seconds, not a bare missing-amount unit).
+ */
+function stripArticle(text: string): string {
+  const match = /^(a|an|the)(?: |$)/u.exec(text);
+  if (match === null) return text;
+  const rest = text.slice(match[0].length);
+  const first = rest.split(" ")[0] ?? "";
+  if (match[1] !== "the" && UNIT_WORD.test(first)) {
+    return text;
+  }
+  return rest;
+}
+
+interface Framed {
+  readonly text: string;
+  readonly intent: boolean;
+}
+
+/** Remove conversational framing while recording whether a genuine request phrase was present. */
+function stripFraming(text: string): Framed {
+  let next = stripTrailing(text).trim();
+  let intent = false;
+  for (;;) {
+    const before = next;
+    for (const pattern of LEADING_FILLERS) next = next.replace(pattern, "").trim();
+    for (const pattern of LEADING_COURTESY) next = next.replace(pattern, "").trim();
+    for (const pattern of LEADING_INTENT) {
+      const stripped = next.replace(pattern, "").trim();
+      if (stripped !== next) {
+        intent = true;
+        next = stripped;
+      }
+    }
+    next = stripArticle(next).trim();
+    next = stripTrailing(next);
+    if (next === before) return { text: next, intent };
+  }
+}
+
+function isReported(text: string): boolean {
+  return /^(?:say|tell (?:me|him|her|them)|ask|repeat|what did .+ say|he said|she said|they said|someone said|i said|if i (?:say|said))(?: |$)/u.test(text);
+}
+
+function isNegative(text: string): boolean {
+  return /\b(?:don'?t|do not|does not|did not|never|not|no|without|stop|cancel|remove|delete|clear|forget|ignore)\b/u.test(text);
+}
+
+const COMMAND_WORD = /\b(?:set(?:\s+up)?|start|create|make|put on|give me|gimme|get me|need|want|i'd like|i would like)\b/u;
+
+function hasQuote(canonical: string): boolean {
+  return /["`]/u.test(canonical) || /^'|'$/u.test(canonical.trim());
+}
+
+/** Text with quote marks removed only for intent detection on quoted Timer requests. */
+function withoutQuotes(text: string): string {
+  return text.replace(/["`]/gu, "").replace(/^'+|'+$/gu, "").trim();
+}
+
+/** True when a framed phrase has a Timer command shape even without an explicit request verb. */
+function timerShapeIntent(framed: string): boolean {
+  if (/^timer\b/u.test(framed)) {
+    const rest = framed.slice("timer".length).trim();
+    if (rest.length === 0) return false;
+    return !/^(?:status|is|are|was|how|what|when|where|why|who)\b/u.test(rest);
+  }
+  if (/\btimer$/u.test(framed)) {
+    const before = framed.slice(0, framed.length - "timer".length).trim();
+    if (before.length === 0) return false;
+    const parsed = parseDurationExpression(before);
+    return parsed.kind === "seconds" || parsed.kind === "missing-unit" || parsed.kind === "over-limit";
+  }
+  return false;
+}
+
+function mapDuration(parsed: ReturnType<typeof parseDurationExpression>): TimerRequest {
+  switch (parsed.kind) {
+    case "seconds":
+      return { kind: "start", seconds: parsed.seconds };
+    case "missing-unit":
+      return { kind: "clarify-unit", amount: parsed.amount };
+    case "missing-duration":
+      return { kind: "clarify-duration" };
+    case "over-limit":
+      return { kind: "refused", reason: "over_limit" };
+    case "invalid":
+      return { kind: "refused", reason: "unsupported" };
+  }
+}
+
+/**
+ * Classify one bounded English phrase as a complete Timer start, a bounded clarification request,
+ * a refusal, or unrelated speech. This returns data only, never approval or dispatch authority.
+ * Status questions are recognized separately and never classify as starts. Ordinary questions
+ * or statements that merely mention a timer stay `none`; genuine request intent is required
+ * before any start, clarification or refusal.
+ */
+export function classifyTimerRequest(input: unknown): TimerRequest {
+  const canonical = canonicalText(input);
+  if (canonical === null) return { kind: "none" };
+  if (isTimerStatusRequest(input)) return { kind: "none" };
+  const raw = loose(canonical);
+  if (raw === null) return { kind: "none" };
+  if (!/\btimer\b/u.test(raw)) return { kind: "none" };
+  const quoted = hasQuote(canonical);
+  const framed = stripFraming(raw);
+  const intentFramed = quoted ? stripFraming(withoutQuotes(raw)) : framed;
+  const reported = isReported(framed.text);
+  const commandWord = COMMAND_WORD.test(raw);
+  const intent = intentFramed.intent || timerShapeIntent(intentFramed.text);
+  if (quoted && (intent || commandWord)) return { kind: "refused", reason: "quoted" };
+  if (reported && (intent || commandWord)) return { kind: "refused", reason: "quoted" };
+  if (!intent) {
+    if (isNegative(framed.text)) return { kind: "refused", reason: "negated" };
+    return { kind: "none" };
+  }
+  if (isNegative(framed.text)) return { kind: "refused", reason: "negated" };
+  const matches = [...framed.text.matchAll(/\btimer\b/gu)];
+  if (matches.length !== 1) return { kind: "refused", reason: "unsupported" };
+  const index = matches[0]?.index ?? -1;
+  let before = framed.text.slice(0, index).trim();
+  let after = framed.text.slice(index + "timer".length).trim();
+  before = stripArticle(before).trim();
+  if (before.length === 0) {
+    const hadFor = /^(?:for|of|to)(?: |$)/u.test(after);
+    after = after.replace(/^(?:for|of|to)(?: |$)/u, "").trim();
+    if (after.length === 0) return { kind: "clarify-duration" };
+    const parsed = parseDurationExpression(after);
+    // Preserve the established typed/spoken short form "timer 30" as seconds; a natural
+    // "timer for 30" missing its unit still asks which unit.
+    if (!hadFor && parsed.kind === "missing-unit") {
+      return { kind: "start", seconds: String(parsed.amount) };
+    }
+    return mapDuration(parsed);
+  }
+  if (after.length > 0) return { kind: "refused", reason: "unsupported" };
+  before = stripArticle(before).trim();
+  if (before.length === 0) return { kind: "clarify-duration" };
+  return mapDuration(parseDurationExpression(before));
+}
+
+/** For feedback only. Never dispatch from a partial match. */
+export function resemblesTimerRequest(input: string): boolean {
+  return classifyTimerRequest(input).kind !== "none";
+}
+
+/**
+ * True when the text is demonstrably an unfinished Timer utterance that should keep a bounded
+ * continuation window open for its final words. Complete, refused and unrelated speech are false.
+ */
+export function isIncompleteTimerSpeech(input: unknown): boolean {
+  const canonical = canonicalText(input);
+  if (canonical === null) return false;
+  if (/[?]\s*$/u.test(canonical)) return false;
+  if (isTimerStatusRequest(input)) return false;
+  if (hasQuote(canonical)) return false;
+  const raw = loose(canonical);
+  if (raw === null) return false;
+  const classification = classifyTimerRequest(input);
+  if (classification.kind === "clarify-duration" || classification.kind === "clarify-unit") return true;
+  if (classification.kind === "start") return false;
+  if (classification.kind === "refused" && classification.reason !== "unsupported") return false;
+
+  // Duration words before the word "timer" or an unfinished compound unit after it.
+  if (/\btimer\b/u.test(raw)) {
+    if (/\b(?:seconds?|minutes?|hours?)\s+(?:and\s+)?(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)$/u.test(raw)) {
+      return true;
+    }
+    if (/\b(?:and|plus)$/u.test(raw)) return true;
+    return false;
+  }
+  if (classification.kind === "refused") return false;
+
+  const framed = stripFraming(raw).text;
+  if (framed.length === 0) return false;
+  if (/\b(?:set up|set|start|create|make|put on|give me|i need|i want|i'd like)(?: (?:a|an|the))?(?: timer)?$/u.test(raw)) {
+    return true;
+  }
+  const parsed = parseDurationExpression(framed);
+  return parsed.kind === "seconds" || parsed.kind === "missing-unit";
+}
+
+/** Resolve one fresh answer to a pending clarification; unrelated text returns `none`. */
+export function resolveTimerClarification(pending: TimerClarification, input: unknown): TimerClarificationAnswer {
+  const canonical = canonicalText(input);
+  if (canonical === null) return { kind: "none" };
+  if (isTimerStatusRequest(input)) return { kind: "none" };
+  if (hasQuote(canonical)) return { kind: "refused", reason: "quoted" };
+  const raw = loose(canonical);
+  if (raw === null) return { kind: "none" };
+  if (isReported(raw)) return { kind: "refused", reason: "quoted" };
+  if (isNegative(raw)) return { kind: "refused", reason: "negated" };
+  if (/\btimer\b/u.test(raw)) return { kind: "none" }; // a fresh whole request, not an answer
+  const framed = stripFraming(raw).text.replace(/^(?:for|of)(?: |$)/u, "").trim();
+  if (framed.length === 0) return { kind: "none" };
+  if (pending.kind === "unit") {
+    const unit = /^(?:a |an )?(seconds?|minutes?|hours?)$/u.exec(framed)?.[1];
+    if (unit !== undefined) {
+      const multiplier = unit.startsWith("hour") ? 3600 : unit.startsWith("minute") ? 60 : 1;
+      const seconds = pending.amount * multiplier;
+      if (seconds >= 1 && seconds <= 86_400) return { kind: "start", seconds: String(seconds) };
+      return { kind: "refused", reason: "over_limit" };
+    }
+  }
+  const parsed = parseDurationExpression(framed);
+  switch (parsed.kind) {
+    case "seconds":
+      return { kind: "start", seconds: parsed.seconds };
+    case "missing-unit":
+      return { kind: "clarify", pending: { kind: "unit", amount: parsed.amount } };
+    case "missing-duration":
+      return { kind: "none" };
+    case "over-limit":
+      return { kind: "refused", reason: "over_limit" };
+    case "invalid": {
+      const durationWords = /\b(?:\d+|seconds?|minutes?|hours?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)\b/u;
+      return durationWords.test(framed) ? { kind: "refused", reason: "unsupported" } : { kind: "none" };
+    }
+  }
+}
+
+/**
+ * Whole explicit forms only, with optional wake/filler framing, either word order and
+ * article-free duration units. Returns data, never approval or dispatch authority.
+ */
+export function parseTimerProposal(input: unknown): TimerProposal | null {
+  const result = classifyTimerRequest(input);
+  return result.kind === "start" ? Object.freeze({ seconds: result.seconds }) : null;
 }

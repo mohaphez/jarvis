@@ -1,22 +1,16 @@
 import { parseTimerProposal, type TimerProposal } from "./timer/proposal.js";
-import { withoutJarvisAddress } from "./spoken-prefix.js";
 
-const TIMER_QUESTIONS = [
-  /^(?:what(?:['’]s| is)? )?(?:timer(?:['’]s)? status|status of timer)(?: is)?$/u,
-  /^how (?:much time|long)(?: is|['’]s)? (?:left|remaining)(?: (?:on|for) timer)?$/u,
-  /^how much time (?:do (?:we|i) have|does timer have) left(?: on timer)?$/u,
-  /^(?:is|has|did) timer (?:still running|running|done|finished|finish|expired|go off|start|started)$/u,
-  /^(?:timer (?:remaining|time left)|how is timer doing)$/u,
-];
-
-/** Read-only. A status question can never double as a start request. */
-export function isSpokenTimerStatus(input: string): boolean {
-  if (input.length > 256 || /[\p{Cc}\p{Cf}]/u.test(input)) return false;
-  const question = withoutJarvisAddress(input.trim().toLowerCase().replace(/ +/gu, " "))
-    .replace(/[.!?]$/u, "").replace(/^(?:(?:could|can|would) you )?(?:please )?(?:tell me |check )?/u, "")
-    .replace(/,? please$/u, "").replace(/\b(?:our|my|the|that|this) timer\b/u, "timer");
-  return TIMER_QUESTIONS.some((pattern) => pattern.test(question));
-}
+export { TIMER_MAX_SECONDS, parseTimerSeconds } from "./timer/duration.js";
+export {
+  classifyTimerRequest,
+  isIncompleteTimerSpeech,
+  resolveTimerClarification,
+  TIMER_ANSWER_TTL_MS,
+  type TimerClarification,
+  type TimerProposal,
+  type TimerRequest,
+} from "./timer/proposal.js";
+export { isTimerStatusRequest as isSpokenTimerStatus } from "./timer/status.js";
 
 const LOCAL_TIMER_FORMS: readonly RegExp[] = [
   /^(?:pon|inicia) un temporizador de ([1-9][0-9]{0,4}) segundos?$/u,

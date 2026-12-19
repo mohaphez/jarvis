@@ -1,4 +1,5 @@
 export { AUDIO_FORMAT, SESSION_BOUNDS } from "./bounds.js";
+export { appendSpeechFragment } from "./speech-text.js";
 export { systemClock, type MonotonicClock, type Timer } from "./clock.js";
 export { CHECK_IN_LEAD_MS } from "./idle.js";
 export {

@@ -104,7 +104,8 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
         item("model", "chooseModel", "modelsHelp"), item("key", "key", "keyHelp"),
         item("diagnostics", "diagnostics", "diagnosticsHelp"), item("audio", "audio", "audioHelp"),
         item("wake", "wake", "wakeHelp"), item("access", "access", "accessHelp"),
-        item("limits", "limits", "limitsHelp"), item("help", "help", "helpText"), item("modules", "modules", "modulesHelp"),
+        item("limits", "limits", "limitsHelp"), item("conversations", "conversations", "conversationsHelp"),
+        item("help", "help", "helpText"), item("modules", "modules", "modulesHelp"),
       ]);
       switch (choice) {
         case undefined: return 0;
@@ -145,6 +146,10 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
           break;
         case "limits":
           await run.limits();
+          break;
+        case "conversations":
+          if (await ports.stdin().fresh()) await dispatch(["conversations"], ports);
+          else say(copy.cancelled);
           break;
         case "help": say(copy.helpText); break;
         case "modules": await dispatch(["modules"], ports); break;

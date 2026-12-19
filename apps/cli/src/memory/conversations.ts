@@ -1,6 +1,7 @@
 import { destinationOf, sameDestination, voiceDestination, type ProviderDestination } from "@jarvis/configuration";
 import { readPreferenceFile, writePreferenceFile } from "@jarvis/configuration/files";
 import type { ConversationEvent } from "@jarvis/conversation";
+import { appendSpeechFragment } from "@jarvis/core";
 import { ConversationArchive, MEMORY_LIMITS, type ConversationRecord } from "@jarvis/memory";
 import type { LocalCapabilities, TimerStatus } from "@jarvis/providers";
 import { z } from "zod";
@@ -86,7 +87,10 @@ export class ConversationMemory {
     return Buffer.byteLength(encode()) <= limit ? encode() : "";
   }
 
-  context(timerStatus?: () => TimerStatus): Pick<LocalCapabilities, "memory"> {
+  context(
+    timerStatus?: () => TimerStatus,
+    timerStatusFor?: (userText: string) => TimerStatus | undefined,
+  ): Pick<LocalCapabilities, "memory"> {
     if (!this.sharing) return {};
     const connection = ++this.#connection;
     this.#pending = undefined;
@@ -98,6 +102,7 @@ export class ConversationMemory {
       return { memory: {
         destination: this.#destination,
         ...(this.sharingTimer && timerStatus !== undefined ? { timerStatus } : {}),
+        ...(this.sharingTimer && timerStatusFor !== undefined ? { timerStatusFor } : {}),
         previous: previous === undefined ? "" : this.#excerpt(previous, MEMORY_LIMITS.contributionMaxBytes, selected?.query),
         takeRecall: () => {
           if (connection !== this.#connection) return undefined;
@@ -121,7 +126,7 @@ export class ConversationMemory {
     }
     const turns = this.#current.turns;
     const tail = turns.at(-1);
-    if (tail?.speaker === event.speaker && !(event.speaker === "user" && this.#current.newTurn)) tail.text += event.text;
+    if (tail?.speaker === event.speaker && !(event.speaker === "user" && this.#current.newTurn)) tail.text = appendSpeechFragment(tail.text, event.text);
     else turns.push({ speaker: event.speaker, text: event.text, at: Date.now() });
     if (event.speaker === "user") this.#current.newTurn = false;
   }

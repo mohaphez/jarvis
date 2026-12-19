@@ -4,7 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { calendarDay, isCalendarDay, resolveCalendarDay } from "@jarvis/configuration";
 import { conversationDatabasePath } from "@jarvis/configuration/files";
 
-import { searchable, topicTerms } from "./search.js";
+import { expandTopicTerms, searchable, topicMatch, topicTerms } from "./search.js";
 
 export interface ConversationRecord {
   readonly id: number;
@@ -132,16 +132,22 @@ export class ConversationArchive {
       filters.push("day BETWEEN ? AND ?");
       parameters.push(range.start, range.end);
     }
-    const match = terms.length > 0;
-    if (match) {
-      filters.push("topics MATCH ?");
-      parameters.push(terms.map((term) => '"' + term + '"*').join(" AND "));
-    }
-    const where = filters.length > 0 ? " WHERE " + filters.join(" AND ") : "";
+    const groups = expandTopicTerms(terms);
+    const match = groups.length > 0;
+    const baseWhere = filters.length > 0 ? " WHERE " + filters.join(" AND ") : "";
     const join = match ? " JOIN topics ON topics.rowid = c.id" : "";
     const sort = match ? "bm25(topics, 6, 3, 1), c.id DESC" : "c.id DESC";
+    if (!match) {
+      return this.#db.prepare("SELECT c.* FROM conversations c" + baseWhere + " ORDER BY " + sort + " LIMIT 5 OFFSET ?")
+        .all(...parameters, options.offset ?? 0).map(record);
+    }
+    // One query and one fixed semantics for every offset: a single term requires its alias
+    // group; multiple terms rank any matching alias group by FTS relevance. Switching between
+    // AND and OR based on an empty page would duplicate or change topics across pages.
+    const joiner = groups.length > 1 ? "OR" : "AND";
+    const where = (baseWhere === "" ? " WHERE " : baseWhere + " AND ") + "topics MATCH ?";
     return this.#db.prepare("SELECT c.* FROM conversations c" + join + where + " ORDER BY " + sort + " LIMIT 5 OFFSET ?")
-      .all(...parameters, options.offset ?? 0).map(record);
+      .all(...parameters, topicMatch(groups, joiner), options.offset ?? 0).map(record);
   }
 
   lastRequest(route: string): ConversationRecord | undefined {

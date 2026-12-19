@@ -1,3 +1,5 @@
+import { isAbsolute, normalize, sep } from "node:path";
+
 import type { ProviderDestination } from "@jarvis/configuration";
 import { hasControlCharacters, utf8ByteLength } from "@jarvis/sdk";
 import { freezeDestination } from "@jarvis/security";
@@ -19,11 +21,20 @@ export interface ModelWorker {
   run(request: ModelRequest, signal: AbortSignal): Promise<ModelReply>;
 }
 
+/** Explicit local scope for delegated agent work; the worker must enforce it, never infer it. */
+export interface ModelScope {
+  /** Allowed workspace root, absolute and normalized. No ambient filesystem scope is implied. */
+  readonly workspace?: string;
+  /** Allowed bounded operation ids; anything else must be refused by the worker. */
+  readonly allowedOperations?: readonly string[];
+}
+
 /** Everything the model receives. Only what the trusted caller passed; nothing else is attached. */
 export interface ModelRequest {
   readonly destination: ProviderDestination;
   readonly instruction: string;
   readonly context: readonly string[];
+  readonly scope?: Readonly<ModelScope>;
   readonly deadlineAt: number;
   readonly maxOutputBytes: number;
 }
@@ -99,6 +110,21 @@ export interface ModelTask {
    * transcript, memory or other jobs is added automatically.
    */
   readonly context?: readonly string[];
+  /** Explicit workspace and operation scope for delegated work; absent means none is granted. */
+  readonly scope?: ModelScope;
+}
+
+const OPERATION_ID = /^[a-z][a-z0-9._-]{0,47}$/u;
+const MAX_SCOPE_OPERATIONS = 16;
+const MAX_WORKSPACE_CHARS = 512;
+
+/** True when a frozen scope permits this operation and (when given) a normalized target path inside the workspace. */
+export function scopeAllows(scope: Readonly<ModelScope> | undefined, operation: string, targetPath?: string): boolean {
+  if (scope === undefined || !OPERATION_ID.test(operation)) return false;
+  if (scope.allowedOperations !== undefined && !scope.allowedOperations.includes(operation)) return false;
+  if (scope.workspace === undefined) return targetPath === undefined;
+  if (targetPath === undefined || !isAbsolute(targetPath) || normalize(targetPath) !== targetPath || hasControlCharacters(targetPath)) return false;
+  return targetPath === scope.workspace || targetPath.startsWith(scope.workspace.endsWith(sep) ? scope.workspace : `${scope.workspace}${sep}`);
 }
 
 export type ModelRefusal =
@@ -160,6 +186,7 @@ export function modelJob(route: ModelRoute | null | undefined, task: ModelTask):
           destination,
           instruction: input.instruction,
           context: input.context,
+          ...(input.scope === undefined ? {} : { scope: input.scope }),
           deadlineAt: context.deadlineAt,
           maxOutputBytes: budget.maxOutputBytes,
         });
@@ -187,16 +214,51 @@ function covers(consent: DestinationConsent, destination: ProviderDestination): 
   }
 }
 
-function parseTask(task: unknown): { readonly instruction: string; readonly context: readonly string[] } | null {
+function parseTask(task: unknown): { readonly instruction: string; readonly context: readonly string[]; readonly scope?: Readonly<ModelScope> } | null {
   if (typeof task !== "object" || task === null) {
     return null;
   }
-  const { instruction, context = [] } = task as { instruction?: unknown; context?: unknown };
+  const { instruction, context = [], scope } = task as { instruction?: unknown; context?: unknown; scope?: unknown };
   if (typeof instruction !== "string" || instruction.length === 0 || !Array.isArray(context) || context.length > MAX_CONTEXT_EXCERPTS) {
     return null;
   }
   const excerpts: string[] = [];
   let bytes = utf8ByteLength(instruction);
+  let frozenScope: Readonly<ModelScope> | undefined;
+  if (scope !== undefined) {
+    if (typeof scope !== "object" || scope === null || Array.isArray(scope)) return null;
+    const prototype: unknown = Object.getPrototypeOf(scope);
+    if (prototype !== Object.prototype && prototype !== null) return null;
+    const keys = Object.keys(scope);
+    if (keys.some((key) => key !== "workspace" && key !== "allowedOperations")) return null;
+    const { workspace, allowedOperations } = scope as { workspace?: unknown; allowedOperations?: unknown };
+    let frozenWorkspace: string | undefined;
+    if (workspace !== undefined) {
+      if (typeof workspace !== "string" || workspace.length === 0 || workspace.length > MAX_WORKSPACE_CHARS ||
+          hasControlCharacters(workspace) || !isAbsolute(workspace) || normalize(workspace) !== workspace ||
+          (workspace.length > 1 && workspace.endsWith(sep))) return null;
+      frozenWorkspace = workspace;
+      bytes += utf8ByteLength(workspace);
+    }
+    let frozenOperations: readonly string[] | undefined;
+    if (allowedOperations !== undefined) {
+      if (!Array.isArray(allowedOperations) || allowedOperations.length === 0 || allowedOperations.length > MAX_SCOPE_OPERATIONS) return null;
+      const seen = new Set<string>();
+      const copied: string[] = [];
+      for (const operation of allowedOperations as unknown[]) {
+        if (typeof operation !== "string" || !OPERATION_ID.test(operation) || seen.has(operation)) return null;
+        seen.add(operation);
+        copied.push(operation);
+        bytes += utf8ByteLength(operation);
+      }
+      frozenOperations = Object.freeze(copied);
+    }
+    if (frozenWorkspace === undefined && frozenOperations === undefined) return null;
+    frozenScope = Object.freeze({
+      ...(frozenWorkspace === undefined ? {} : { workspace: frozenWorkspace }),
+      ...(frozenOperations === undefined ? {} : { allowedOperations: frozenOperations }),
+    });
+  }
   for (const excerpt of context as unknown[]) {
     if (typeof excerpt !== "string") {
       return null;
@@ -208,5 +270,5 @@ function parseTask(task: unknown): { readonly instruction: string; readonly cont
   if (bytes > MAX_MODEL_INPUT_BYTES || text.some(hasControlCharacters)) {
     return null;
   }
-  return { instruction, context: Object.freeze(excerpts) };
+  return { instruction, context: Object.freeze(excerpts), ...(frozenScope === undefined ? {} : { scope: frozenScope }) };
 }

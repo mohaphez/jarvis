@@ -1,5 +1,16 @@
 # @jarvis/agents
 
+## Capability adapters
+
+`capability.ts` exports the shared bounded capability contract used by independent tool
+adapters: `validateCapabilityInput` (strict declared string fields with lengths/patterns),
+`boundedCapabilityOutput` (JSON-serializable output within an explicit UTF-8 byte limit),
+`capabilityStatusFromEntry` (payload-free status projection from `IndependentInboxEntry`
+states with bounded failure code, distinct `session-skill`/`independent-job` lifetimes) and
+`CapabilityReason`/`CapabilityState`/`CapabilityLifetime`/`CapabilityStatus`. Timer and the
+offline read-only page example both consume these helpers through `IndependentJobRunner`;
+adapter-specific canonicalization and receipt validation stay in each adapter.
+
 Bounded, cancellable jobs. The session runner belongs to one
 engine session. It has an absolute deadline, typed progress, duplicate suppression and exactly
 one terminal outcome, delivered once to a narrow sink. Two job kinds are included: an MCP tool
@@ -71,7 +82,7 @@ jobs.close();
 | `JobResult` | `{ source, untrusted, content }`. `content` is `{ type: "text", text }`, `{ type: "data", value }` or `{ type: "omitted", reason: "too_large" \| "not_json" }`. |
 | `JobSink` | `deliver(JobDelivery): boolean`. A delivery is `{ type: "progress", session, job, label, progress }` or `{ type: "outcome", session, job, label, outcome }`. |
 | `toolJob(options)` | `JobSpec` for one MCP tool call. Options: `executor` (`delegate`, `propose`, `endJob`, `unresolved`), `host` (`execute(operationId)`, for example `McpHost`), `tool`, `argumentsText`, `parentGrant`, optional `origins`. |
-| `modelJob(route, task)` | `{ ok: true, spec }` or `{ ok: false, reason }`. `route`: `destination` (role `reasoning`), `worker: ModelWorker`, `consent` (`covers(destination)`, for example `ConsentPolicy`), `budget: ModelBudget`. |
+| `modelJob(route, task)` | `{ ok: true, spec }` or `{ ok: false, reason }`. `route`: `destination` (role `reasoning`), `worker: ModelWorker`, `consent` (`covers(destination)`, for example `ConsentPolicy`), `budget: ModelBudget`. `task.scope` optionally supplies a normalized absolute `workspace` (no trailing slash) and 1–16 unique `allowedOperations`; the frozen scope reaches `ModelRequest.scope`, and `scopeAllows(scope, operation, targetPath?)` applies the lexical allowlist and workspace containment check that the real worker must enforce. |
 | `ModelBudget` | `new ModelBudget({ maxCalls: 1..64, maxOutputBytes: 1..4096 })`, `remaining`, `charge()`. |
 | `prepareSessionJob(choice)` | `{ ok: true, spec }` or `{ ok: false, reason }`. `choice`: `tool` (`ToolJobOptions` or `"none"`), optional `reasoning: { route, task }`, read only when `tool` is `"none"`. `reason`: `no_choice`, `invalid_choice` or a `modelJob` refusal. |
 | `JOB_LIMITS`, `MAX_MODEL_INPUT_BYTES` | The fixed bounds below. |

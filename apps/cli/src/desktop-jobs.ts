@@ -1,4 +1,4 @@
-import type { DesktopLockObserver, DesktopLockSample } from "@jarvis/security";
+import type { DesktopLockObserver, DesktopLockReason, DesktopLockSample } from "@jarvis/security";
 
 import type { JobHostChange } from "./ports.js";
 import type { VoiceAction } from "./modules/verification.js";
@@ -36,6 +36,9 @@ export class DesktopJobs {
   }
 
   requiresVerification(action: VoiceAction): boolean { return (this.#verification[action] as unknown) !== false; }
+
+  /** Current observer reason, for capability inventories and guidance. No paths or payloads. */
+  lockReason(): DesktopLockReason { return this.#sample.reason; }
 
   allowsVoice(action: VoiceAction): boolean {
     if (this.requiresVerification(action)) return this.available();

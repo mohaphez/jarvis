@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-M3/M5, checked 18 December 2026 on Linux with Node 22.22.3. The CLI handles fresh local
+M3/M5, checked 19 December 2026 on Linux with Node 22.22.3. The CLI handles fresh local
 speech directly, without provider delegation. [Hands-free mode](../typescript-cli.md#hands-free-voice-actions)
 preauthorizes only the two pinned voice actions. Verification follows the
 [per-action settings](module-management.md#hands-free-verification). With the default Timer
@@ -12,6 +12,19 @@ synthetic request before desktop verification was refused. After verification, a
 sandbox Timer ran without codes, rang into an offline sink after sleep, and the next wake
 allowed one Coach switch. Regular standby still asked for discovery. Physical speech, audible
 output and live model behavior remain NOT VERIFIED.
+
+On 19 December 2026 the installed Timer was exercised end to end through the production
+conversation host and owner with synthetic local speech, a controlled provider peer and an
+offline sink. A split duration-first request with filler (`“I’m good. I need to have a one
+minute”` + `“timer”`), a brief assistant backchannel, a second locally detected speech interval
+and a 750 ms pause dispatched once, started the real 60-second sandbox countdown, announced
+about 39 seconds left after an idle disconnect, slept again, finished while resting with one
+completion cue, reported elapsed status at the next wake and restarted to the idle status.
+The same trace passed from the source path and the built Linux bundle with the verified
+153-clip local speech pack copied into a disposable home (`d7f164c4…abe`), and a separate
+isolated-home quick run preserved generated tone fallback. Genuine local-speech overlap with
+audible assistant playback produced one clear non-executing retry; a fresh request then started
+one timer. Live model timing, physical audio and STT remain NOT VERIFIED.
 
 On 18 December, an offline replay parsed “Could you set up one minute timer” and
 “Okay, set a timer for one minute” as 60 seconds each. The owner refused the first
@@ -32,12 +45,27 @@ false allows a separately supplied legacy `clientAction` path. Returning true co
 turn and blocks duplicate delegation. Clients without the option keep delegated matching.
 
 The existing phrase assembler remains authoritative: local speech must precede all user
-fragments, speech must end, and 400 ms of quiet completes the turn. Empty, partial, stale,
-overflowed, pre-speech, check-in and control input cannot propose. Assistant text never joins
-user input. An early assistant reply after local speech ends may coexist with the final
-user fragments; assistant output during local speech refuses the ambiguous turn. New input,
-controls, session end and the bounded 60-second proposal deadline withdraw local UI. An
-independent countdown must retain its own grant and lifetime after approval.
+fragments, speech must end, and 400 ms of quiet completes an ordinary turn. A trusted
+`incompleteSpeech` observation keeps a demonstrably unfinished Timer phrase open for at most
+1,200 ms after the latest user fragment so a short pause or a brief assistant backchannel
+does not split the request; complete, refused and unrelated speech still uses 400 ms. The
+shared `appendSpeechFragment` join rule keeps split numeric digits together (“12” + “3”) and
+joins likely mid-word deltas (“sle” + “ep”, “ti” + “mer”) using a bounded short-word lexicon,
+while already spaced deltas remain unchanged. A repeated user transcript is ignored only in
+the same confirmed speech generation (800 ms window when speech boundaries exist, 100 ms
+text-only), and the provider ignores exact recent wire transcript identities within 1 s and
+clears prior user status fragments on an assistant transcript. Empty, partial, stale,
+overflowed, pre-speech, check-in and control input cannot propose. Assistant text never
+becomes a command or joins user input. An early assistant reply after local speech ends may
+coexist with the final user fragments; audible assistant output at barge-in (including an
+`assistant-interrupted` playback signal) marks the turn as overlap even when the new speech
+event opens the turn, so a fresh speech segment cannot clear it. A plausible Timer request
+rejected only for overlap gets the clear non-executing retry “Timer not started because
+speech overlapped another reply. Please say the request again.”; ordinary speech is not
+nagged. `sleep` and `stop talking` remain urgent controls during an open continuation window
+and clear it. New input, controls, session end and the bounded 60-second proposal deadline
+withdraw local UI. An independent countdown must retain its own grant and lifetime after
+approval.
 
 The CLI samples `localCapabilities` separately for each installed action at every connection.
 The provider can also receive separately authorized [recall excerpts](reviewed-memory.md#conversation-archive).
@@ -63,14 +91,18 @@ backchannels, actual provider timing and physical speech remain NOT VERIFIED.
 
 ### Hands-free Timer status
 
-M3/M5, checked 18 December 2026. [Spoken actions](../../apps/cli/src/spoken-action.ts)
+M3/M5, checked 19 December 2026. [Spoken actions](../../apps/cli/src/spoken-action.ts)
 recognize complete English status questions separately from starts. A greeting and a
 trailing “for me” or “please” can accompany an explicit start. A malformed setup request
 can produce a refusal but cannot dispatch. Status only samples the [current Timer](background-work.md#independent-tool-events).
 The [voice adapter](../../packages/providers/src/provider.ts) can include that snapshot at
 connection and obtain a fresh reading through read-only client delegation when separately
-enabled for the same voice route. The model receives no job identifiers or module content.
-Earlier assistant replies provide no execution evidence.
+enabled for the same voice route. Delegation status is returned only for a recent user
+transcript suffix that the local owner recognizes as a Timer status question
+(`memory.timerStatusFor`); unrelated delegations receive the ordinary no-action commentary
+and the recent user suffix is consumed. An assistant transcript boundary clears prior user
+fragments so a stale earlier request cannot attach to a later delegation. The model receives
+no job identifiers or module content. Earlier assistant replies provide no execution evidence.
 
 In a disposable profile, simulate a greeting followed by a one-minute countdown request,
 sleep, wake and ask “How much time is left?”. The parser returned 60 seconds. Local speech
@@ -124,9 +156,18 @@ playback never await owner UI. See the [complete caller contract](../../packages
 the existing frozen `TimerProposal` shape, `{ seconds: string }`, or `null`. It consumes a
 whole untrusted proposed phrase, at most 256 UTF-16 code units, with no control or format
 characters. It performs no I/O, dispatch, consent or transcript retention. The English
-[`parseTimerProposal`](../../apps/cli/src/timer/proposal.ts) remains authoritative for the
-canonical shape and duration of 1–86,400 seconds, including English number words.
-Translated forms accept ASCII numeric durations only.
+[`classifyTimerRequest` and `parseTimerProposal`](../../apps/cli/src/timer/proposal.ts)
+remain authoritative for the canonical shape and duration of 1–86,400 seconds, including
+English number words. English accepts optional wake/filler framing, request fillers (“I need
+to have”, “give me”, “could you”), either word order, article-free forms and mixed units such
+as “one minute and thirty seconds” within the same bounds. Genuine request intent is
+required: ordinary timer mentions and questions such as “How do I use the timer?”, “I have a
+timer” or quoted text return `none` instead of a refusal or clarification. Curly apostrophes
+and quotes normalize to ASCII; “a minute” is preserved; repeated or extra duration units
+refuse. A missing duration or missing unit returns a clarification request; a bare number
+without a clarification never starts a job. `Timer 30` remains the documented short seconds
+form. Negated (including “No wait” before or after), quoted, reported, zero, overflowed and
+extra-clause phrases refuse. Translated forms accept ASCII numeric durations only.
 
 | Language | Exact forms |
 | --- | --- |
@@ -148,6 +189,16 @@ and use the existing executor once. Parsing a complete-looking fragment cannot p
 Speech, including a spoken yes, supplies no permission. The [production owner](../../apps/cli/src/timer/owner.ts)
 uses this function only after completed-turn matching. It neither listens to transcript deltas
 nor sends transcript text to the installed module. Only the canonical duration reaches the tool.
+
+A missing duration or unit asks one short local clarification (terminal text “How long
+should the timer be?” or “Seconds, minutes, or hours?”; the fixed speech clip for the unit
+question is “Which time unit?”). The open question holds one validated pending shape for 15
+seconds, bound to the session and to fresh local speech started after the question. It
+accepts a fresh duration answer, or a unit answer for the asked amount, once; a new whole
+request, unrelated turn, negation, control, stop, sleep, mute, lock, revocation, state change
+or expiry clears it. A bare number alone never starts. `sleep` and `stop talking` work as
+urgent controls during the continuation window and cancel it. The clarification question is
+fixed English and uses the same safe-pause local cue path as status and refusal.
 
 ### Production owner approval
 
@@ -308,3 +359,22 @@ and CLI together when composing the caller. The current quiet gap is a bounded l
 rule, not proof of semantic intent or a final provider transcript. If the provider later supplies
 documented turn identity and completion fields, revise association explicitly rather than
 relaxing exact matching. Such fields are not supported by this change.
+
+**PASS, synthetic end-to-end, 19 December 2026.** Through the production host, owner,
+conversation memory status sharing and real sandbox Timer with fixed local speech clips:
+split duration-first speech with a 750 ms pause, brief assistant backchannel and a second
+locally detected speech interval dispatched one 60-second countdown; 250 ms splits worked, a
+genuine overlap produced one clear retry without execution and a fresh retry started once
+with no duplicate; assistant speech never became a command, negation, random/quoted timer
+mentions/questions, repeated transcript, missing duration/unit, clarification answering,
+urgent sleep during continuation, 15 s TTL expiry and a clean later request behaved as above.
+A real minute produced one start cue, one decreasing status cue after idle disconnect, one
+completion cue while resting, elapsed status and idle status after restart, with singular
+“1 second” feedback. Source and packaged traces with clips matched; a separate isolated-home
+packaged quick run exercised generated tone fallback. Status sharing returned a fresh reading
+only for the status delegation and the unrelated delegation got no Timer data. Commands:
+`pnpm --filter @jarvis/{core,conversation,providers,voice,agents,memory,cli} run check`,
+disposable `parser-check.mjs`, `P1/memory-check.mjs`, `quick-driver.mjs`,
+`boundary-driver.mjs`, `overlap-driver.mjs`, `status-share-driver.mjs`, `t4-driver.mjs` (see
+private validation records). No repository tests changed. Live model patience/timing,
+physical audio and hardware remain NOT VERIFIED.

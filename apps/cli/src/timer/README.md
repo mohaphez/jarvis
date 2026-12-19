@@ -6,40 +6,55 @@ Importing it does not read a store, discover a process or start a countdown.
 
 ## Proposal data
 
-`parseTimerProposal` accepts only these complete English forms, ignoring ASCII letter
-case, surrounding spaces and repeated spaces. A single final period, exclamation mark or
-question mark is optional.
+`classifyTimerRequest` and `parseTimerProposal` accept complete English Timer requests,
+ignoring ASCII letter case, surrounding spaces, repeated spaces and optional punctuation.
+Curly apostrophes and double quotes are normalized to ASCII before the printable-ASCII bound.
+A leading wake address, conversational fillers (`I'm good`, `Okay`, `Hey Jarvis`), request
+framing (`I need to have`, `I'd like`, `give me`, `could you`, `please`) and trailing
+`for me` or `please` are removed only while recording whether genuine request intent was
+present. Ordinary mentions, questions and statements such as “Tell me about space”, “I said
+hello”, “How do I use the timer?”, “I have a timer” or a quoted phrase return `none`; they
+never produce a refusal, clarification or start. A bare `timer`, `timer for` or `timer
+minutes` needs a request verb or Timer command shape: `set a timer` asks for a duration,
+`timer for 30` asks for the unit, and `timer 30` keeps the short seconds form. Either word
+order is accepted, with or without articles; `a minute` means 60 seconds and is preserved.
+Examples:
 
 - `Set a timer for 30 seconds.`
-- `Could you set timer for 1 minute?`
+- `I'm good. I need to have a one minute timer`
+- `one minute timer` / `Could you set up one minute timer?`
 - `Hey Jarvis, could you set timer for one minute?`
-- `Start a timer for one second`
 - `Start a thirty-second timer`
-- `Set a forty-five-second timer`
-- `Could you set up one minute timer?`
-- `Hello, could you set up a two minute timer for me please?`
+- `Set a timer for one minute and thirty seconds`
+- `Timer 30` (short seconds form)
 
-Natural whole requests also include `Great, could you set up the timer for one minute`,
-`Okay, timer for 55 second`, `Jarvis, set a timer for one minute`, `timer 2 minutes` and
-`set a timer for two hours`. After `set`, `set up` or `start`, the article `a` or `the` is
-optional in either word order. Before `timer`, a space or hyphen can separate the number
-and unit. The parser accepts listed courtesy prefixes and a
-single duration; it does not search arbitrary conversation text for a timer substring.
-
-`parseTimerSeconds` is the shared duration parser for proposals and the typed owner command.
-It accepts ASCII integers without leading zeroes, English number words through thousands,
-and an optional `second`, `minute` or `hour` unit, singular or plural. Without a unit the
-quantity is seconds. The result must be between 1 and 86,400 seconds inclusive. Compound
-number words may use hyphens; hundreds may include `and`. It returns a canonical decimal string.
+`parseTimerSeconds` is the shared strict duration parser for proposals, receipts and the
+typed owner command. It accepts canonical ASCII integers without leading zeroes (seconds),
+English number words through thousands and distinct `second`, `minute` or `hour` units
+(singular or plural, including mixed forms) and articles `a`/`an` meaning one. Empty amount
+segments other than `a`/`an`, repeated units (`two minutes three minutes`) and extra units
+without an amount (`3 hours seconds`) are rejected rather than clamped or added. The result
+must be between 1 and 86,400 seconds inclusive and is returned as a canonical decimal string.
 The proposal returns only a frozen `{ seconds: "30" }`, or `null` on refusal.
 
-Both parsers bound input to 256 ASCII characters. Negations, quotations, multiple requests,
-fractions, mixed duration units, controls, mixed tokens, unsupported languages and incomplete forms
-fail. No translation or language mode exists here. Provider action text remains untrusted
-partial context even when its current text matches a complete form. Parsing cannot determine
-whether the provider has finished a turn. The [owner terminal](../../../../docs/typescript-cli.md#installed-timer-in-the-owner-terminal) requires
-a completed local speech turn and a separate run grant or exact approval. These functions
-grant nothing, make no request identity, retain no transcript and log nothing.
+A recognized Timer request with a missing duration or missing unit returns a bounded
+clarification (`clarify-duration` or `clarify-unit` with the parsed amount); it never
+dispatches. `resolveTimerClarification` resolves one fresh answer to the specific open
+question, including a unit word for the asked amount. Without a clarification a bare number
+or duration fragment never starts a job. Negations including `No wait` before or after a
+request, quotations, reported speech, multiple requests, fractions, zero, overflow, extra
+clauses, controls and unsupported tokens refuse or return no action. No translation or
+language mode exists in English parsing; translated forms remain numeric seconds only. Inputs
+are bounded to 256 ASCII characters (the spoken adapter also rejects controls and format
+characters). Provider action text remains untrusted partial context. The
+[owner terminal](../../../../docs/typescript-cli.md#installed-timer-in-the-owner-terminal)
+requires a completed local speech turn and a separate run grant or exact approval. These
+functions grant nothing, make no request identity, retain no transcript and log nothing.
+
+The terminal clarification text for a missing unit is “Seconds, minutes, or hours?”. The
+fixed local speech cue for `timer-ask-unit` is the shorter “Which time unit?” so the pinned
+Flite clip fits the two-second/frame bound; both the original 151-clip manifest and the
+compatible 153-clip manifest are verified by digest before use.
 
 ## Installed source and approval order
 

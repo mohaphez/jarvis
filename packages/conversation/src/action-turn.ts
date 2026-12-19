@@ -24,6 +24,10 @@ export type LocalProposalHandler = (request: {
   readonly session: number;
   readonly input: string;
   readonly signal: AbortSignal;
+  /** Monotonic time the completed turn first opened, for freshness checks of a clarification. */
+  readonly startedAt: number;
+  /** When this turn's local speech began, or undefined when it was text-only. */
+  readonly speechStartedAt: number | undefined;
 }) => boolean;
 
 interface LocalProposal {
@@ -49,6 +53,7 @@ export class ActionTurn {
   readonly #session: number;
   readonly #handler: ConversationActionHandler | undefined;
   readonly #localProposal: LocalProposalHandler | undefined;
+  readonly #onRejected: ((turn: PhraseTurn, reason: "closed" | "overlap" | "blocked" | "noSpeech" | "control" | "invalid" | "stale") => void) | undefined;
   #localPending: LocalProposal | undefined;
   #localAttempted = false;
   #speaking = false;
@@ -56,6 +61,7 @@ export class ActionTurn {
   #closed = false;
   #open = false;
   #blocked = false;
+  #overlap = false;
   #claimed = false;
   #candidate: PhraseTurn | undefined;
   #candidateExpiresAt = 0;
@@ -67,11 +73,13 @@ export class ActionTurn {
     session: number,
     handler: ConversationActionHandler | undefined,
     localProposal?: LocalProposalHandler,
+    onRejected?: (turn: PhraseTurn, reason: "closed" | "overlap" | "blocked" | "noSpeech" | "control" | "invalid" | "stale") => void,
   ) {
     this.#clock = clock;
     this.#session = session;
     this.#handler = handler;
     this.#localProposal = localProposal;
+    this.#onRejected = onRejected;
   }
 
   userActivity(): void {
@@ -79,6 +87,7 @@ export class ActionTurn {
     if (!this.#open) {
       this.#open = true;
       this.#blocked = false;
+      this.#overlap = false;
       this.#claimed = false;
       this.#localAttempted = false;
     }
@@ -87,6 +96,14 @@ export class ActionTurn {
 
   invalidate(): void {
     this.#blocked = true;
+    this.#overlap = false;
+    this.#withdraw();
+  }
+
+  /** Mark a genuine local-speech/assistant-playback overlap; new speech must not clear this. */
+  overlap(): void {
+    this.#blocked = true;
+    this.#overlap = true;
     this.#withdraw();
   }
 
@@ -106,13 +123,23 @@ export class ActionTurn {
   }
 
   complete(turn: PhraseTurn): void {
-    if (this.#closed) return;
+    if (this.#closed) {
+      this.#notifyReject(turn, "closed");
+      return;
+    }
     this.#open = false;
     const pending = this.#pending;
     if (this.#blocked || !turn.localSpeech || turn.control !== undefined ||
         turn.phrase.trim().length === 0 || turn.phrase.length > PHRASE_LIMIT ||
         this.#clock.now() - turn.startedAt >= CLIENT_ACTION_LIMITS.inputAgeMs) {
+      const blockedOverlap = this.#blocked && this.#overlap;
+      const reason = this.#blocked ? (blockedOverlap ? "overlap" : "blocked")
+        : !turn.localSpeech ? "noSpeech"
+          : turn.control !== undefined ? "control"
+            : turn.phrase.trim().length === 0 || turn.phrase.length > PHRASE_LIMIT ? "invalid" : "stale";
+      this.#overlap = false;
       this.#withdraw();
+      this.#notifyReject(turn, reason);
       return;
     }
     if (this.#proposeLocal(turn)) return;
@@ -156,6 +183,17 @@ export class ActionTurn {
         else this.#withdraw();
       }
     });
+  }
+
+  #notifyReject(
+    turn: PhraseTurn,
+    reason: "closed" | "overlap" | "blocked" | "noSpeech" | "control" | "invalid" | "stale",
+  ): void {
+    try {
+      this.#onRejected?.(turn, reason);
+    } catch {
+      // Observation callback failure cannot change rejection or retain the turn.
+    }
   }
 
   /** Withdraw pending approval only. Independently granted jobs belong to their own owner. */
@@ -212,7 +250,13 @@ export class ActionTurn {
     const revision = this.#revision;
     let consumed: unknown;
     try {
-      consumed = handler(Object.freeze({ session: this.#session, input: turn.phrase, signal: proposal.abort.signal }));
+      consumed = handler(Object.freeze({
+        session: this.#session,
+        input: turn.phrase,
+        signal: proposal.abort.signal,
+        startedAt: turn.startedAt,
+        speechStartedAt: turn.speechStartedAt,
+      }));
     } catch {
       this.invalidate();
       return true;

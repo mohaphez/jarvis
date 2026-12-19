@@ -8,11 +8,17 @@ fixed local-only instructions without module descriptions or delegated-tool adve
 An available Timer accepts proposals from 1 second to 24 hours, including minutes and hours.
 The host can advertise hands-free handling instead of terminal review for Timer and explicit
 English Coach requests. Ordinary tutoring remains conversation. Absent modules are not offered.
+`localCapabilities.tools` may add up to 32 bounded curated entries `{ id, label, lifetime:
+"independent-job" | "session-skill", available, reason? }`. The instruction builder validates
+them strictly and emits one generic paragraph from that data, so another reviewed tool needs
+no new hard-coded prompt branch; malformed entries fail closed. Labels are trusted host UI
+strings, never raw module text or summaries.
 These flags install no tools, create no proposal callback and grant no permission.
 They describe availability at connection time, not live status. The model receives no
-Timer receipts and should ask for a complete command rather than a duration alone.
-The conversation host owns the completed-turn `localProposal` callback. Existing hosts
-that omit the flags retain their plain or delegated instruction selection.
+Timer receipts and is told not to announce or confirm a Timer, not to promise a confirmation
+sound and not to ask the speaker to repeat a complete request because they paused. The
+conversation host owns the completed-turn `localProposal` callback. Existing hosts that omit
+the flags retain their plain or delegated instruction selection.
 
 The fixed style guidance asks the model to stay silent through English word searches,
 hesitations and corrections rather than offer backchannels. The supported GPT-Live contract
@@ -24,11 +30,18 @@ The optional `localCapabilities.memory` supplies an exact voice destination, a b
 previous exchange and a one-use lookup callback. Only [opted-in recall](../../docs/typescript-cli.md#conversation-memory)
 can include historical local Timer events. A client lookup waits 900 ms for a completed
 spoken query. With separate consent the host can supply `memory.timerStatus()` for a
-snapshot at connection and a fresh reading when a client lookup has no recall result.
-Only the fixed state and estimated seconds remaining are formatted. No IDs, result bytes
-or tool access are supplied. Without either lookup the ordinary refusal applies.
-A lookup cannot confirm a new dispatch. The [local owner](../../docs/milestones/voice-actions.md#hands-free-timer-status)
-announces starts and completion independently.
+connection snapshot and `memory.timerStatusFor(userText)` for a fresh reading. Delegation
+tries bounded suffixes of the recent user transcript fragments against `timerStatusFor`;
+only a suffix the local owner recognizes as a Timer status question returns a status, and
+the recent user fragments are consumed by that delegation. Fragments use the shared
+`appendSpeechFragment` join rule; an assistant transcript boundary clears prior user
+fragments so a stale request cannot leak into a later lookup, and exact recent wire
+transcript identities (speaker, start time and text) are ignored within one second without
+suppressing fresh turns. Unrelated delegation therefore receives no Timer state. Only the
+fixed state and estimated seconds remaining are formatted. No IDs, result bytes or tool
+access are supplied. Without an applicable lookup the ordinary refusal applies. A lookup cannot confirm a new dispatch. The
+[local owner](../../docs/milestones/voice-actions.md#hands-free-timer-status) announces starts
+and completion independently.
 
 ## Voice connections
 

@@ -1,4 +1,5 @@
 import {
+  appendSpeechFragment,
   AUDIO_FORMAT,
   type CloseOutcome,
   type MonotonicClock,
@@ -153,8 +154,12 @@ export class LiveSession implements VoiceConnection {
   readonly #actions: ClientActionSession | undefined;
   readonly #noActionCommentary: string;
   readonly #recall: (() => string | undefined) | undefined;
-  readonly #timerStatus: NonNullable<LocalCapabilities["memory"]>["timerStatus"];
+  readonly #timerStatusFor: NonNullable<LocalCapabilities["memory"]>["timerStatusFor"];
   #waitingRecall: Timer | undefined;
+  /** Bounded user transcript fragments, for correlating one Timer-status lookup. */
+  #userFragments: string[] = [];
+  /** Exact recent wire transcript identities, to ignore duplicate provider final events. */
+  #recentTranscripts: { readonly key: string; readonly at: number }[] = [];
   #stage = 0;
   #outcome: AttemptOutcome | undefined;
   #httpStatus = 0;
@@ -187,10 +192,11 @@ export class LiveSession implements VoiceConnection {
     this.#diagnostics = diagnostics;
     this.#onFailure = onFailure;
     this.#recall = localCapabilities?.memory?.takeRecall;
-    this.#timerStatus = localCapabilities?.memory?.timerStatus;
+    this.#timerStatusFor = localCapabilities?.memory?.timerStatusFor;
     request.signal.addEventListener("abort", () => { this.#waitingRecall?.cancel(); }, { once: true });
     this.#attempt = attempt;
-    this.#noActionCommentary = localCapabilities?.timer === true || localCapabilities?.coach === true
+    this.#noActionCommentary = localCapabilities?.timer === true || localCapabilities?.coach === true ||
+      (localCapabilities?.tools ?? []).some((tool) => tool.available)
       ? LOCAL_PROPOSAL_COMMENTARY : NO_ACTION_COMMENTARY;
     this.#actions = clientAction === undefined ? undefined : new ClientActionSession({
       handler: clientAction, clock, signal: request.signal, beginWork: request.beginWork,
@@ -357,12 +363,27 @@ export class LiveSession implements VoiceConnection {
       case "started":
         this.fail("protocol");
         return;
-      case "transcript":
+      case "transcript": {
+        const now = this.#clock.now();
+        const key = `${event.speaker}\u0000${event.startMs === undefined ? "\u0001" : String(event.startMs)}\u0000${event.text}`;
+        if (this.#recentTranscripts.some((entry) => entry.key === key && now - entry.at < 1_000)) {
+          return;
+        }
+        this.#recentTranscripts.push({ key, at: now });
+        if (this.#recentTranscripts.length > 16) this.#recentTranscripts.shift();
         this.counters.transcriptFragments++;
+        if (event.speaker === "assistant") {
+          // A fresh assistant boundary ends the prior user turn for status correlation.
+          this.#userFragments = [];
+        } else if (event.text.length > 0) {
+          this.#userFragments.push(event.text);
+          this.#userFragments = this.#userFragments.slice(-16);
+        }
         this.#actions?.observe(event.speaker, event.text, event.startMs);
         this.#trackSpeech(event.speaker, event.startMs);
         this.#emit({ type: "transcript", speaker: event.speaker, text: event.text });
         return;
+      }
       case "delegation":
         this.#onDelegation(event.id, event.target);
         return;
@@ -456,12 +477,30 @@ export class LiveSession implements VoiceConnection {
       this.#actions.propose(this.#sessionId, id);
       return;
     }
-    if (this.#recall !== undefined && this.#waitingRecall === undefined) {
+    if ((this.#recall !== undefined || this.#timerStatusFor !== undefined) && this.#waitingRecall === undefined) {
+      const fragments = this.#userFragments;
+      this.#userFragments = [];
       const answer = (): void => {
         this.#waitingRecall = undefined;
         if (this.#phase !== "active" || this.#halted || this.#request.signal.aborted) return;
-        const excerpt = this.#recall?.() ?? (this.#timerStatus === undefined ? undefined :
-          "Current local Timer status only. No action was performed by this lookup. " + timerStatusText(this.#timerStatus()));
+        let timerStatus: string | undefined;
+        if (this.#timerStatusFor !== undefined) {
+          // Try suffixes of the bounded recent user fragments so a status question split over
+          // deltas or following an earlier user turn still correlates; unrelated text never does.
+          for (let start = fragments.length - 1; start >= 0 && start >= fragments.length - 8; start--) {
+            const candidate = fragments.slice(start).reduce(appendSpeechFragment, "");
+            try {
+              const status = this.#timerStatusFor(candidate);
+              if (status !== undefined) {
+                timerStatus = "Current local Timer status only. No action was performed by this lookup. " + timerStatusText(status);
+                break;
+              }
+            } catch {
+              break;
+            }
+          }
+        }
+        const excerpt = this.#recall?.() ?? timerStatus;
         const reply = excerpt !== undefined && Buffer.byteLength(excerpt) <= 1500 ? excerpt : this.#noActionCommentary;
         if (reply === this.#noActionCommentary) this.counters.delegationsDeclined++;
         this.#send((eventId) => encodeCommentary(eventId, id, reply));

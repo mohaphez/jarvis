@@ -81,7 +81,11 @@ The production Linux adapter also implements the optional
 `timerAlert(authority: AbortSignal, cue?: TimerCue): boolean` method. During the original
 session, `timer-started` requests fixed local speech or two rising tones after verified
 start progress. Active sessions can also request one of the fixed
-[Timer status phrases](../../docs/milestones/voice-cues.md#revocable-timer-pattern).
+[Timer status, refusal or clarification phrases](../../docs/milestones/voice-cues.md#revocable-timer-pattern);
+the local unit-question speech phrase is “Which time unit?” and the terminal text remains
+“Seconds, minutes, or hours?”. Fixed speech playback verifies either the original 151-clip
+manifest or the compatible 153-clip manifest by SHA-256 before use; missing or invalid clips
+fall back to eSpeak NG or generated tone patterns.
 Hands-free completion uses `timer-complete` with an alarm and optional local speech.
 Expiration can interrupt a Timer cue. The default is one fixed nonverbal Timer
 expiration pattern, 600 ms of generated 48 kHz mono signed-16-bit PCM. It accepts no text,

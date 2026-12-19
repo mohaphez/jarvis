@@ -22,12 +22,25 @@ At “Standby ready”, say “Hey Jarvis”,
 wait for the connection sound and then give the request. Repeating “Hey Jarvis” at the
 start of a connected English command is fine.
 
-- Say “Set a timer for one minute”. Listen for two rising notes and “Timer started”.
-  The local cue confirms the module reported a start. A model reply alone cannot confirm it.
+- Say a natural Timer request such as “Set a timer for one minute”, “I need to have a one
+  minute timer”, “I’m good. I need to have a one minute timer” or “one minute and thirty
+  seconds timer”. A pause, a brief assistant backchannel or a dropped word does not split an
+  unfinished request. Ordinary statements or questions that merely mention a timer (“Tell me
+  about space”, “How do I use the timer?”, “I have a timer”) are just conversation: genuine
+  request intent is required before any start, clarification or refusal. Missing duration or
+  unit gets one short local question such as “How long should the timer be?” or “Seconds,
+  minutes, or hours?” (“Which time unit?” in the fixed speech clip); answer it with fresh
+  speech. `sleep` and `stop talking` still cancel the open question. Negated (including “No
+  wait”), quoted, repeated/extra-unit, zero, over-limit and extra-clause phrases never start
+  anything. If speech genuinely overlaps another reply, Jarvis asks you to say the request
+  again rather than executing it.
+- Listen for two rising notes or “Timer started” after the module reports a start. A model
+  reply alone cannot confirm it; Jarvis asks the model not to announce a start or a
+  confirmation sound itself. If local audio is unavailable, the terminal reports it.
 - Ask “How much time is left?” or “What’s our timer status?” during this conversation
   or a later wake. The local answer uses whole seconds up to a minute and rounds longer
   estimates to minutes or hours. An estimate reaching zero cannot confirm completion.
-- Listen for the three-note alarm and “Timer finished” after Jarvis saves the result.
+- Listen for the three-note alarm or “Timer finished” after Jarvis saves the result.
   Leave Jarvis running and unlocked. The alert can play at a quiet pause, even after sleep
   or during a later wake. It never reconnects to a model. Without [local speech](milestones/voice-cues.md#revocable-timer-pattern)
   Jarvis falls back to tones and reports details in the terminal.
@@ -41,9 +54,9 @@ Typed commands still need review in either mode. This is local wake listening, n
 For model answers, quit Jarvis and open `jarvis conversations`. With spoken recall enabled,
 choose **Share live hands-free Timer status**. This separate choice lets that voice model
 receive the current state and estimated seconds left at connection and on read-only
-lookups. The model decides whether to request an update. Turn sharing off in the same menu.
-Local status questions work independently. This status covers only the current run's
-hands-free Timer. Typed jobs and previous runs stay outside it.
+lookups for a recognized Timer status question. Unrelated lookups receive no Timer state.
+Turn sharing off in the same menu. Local status questions work independently. This status
+covers only the current run's hands-free Timer. Typed jobs and previous runs stay outside it.
 
 ### Change desktop verification
 
@@ -62,7 +75,11 @@ recall** to save text and let the selected voice model use excerpts. The next ru
 which option is active. Each conversation with transcript text becomes a dated, titled
 session with categories and time-stamped turns. Search titles and text by topic, category,
 `yesterday`, `last week`, `one week ago`, `7 days ago` or a date like `2026-12-10`.
-Select a session to read it, see related sessions in its thread, or delete it.
+Topic search uses local synonym groups (for example timer/countdown, lesson/coach/learning,
+project/software/development) with consistent semantics on every page (single-term matches its
+alias group; multi-term matches any alias group ranked by relevance), entirely on this
+computer with one fixed prepared SQLite statement per search. Select a session to read it,
+see related sessions in its thread, or delete it.
 
 With spoken recall enabled, try “What was my last request?” on the next wake. For an older
 session say “Continue our conversation about Mercury one week ago”. A recognized match
@@ -537,10 +554,15 @@ the same job. An uncertain outcome is never retried and can block another Timer.
 Timer reconciliation service. Normal completion allows a new explicit request with a fresh
 source. Restart never resumes work or replays notices.
 
-Say “Hey Jarvis, could you set timer for one minute”, “Set up one minute timer” or “Timer for 55 seconds”.
-“One minute” alone does not start anything. Look for “Timer started for 60 seconds.”
-for the one-minute example. Only the [opted-in Timer status](#hands-free-voice-actions) is available live to the voice model. Jarvis checks the completed
-local speech turn without waiting for a provider tool call. See [voice actions](milestones/voice-actions.md#spoken-timer-proposal-data).
+Say “Hey Jarvis, could you set timer for one minute”, “Set up one minute timer”,
+“I need to have a one minute timer” or “Timer for 55 seconds”. “One minute” alone does not
+start anything; an incomplete request asks one bounded clarification for the missing duration
+or unit and ignores an unrelated turn, negation, control, lock, revocation or expiry.
+Look for “Timer started for 60 seconds.” for the one-minute example. Only the
+[opted-in Timer status](#hands-free-voice-actions) is available live to the voice model,
+and only when a recent user question is recognized as a Timer status question. Jarvis checks
+the completed local speech turn without waiting for a provider tool call. See
+[voice actions](milestones/voice-actions.md#spoken-timer-proposal-data).
 Partial phrases, unsupported languages, negation, overlapping requests and speech-only yes
 cannot grant permission. English terminal questions remain the same in every locale. Ordinary
 conversation does not launch a module. Ending voice during approval withdraws it; ending voice
@@ -822,7 +844,7 @@ The microphone line comes from Jarvis's state, not from measuring the device:
 | `jarvis models` | List voice models; the selected one is marked. |
 | `jarvis select <number or provider/environment/model>` | Select a voice model. |
 | `jarvis key set` / `jarvis key remove` | Store or remove the key for the selected provider and endpoint. |
-| `jarvis diagnostics on` / `off` | Numeric counters for the next run, off by default. They stay in memory and appear only when asked for. `voice` is cumulative; `host.voiceConversation.scope` labels the separate conversation snapshot as `0` none, `1` active or `2` latest completed. Its audible/silent rejected-frame counts during/after speech, gate recoveries and output-pipe audible frames are observations, not lost-speech durations or proof of physical speaker output. The provider section describes the latest connection attempt, including one that failed before it connected: how far startup got (`stage`), how it ended (`outcome`), the HTTP status and the answer's candidate counts, each code with its meaning. The codes are listed in [Startup diagnostics](providers/typescript-live.md#startup-diagnostics). |
+| `jarvis diagnostics on` / `off` | Numeric counters for the next run, off by default. They stay in memory and appear only when asked for. `voice` is cumulative; `host.voiceConversation.scope` labels the separate conversation snapshot as `0` none, `1` active or `2` latest completed. Its audible/silent rejected-frame counts during/after speech, gate recoveries and output-pipe audible frames are observations, not lost-speech durations or proof of physical speaker output. `host.capabilities` shows bounded owner lifecycle counters (`requests`, `clarifications`, `dispatches`, `starts`, `settled`, `cancelled`, `failures`, `refusals`, `deliveryAttempts`, `deliveryAccepted`, `deliveryRefused`, `lastStage`, `lastRefusal`, `timerClarificationsAsked`, `timerClarificationAnswers`, proposal routing counters including `localProposalAmbiguous`) with no text, arguments, identifiers, paths or payloads; stage/refusal codes are documented in [Background work](milestones/background-work.md#host-capability-inventory-and-shared-adapter-contract). `host.turnRejects` separately counts local completed turns rejected as `closed`, `overlap`, `blocked`, `noSpeech`, `control`, `invalid` or `stale`. The provider section describes the latest connection attempt, including one that failed before it connected: how far startup got (`stage`), how it ended (`outcome`), the HTTP status and the answer's candidate counts, each code with its meaning. The codes are listed in [Startup diagnostics](providers/typescript-live.md#startup-diagnostics). |
 | `jarvis permissions list` | Show which of the three local microphone scopes and which exact hosted voice destinations are saved as `always`. Everything else asks. |
 | `jarvis permissions revoke microphone-check` / `conversation` / `wake` | Revoke one local saved choice so that scope asks again. |
 | `jarvis permissions revoke connections` | Revoke every saved hosted voice destination without changing local microphone choices. |

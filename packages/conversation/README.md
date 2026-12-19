@@ -58,7 +58,15 @@ const host = new ConversationHost({
 - `clock`: an optional `MonotonicClock`. All timers use it.
 - `localProposal`: an optional synchronous callback for completed local-speech turns on live
   sessions. Return `true` only when an exact supported request was consumed for local review;
-  return `false` for ordinary or unsupported input. See [local-only proposals](#local-only-proposals).
+  return `false` for ordinary or unsupported input. It also receives the turn's monotonic
+  `startedAt` and `speechStartedAt` provenance. See [local-only proposals](#local-only-proposals).
+- `incompleteSpeech`: optional trusted observation `(text) => boolean`. When true for an
+  assembled local phrase, completion waits up to `PHRASE_CONTINUATION_MS` (1,200 ms) after
+  the latest fragment instead of 400 ms so a short pause can finish the same turn. The callback
+  supplies no text, authority or completion decision; ordinary turns keep 400 ms.
+- `ambiguousSpeech`: optional trusted observation `({ session, input }) => void` called when a
+  plausible local turn is rejected because audible assistant playback overlapped local speech.
+  The owner may give a clear non-executing retry; the callback receives no dispatch authority.
 - `localCapabilities`: `{ timer: boolean, coach: boolean, handsFree?: boolean }` or a synchronous
   function returning these flags at each connection for `localProposal`.
   Both default to false. These flags describe available local review paths, never permission
@@ -111,13 +119,23 @@ request for trusted local handling. Return `false` for ordinary conversation, un
 phrases and ordinary language tutoring. This callback must not execute a module or approve
 anything. Schedule nonblocking owner processing and return immediately.
 
-The host reuses the same 400 ms quiet gap, 96-code-unit and 32-fragment bounds, local-speech
-provenance and 15-second freshness limit as delegated matching. Partial, pre-speech,
-audio-only, overflowed, stale, control and check-in turns cannot call it. Assistant text
-never enters phrase assembly. An assistant reply after local speech ended may arrive while
-the last user fragments settle; it does not erase that local turn. Assistant output during
-ongoing local speech makes the turn ambiguous and ineligible. A quiet gap cannot prove
-semantic completion, and the protocol supplies no final transcript or turn identity.
+The host reuses the same quiet gap, 96-code-unit and 32-fragment bounds, local-speech
+provenance and 15-second freshness limit as delegated matching. An ordinary turn uses 400 ms;
+the optional `incompleteSpeech` observation keeps a demonstrably unfinished phrase open for
+up to 1,200 ms after the latest fragment. Fragments use the shared `appendSpeechFragment`
+join rule (keeps split digits together, joins likely mid-word deltas using a bounded short-word
+lexicon and preserves already spaced text). An exact repeated user transcript is ignored only
+in the same confirmed speech generation (800 ms when speech boundaries exist, 100 ms
+text-only) and counted; a fresh speech segment is never swallowed by stale text. Partial,
+pre-speech, audio-only, overflowed, stale, control and check-in turns cannot call it.
+Assistant text never enters phrase assembly. An assistant reply after local speech ended may
+arrive while the last user fragments settle; it does not erase that local turn. Audible
+assistant playback at barge-in is checked before and after opening a turn, and the engine's
+`assistant-interrupted` playback signal marks overlap independently of the speech-started
+reset, so new speech cannot clear a genuine overlap; such a turn is ambiguous and ineligible.
+Urgent controls (`sleep`, `stop talking`) still complete and cancel an open continuation
+window. A quiet gap cannot prove semantic completion, and the protocol supplies no final
+transcript or turn identity.
 
 Returning `true` consumes the turn and refuses any waiting or subsequent delegated proposal
 for it. Returning `false` immediately revokes the temporary signal and allows the existing
@@ -210,7 +228,7 @@ separate verification. The production CLI does not supply this callback yet.
 | `mute(): Promise<void>` / `unmute(): void` | Mute closes capture, wake included, and ends any session. Unmute never starts one. |
 | `stopTalking(): boolean` | Stop the reply that is playing, which is also what the spoken "stop talking" does. The session continues. |
 | `interact(): void` | Count a client interaction as activity. |
-| `timerAlert(authority: AbortSignal, cue?: TimerCue): boolean` | Request a fixed start, status or expiration sound at a safe pause. Linux only. Acceptance is not delivery proof. |
+| `timerAlert(authority: AbortSignal, cue?: TimerCue, localFallback?: boolean): boolean` | Request a fixed start, status or expiration sound at a safe pause. Linux only. The optional third argument opts a trusted caller into the same bounded local fallback pause kinds used after its safe-pause grace; two arguments keep safe-pause-only behavior. Acceptance is not delivery proof. |
 | `usage(): VoiceUsage` | Read accepted starts, allowance/remaining or uncapped, effective limits, cumulative connected time including live time and latest closure. Works with diagnostics off; no provider work or persistence. |
 | `shutdown(): Promise<void>` | Leave standby and end the session synchronously (revocation is not deferred), wait for provider close within its deadlines (at most 3 s), close voice exactly once (waiting at most 4 s; a hung or failed close is counted), then close the event feed and drop listeners and hooks. The shared completion is published before any callback runs, so a nested call from a listener, session-end hook or voice close returns the same promise. |
 
@@ -249,8 +267,13 @@ at-most-once claims for automatic alerts.
     time) or `not_connected`. `connectedMs` measures provider-started time until local invalidation,
     excluding connection setup and close teardown; it is not a billing measurement.
 - `diagnostics(): ConversationDiagnostics | null` returns numeric counters only, and only when
-  the profile enables diagnostics:
+  the profile enables diagnostics. `host.capabilities` contains up to 64 owner-supplied
+  letter-only numeric counters (`A-Za-z`, 1–48 characters) from `capabilityDiagnostics`;
+  malformed keys, non-finite, negative or non-number values are omitted. No transcript,
+  argument, identifier or payload can pass this boundary.
   - engine: generation, open work, transcript size, stale events, late connections and faults;
+  - `turnRejects`: separate counts for `closed`, `overlap`, `blocked`, `noSpeech`, `control`,
+    `invalid` and `stale` completed local turns (numeric only; no phrase text);
   - Linux voice metrics;
   - the newest finished live connection attempt, including one that failed before a connection
     existed: its startup stage, outcome code, HTTP status, answer candidate counts and session

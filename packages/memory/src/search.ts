@@ -31,6 +31,60 @@ export function topicTerms(topic: unknown): readonly string[] | null {
 }
 
 /**
+ * Bounded local synonym expansion for topic search. These are fixed English/domain aliases,
+ * never a remote embedding or model call; unknown words keep their own prefix group.
+ */
+const TOPIC_ALIASES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  timer: ["countdown", "alarm"],
+  countdown: ["timer"],
+  alarm: ["timer"],
+  reminder: ["remind", "schedule", "planning"],
+  remind: ["reminder", "schedule"],
+  project: ["development", "software", "app", "code"],
+  code: ["development", "software", "programming"],
+  development: ["project", "software", "programming"],
+  software: ["development", "programming", "app"],
+  learning: ["lesson", "coach", "grammar", "practice", "study"],
+  lesson: ["learning", "coach", "practice"],
+  coach: ["learning", "lesson", "english"],
+  grammar: ["learning", "english"],
+  preference: ["prefer", "setting", "like"],
+  prefer: ["preference", "like"],
+  setting: ["preference", "config", "option"],
+  schedule: ["reminder", "planning", "meeting"],
+  meeting: ["schedule", "planning"],
+  planning: ["schedule", "plan", "meeting"],
+});
+
+export interface TopicGroup {
+  readonly term: string;
+  readonly alternatives: readonly string[];
+}
+
+/** Group each normalized term with at most two fixed local aliases, preserving order and limits. */
+export function expandTopicTerms(terms: readonly string[]): readonly TopicGroup[] {
+  const seen = new Set<string>();
+  const groups: TopicGroup[] = [];
+  for (const term of terms.slice(0, MEMORY_LIMITS.maxQueryTerms)) {
+    if (seen.has(term)) continue;
+    seen.add(term);
+    const aliases = (TOPIC_ALIASES[term] ?? []).filter((alias) => alias !== term && !seen.has(alias)).slice(0, 2);
+    groups.push(Object.freeze({ term, alternatives: Object.freeze(aliases) }));
+  }
+  return Object.freeze(groups);
+}
+
+/** Build one FTS5 query; each group matches a term or its bounded aliases, groups joined by `join`. */
+export function topicMatch(groups: readonly TopicGroup[], join: "AND" | "OR"): string {
+  return groups
+    .map((group) => {
+      const parts = [group.term, ...group.alternatives].map((term) => `"${term}"*`);
+      return parts.length === 1 ? (parts[0] ?? "") : `(${parts.join(" OR ")})`;
+    })
+    .join(` ${join} `);
+}
+
+/**
  * Records matching every term as a word prefix, best first, at most `limit + 1` so the caller can
  * tell whether more matched. Throws when the runtime has no FTS5.
  */
