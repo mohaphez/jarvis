@@ -173,3 +173,9 @@ Timer 0.3.0 (artifact `f1eafd8d4eb320eb57e723ea99bd12b39fedf4cf026c34f154882e87a
 Guided starter setup now recognises a previously approved active Timer 0.2.0 and offers one exact reviewed upgrade to the staged 0.3.0 artifact: full old/new digests, replacement/enable/fresh capability approval effects, copied Timer verification overrides (old rules retained for rollback), preserved settings and legacy job history, separate standalone state and a retained rollback artifact under the private profile `module-rollback` directory. Skipping keeps bytes unchanged; disabled or revoked Timer grants are never offered/auto-renewed; Text Stats remains optional and separately approved and is left unchanged without extra prompts; Coach is untouched. Text Stats capability disclosure now mentions its private bounded idempotency work directory rather than claiming no file access. Synthetic PTY evidence covered skip, accept-and-use, restart without re-prompt, override preservation, rollback artifact digest and disabled/revoked staying blocked.
 
 The upgrade maps an explicit `start_timer` rule to `timer.start` on the new digest and retains the original rule for rollback. A failed preference save stops the upgrade before the current installation changes. Disposable profiles exercised an explicit verification requirement and a full settings file.
+
+Module confirmation now displays the review after draining buffered input and enabling the
+single-key receiver. Tap `2` once within 30 seconds. A disposable packaged terminal accepted
+an immediate keypress and rejected both Enter and a bracketed paste of `2`. Skipping keeps
+the old Timer installed but unavailable. Restarting offers the upgrade again while the old
+version is active and approved and the reviewed replacement is staged.

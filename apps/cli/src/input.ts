@@ -139,7 +139,7 @@ export class TerminalInput {
   }
 
   /** One fresh navigation key, with no echo or line receiver active. */
-  async menuKey(signal: AbortSignal): Promise<MenuKey> {
+  async menuKey(signal: AbortSignal, showPrompt?: () => boolean): Promise<MenuKey> {
     if (!this.interactive || this.#closed || this.#ended || signal.aborted || this.#secret !== undefined || this.#receiver !== undefined) {
       return "end";
     }
@@ -207,6 +207,9 @@ export class TerminalInput {
       signal.addEventListener("abort", onAbort, { once: true });
       try {
         setRawMode(true);
+        // Show a confirmation only after the input drain and receiver setup. A fresh
+        // key typed immediately after seeing the prompt must reach this receiver.
+        if (showPrompt !== undefined && !showPrompt()) finish("invalid");
       } catch {
         finish("end");
       }

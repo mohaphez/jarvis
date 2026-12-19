@@ -151,3 +151,9 @@ Change cue meanings only at the host transition mapping and [cue pattern table](
 Timer 0.3.0 cues now follow authoritative module events rather than host-elapsed job notices. The closed Timer vocabulary adds `timer-ask-target` (“Which timer?”), `timer-cancelled` (“Timer cancelled.”) and `timer-status` (“Here is the timer status.”); when the pinned speech pack lacks a clip, the existing bounded eSpeak/tone fallback is used. Start, status, cancel, clarification and completion each have one local cue attempt at a safe pause with explicit failure output; completion is permitted while resting and deferred across mute until a safe unmuted pause or expiry. No title, ID or module text enters synthesis. Synthetic 60-second PTY evidence and cue-refusal/mute behavior are in [local module service](local-module-service.md); physical audibility remains unverified.
 
 On a recognized action turn, suppressed model frames never enter the shared audio player. This preserves a local cue already playing. A synthetic overlapping reply produced no model frames at the sink and the start cue remained audible in the PCM trace.
+
+The 157-clip pack adds `timer-upgrade` (“Timer needs an update.”). The three previous
+manifest digests remain supported. A missing clip uses the existing local synthesis and
+failure-tone fallback. A packaged replay after skipping the upgrade delivered two local
+cues for two requests without playing either injected model confirmation. Physical speaker
+output remains unverified.

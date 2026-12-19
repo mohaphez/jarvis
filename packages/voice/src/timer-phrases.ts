@@ -20,7 +20,9 @@ for (const [unit, maximum] of [["second", 60], ["minute", 60], ["hour", 24]] as 
   }
 }
 
-export type TimerCue = "timer-started" | "timer-expired" | "timer-complete" | "timer-elapsed" | "timer-idle" |
+timerPhrases.set("timer-upgrade", "Timer needs an update.");
+
+export type TimerCue = "timer-upgrade" | "timer-started" | "timer-expired" | "timer-complete" | "timer-elapsed" | "timer-idle" |
   "timer-pending" | "timer-unknown" | "timer-refused" | "timer-ask-duration" | "timer-ask-unit" |
   "timer-ask-target" | "timer-cancelled" | "timer-status" | `timer-${"second" | "minute" | "hour"}-${number}`;
 

@@ -83,16 +83,18 @@ export async function changeModule(ports: CliPorts, store: ModuleStore, action: 
 }
 
 export async function confirmChange(ports: CliPorts, review: string): Promise<boolean> {
-  if (!trustedTerminal(ports) || !(await ports.stdout.drain(1000)) || !(await ports.stdin().fresh())) return false;
+  if (!trustedTerminal(ports) || !(await ports.stdout.drain(1000))) return false;
   const signal = AbortSignal.timeout(30_000);
   const prompt = menuText(`${review}\n${MODULE_NOTICE}\nPress 2 to confirm this exact change. Any other key cancels. Expires in 30 seconds.`, ports.stdout.columns);
-  if (ports.stdout.writeNow(prompt) !== "written") return false;
-  ports.stdout.write("\u001b[?2004h");
   try {
     const input = ports.stdin();
-    const key = await input.menuKey(signal);
+    const promptState = { shown: false };
+    const key = await input.menuKey(signal, () => {
+      promptState.shown = trustedTerminal(ports) && ports.stdout.writeNow(`\u001b[?2004h${prompt}`) === "written";
+      return promptState.shown;
+    });
     if (key === "end" && !signal.aborted) input.close();
-    return key === 2 && !signal.aborted;
+    return promptState.shown && key === 2 && !signal.aborted && trustedTerminal(ports);
   }
   finally { ports.stdout.write("\u001b[?2004l"); }
 }

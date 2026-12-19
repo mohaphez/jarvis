@@ -284,7 +284,7 @@ function parseStatus(canonical: string, raw: string): TimerIntent | null {
     (hasTimer && (/^(?:how (?:much|long)|what(?:'s| is)? (?:left|remaining|the status|our|my|the)|status|check|is |has |did |what time|when .*timer|which timer)/u.test(raw) ||
       /\b(?:left|remaining|status|still running|finished|done|expired|how much|how long)\b/u.test(raw)));
   if (!statusQuestion) return null;
-  if (/^(?:set|start|create|make|put on|begin|give me|gimme)\b/u.test(raw)) return null;
+  if (/^(?:set|start|run|create|make|put on|begin|give me|gimme)\b/u.test(raw)) return null;
   if (timerHasQuote(canonical) || timerIsReported(raw)) return { kind: "refused", reason: "quoted" };
   if (timerIsNegative(raw) && !/^(?:is|has|did|what|how|status)/u.test(raw)) return { kind: "refused", reason: "negated" };
   if (/\btimers\b/u.test(raw)) return { kind: "refused", reason: "unsupported" };

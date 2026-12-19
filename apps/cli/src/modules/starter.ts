@@ -4,6 +4,7 @@ import { isAbsolute, join, normalize } from "node:path";
 import { type ArtifactPin, type InstalledModule, ModuleStore, packModule, readArtifact } from "@jarvis/modules";
 import { checkEngineCompatibility, hasControlCharacters, isSemanticVersion } from "@jarvis/sdk";
 
+import { PREVIOUS_TIMER } from "../timer/source.js";
 import type { CliPorts } from "../ports.js";
 import { confirmChange, trustedTerminal } from "./actions.js";
 import { isSha256 } from "./input.js";
@@ -28,7 +29,7 @@ const STARTER_SPECS: ReadonlyMap<string, StarterSpec> = new Map(Object.entries({
     optional: false,
     approveCapability: true,
     review: "Install and enable Timer. Approve only timer [local]. By default, hands-free voice can start countdowns with alerts even if desktop checks fail.",
-    upgradeFrom: [{ version: "0.2.0", sha256: "5ce3c21b0a7c0e3e40b3442c05d5c738569981ac0eb8ba6049b36b249c95743c" }],
+    upgradeFrom: [PREVIOUS_TIMER],
   },
   "english-coach": {
     label: "English Coach",
@@ -161,10 +162,10 @@ async function offerTimerUpgrade(
     `Current ${oldPin.version} SHA-256 ${oldPin.sha256}\nNew ${pin.version} SHA-256 ${pin.sha256}\n` +
     "Enable named timers and local alarms. Approve only timer [local] for this version. " +
     "Timer names and events stay in private module storage. Keep verification settings and a rollback copy. " +
-    "Press 2 to accept this exact upgrade or Enter to skip.";
+    "Skipping leaves Timer unavailable in this version of Jarvis.";
   if (!(await confirmChange(ports, review))) {
     if (ports.stdin().closed) return;
-    say(ports, "Skipped. Existing Timer remains installed and unchanged.");
+    say(ports, "Timer upgrade skipped. Timer is off for this run. Restart Jarvis to review the update.");
     return;
   }
   const unchanged = async (): Promise<boolean> => {

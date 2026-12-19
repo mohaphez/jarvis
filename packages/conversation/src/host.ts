@@ -103,8 +103,8 @@ export interface ConversationHostOptions extends VoiceUsageOptions {
    * the final words. It never supplies text, authority or a completion decision.
    */
   readonly incompleteSpeech?: (text: string) => boolean;
-  /** Trusted observation for a plausible local turn rejected because speech overlapped audio. */
-  readonly ambiguousSpeech?: (request: { readonly session: number; readonly input: string }) => void;
+  /** Non-executing feedback for a rejected local turn with ambiguous speech evidence. */
+  readonly ambiguousSpeech?: (request: { readonly session: number; readonly input: string; readonly reason: "overlap" | "noSpeech" | "blocked" }) => void;
   /** Local capability guidance sampled at each connection; no module text or execution authority. */
   readonly localCapabilities?: LocalCapabilities | (() => LocalCapabilities);
   /** Numeric only: bounded capability stage/failure counters from the trusted owner. No text or payloads. */
@@ -278,7 +278,7 @@ export class ConversationHost {
   readonly #clientAction: ConversationActionHandler | undefined;
   readonly #localProposal: LocalProposalHandler | undefined;
   readonly #incompleteSpeech: ((text: string) => boolean) | undefined;
-  readonly #ambiguousSpeech: ((request: { readonly session: number; readonly input: string }) => void) | undefined;
+  readonly #ambiguousSpeech: ((request: { readonly session: number; readonly input: string; readonly reason: "overlap" | "noSpeech" | "blocked" }) => void) | undefined;
   readonly #capabilityDiagnostics: (() => Readonly<Record<string, number>>) | undefined;
   readonly #liveProviders: boolean;
   readonly #voiceDestination: ProviderDestination | null;
@@ -860,8 +860,8 @@ export class ConversationHost {
       actions: this.#clientAction === undefined && this.#localProposal === undefined ? undefined :
         new ActionTurn(this.#clock, id, this.#clientAction, this.#localProposal, (turn, reason) => {
           this.#turnRejects[reason]++;
-          if (reason === "overlap" && this.#isCurrent(owner)) {
-            this.#ambiguousSpeech?.({ session: owner.id, input: turn.phrase });
+          if ((reason === "overlap" || reason === "noSpeech" || reason === "blocked") && !turn.control && this.#isCurrent(owner)) {
+            this.#ambiguousSpeech?.({ session: owner.id, input: turn.phrase, reason });
           }
         }),
       controls: new PhraseControls(

@@ -90,10 +90,10 @@ const NON_DIRECT_ASK = /^(?:i(?:'d| would)? (?:like|love|want|need)|i wanna)(?: 
 /** Request verbs/nouns that express genuine Timer intent. */
 const LEADING_INTENT: readonly RegExp[] = [
   /^(?:can|could|may) i(?: please)? (?:get|have)(?: |$)/u,
-  /^i(?:'d| would)? (?:like|love|want|need)(?: to)?(?: have| get| set| start| create| make| put| put on| begin)?(?: |$)/u,
+  /^i(?:'d| would)? (?:like|love|want|need)(?: to)?(?: have| get| set| start| run| create| make| put| put on| begin)?(?: |$)/u,
   /^i wanna(?: |$)/u,
   /^(?:give me|gimme|get me)(?: |$)/u,
-  /^(?:set up|set|start|create|make|put on|put|begin)(?: |$)/u,
+  /^(?:set up|set|start|run|create|make|put on|put|begin)(?: |$)/u,
 ];
 
 const UNIT_WORD = /^(?:seconds?|minutes?|hours?)$/u;
@@ -159,7 +159,7 @@ export function timerIsNegative(text: string): boolean {
   return /\b(?:don'?t|do not|does not|did not|never|not|no|without|stop|cancel|remove|delete|clear|forget|ignore)\b/u.test(text);
 }
 
-const COMMAND_WORD = /\b(?:set(?:\s+up)?|start|create|make|put on|give me|gimme|get me|need|want|i'd like|i would like)\b/u;
+const COMMAND_WORD = /\b(?:set(?:\s+up)?|start|run|create|make|put on|give me|gimme|get me|need|want|i'd like|i would like)\b/u;
 
 export function timerHasQuote(canonical: string): boolean {
   return /["`]/u.test(canonical) || /^'|'$/u.test(canonical.trim());
@@ -287,7 +287,7 @@ export function isIncompleteTimerSpeech(input: unknown): boolean {
   const framedResult = stripTimerFraming(raw);
   const framed = framedResult.text;
   if (framed.length === 0) return framedResult.direct;
-  if (/\b(?:set up|set|start|create|make|put on|give me|i need|i want|i'd like)(?: (?:a|an|the))?(?: timer)?$/u.test(raw)) {
+  if (/\b(?:set up|set|start|run|create|make|put on|give me|i need|i want|i'd like)(?: (?:a|an|the))?(?: timer)?$/u.test(raw)) {
     return true;
   }
   const parsed = parseDurationExpression(framed);

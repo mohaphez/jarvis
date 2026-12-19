@@ -403,3 +403,9 @@ The production local proposal path now uses `apps/cli/src/timer/intent.ts` for w
 ### Intent validation and early replies (19 December 2026)
 
 Structured intent validation now rejects alternative/compound durations, conditions, multi-action tails and unknown title fallback, supports explicit `for <title> for <duration>` and general polite/acknowledgement framing, and keeps ambiguous status target clarification/frozen-ID cancellation. The provider early action gate suppresses assistant transcript and PCM for fresh action candidates (including split, status and failed requests) before local receipts while ordinary chat plays normally; verified with distinguishable synthetic PCM. All new fixed cue clips are present in pack3 (`ec450b03…a4bb`); no clip is missing.
+
+“Run” works as a direct Timer command alongside “set” and “start”. In a packaged terminal,
+two separate requests each started one countdown after upgrade. With the upgrade skipped,
+both requests produced local guidance and zero starts. A transcript without matching local
+speech could trigger feedback only. A fresh request after that rejection succeeded with
+the approved module. Injected model confirmations stayed silent and ordinary chat played.

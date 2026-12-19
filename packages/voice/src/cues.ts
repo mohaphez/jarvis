@@ -86,7 +86,7 @@ export async function renderCue(
   }
   if (signal.aborted) return [];
   if (cue === "timer-complete") return fallbackCue("timer-expired");
-  if (cue === "timer-refused" || cue === "timer-unknown") return fallbackCue("start-failed");
+  if (cue === "timer-upgrade" || cue === "timer-refused" || cue === "timer-unknown") return fallbackCue("start-failed");
   return fallbackCue(Object.hasOwn(PATTERNS, cue) ? cue as Pattern : "timer-status");
 }
 

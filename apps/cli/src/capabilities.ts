@@ -5,7 +5,7 @@ import { ModuleStore, type InstalledModule } from "@jarvis/modules";
 
 import type { DesktopJobs } from "./desktop-jobs.js";
 import { REVIEWED_INSTALLED_ADAPTERS, type ReviewedInstalledAdapter } from "./adapters/registry.js";
-import { REVIEWED_TIMER } from "./timer/source.js";
+import { PREVIOUS_TIMER, REVIEWED_TIMER } from "./timer/source.js";
 import { VOICE_ACTIONS, type VoiceAction } from "./modules/verification.js";
 
 /** Why one installed or configured capability cannot run now. Safe to show locally. */
@@ -258,6 +258,12 @@ export async function buildCapabilityInventory(request: InventoryRequest): Promi
   return Object.freeze({ entries, providerTools: Object.freeze(providerTools) });
 }
 
+export function needsTimerUpgrade(entry: CapabilityInventoryEntry | undefined): boolean {
+  return entry?.id === REVIEWED_TIMER.id && entry.reason === "pin_mismatch" &&
+    entry.version === PREVIOUS_TIMER.version && entry.sha256 === PREVIOUS_TIMER.sha256 &&
+    entry.enabled && entry.capabilityApproved;
+}
+
 /** Short one-step reason line for local owner guidance/help. Never includes module text. */
 export function capabilityReasonText(entry: CapabilityInventoryEntry): string {
   switch (entry.reason) {
@@ -266,6 +272,10 @@ export function capabilityReasonText(entry: CapabilityInventoryEntry): string {
     case "not_installed":
       return `${entry.label} is not installed. Quit and run jarvis modules to review the staged package, then restart.`;
     case "pin_mismatch":
+      if (needsTimerUpgrade(entry)) {
+        const command = entry.handsFree ? "jarvis run --hands-free" : "jarvis run";
+        return `Timer needs an update. Type quit, run ${command} and press 2 at the Timer upgrade prompt.`;
+      }
       return `${entry.label} does not match the reviewed version and digest. Quit and run jarvis modules status ${entry.id} to review it.`;
     case "disabled":
       return `${entry.label} is disabled. Quit and run jarvis modules to enable the reviewed package, then restart.`;

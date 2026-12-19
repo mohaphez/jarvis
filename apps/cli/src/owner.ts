@@ -44,7 +44,7 @@ import { ConversationMemory } from "./memory/conversations.js";
 import { memoryData } from "./memory/review.js";
 import { coachAvailable, openReviewedCoach } from "./coach/source.js";
 import { offerStarterModules } from "./modules/starter.js";
-import { buildCapabilityInventory, capabilityReasonText, liveDesktopCapability, type CapabilityInventory } from "./capabilities.js";
+import { buildCapabilityInventory, capabilityReasonText, liveDesktopCapability, needsTimerUpgrade, type CapabilityInventory } from "./capabilities.js";
 import { resemblesReviewedAdapterSpeech, REVIEWED_INSTALLED_ADAPTERS, selectReviewedAdapter, selectTypedAdapterCommand } from "./adapters/registry.js";
 import { deliverOneDue, readReminderConfig, ReminderStore } from "./reminders/service.js";
 import {
@@ -873,10 +873,19 @@ class Owner {
     return false;
   }
 
-  /** A plausible local Timer request was rejected for speech/assistant overlap; ask for a retry. */
-  readonly ambiguousSpeech = ({ session, input }: { readonly session: number; readonly input: string }): void => {
+  #timerUnavailable(signal: AbortSignal, session: number): string {
+    this.#beginTrustedActionTurn();
+    const entry = this.#inventory?.entries.find((candidate) => candidate.id === REVIEWED_TIMER.id);
+    const message = entry === undefined ? "Timer is unavailable in this host." : capabilityReasonText(entry);
+    this.#screen.line(message);
+    if (this.#handsFree) this.#jobs.timerReply(signal, needsTimerUpgrade(entry) ? "upgrade" : "unavailable", session);
+    return message;
+  }
+
+  /** Rejected speech can trigger a local explanation, never an action. */
+  readonly ambiguousSpeech = ({ session, input, reason }: { readonly session: number; readonly input: string; readonly reason: "overlap" | "noSpeech" | "blocked" }): void => {
     const status = this.#host?.status();
-    if (!this.#handsFree || !this.#capabilities.timer || status?.session !== session || status.state !== "active" || !this.#jobsDisclosable()) {
+    if (!this.#handsFree || status?.session !== session || status.state !== "active" || !this.#jobsDisclosable()) {
       return;
     }
     const parsed = parseSpokenTimerProposal(input);
@@ -884,10 +893,14 @@ class Owner {
     if (parsed === null && request.kind === "none" && parseTimerIntent(input).kind === "none") return;
     this.#proposalDiag.ambiguous++;
     this.#abortTimerFeedback();
-    this.#beginTrustedActionTurn();
     const feedback = new AbortController();
     this.#timerFeedbackAbort = feedback;
-    this.#jobs.timerReply(feedback.signal, "ambiguous");
+    if (!this.#capabilities.timer) {
+      this.#timerUnavailable(feedback.signal, session);
+      return;
+    }
+    this.#beginTrustedActionTurn();
+    this.#jobs.timerReply(feedback.signal, reason === "overlap" ? "ambiguous" : "retry");
   };
 
   readonly localProposal: LocalProposalHandler = ({ session, input, signal, startedAt, speechStartedAt }) => {
@@ -962,12 +975,8 @@ class Owner {
         // the host reports the real reason and never lets a model guess an outcome.
         this.#proposalDiag.timer++;
         this.#clearTimerClarification();
-        this.#beginTrustedActionTurn();
-        const entry = this.#inventory?.entries.find((candidate) => candidate.id === REVIEWED_TIMER.id);
-        const message = entry === undefined ? "Timer is unavailable in this host." : capabilityReasonText(entry);
+        const message = this.#timerUnavailable(signal, session);
         this.#memory?.timerOutcome(session)?.(message);
-        this.#screen.line(message);
-        if (this.#handsFree) this.#jobs.timerReply(signal, "refused", session);
         return true;
       }
       if (intent.kind === "start") {

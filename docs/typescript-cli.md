@@ -22,7 +22,12 @@ At “Standby ready”, say “Hey Jarvis”,
 wait for the connection sound and then give the request. Repeating “Hey Jarvis” at the
 start of a connected English command is fine.
 
-- Say “Set a timer for one minute” or “I wanna ask you to set up a one minute timer”.
+If you see **Upgrade Timer to 0.3.0?**, review the package and tap `2` once to accept.
+Wait for **Timer upgraded to 0.3.0**. Enter skips the upgrade and leaves Timer unavailable.
+To review it again, type `quit` and restart with `jarvis run --hands-free`. You can still talk
+with Jarvis while Timer is off.
+
+- Say “Set a timer for one minute” or “Run a one-minute timer”.
   A short pause before “timer” is fine. Jarvis also accepts a greeting after the request.
   Asking about a timer, quoting someone or saying “don't set a timer” starts nothing.
   If speech overlaps a reply, wait for the retry prompt and repeat your request.

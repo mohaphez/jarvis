@@ -135,7 +135,11 @@ off only for the reviewed hands-free Timer action.
 
 ### Upgrade, rollback and data
 
-Install/update/rollback remain explicit module-manager operations with exact pins. Updating
+[Guided setup](module-management.md) offers the reviewed 0.2.0 to 0.3.0 upgrade with
+one explicit confirmation for the new local grant. Skipping keeps the old installation
+and prevents dispatch. Recognized requests give update guidance until approval.
+
+Manual install, update and rollback remain explicit module-manager operations with exact pins. Updating
 Timer/Text Stats clears all capability approvals and disables the module; enabling alone is
 not approval. Rollback restores old bytes disabled with cleared approvals and preserves the
 old catalog/artifacts. Timer title/state exists only in the module's private SQLite/secondary

@@ -308,7 +308,7 @@ export class OwnerJobs {
     return Object.freeze(diagnostics);
   }
 
-  timerReply(signal: AbortSignal, kind: "status" | "refused" | "ambiguous" | "clarify-duration" | "clarify-unit", session?: number): void {
+  timerReply(signal: AbortSignal, kind: Parameters<TimerOwner["voiceReply"]>[1], session?: number): void {
     if (!this.#busy && this.#terminal.disclosable()) this.#timer?.voiceReply(signal, kind, session);
   }
 

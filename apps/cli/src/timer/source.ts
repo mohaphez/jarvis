@@ -1,5 +1,7 @@
 import type { ReviewedModulePin } from "../modules/broker.js";
 
+export const PREVIOUS_TIMER = Object.freeze({ version: "0.2.0", sha256: "5ce3c21b0a7c0e3e40b3442c05d5c738569981ac0eb8ba6049b36b249c95743c" });
+
 /** Exact reviewed Timer 0.3.0 local-actions identity. New bytes require a new version and pin. */
 export const REVIEWED_TIMER = Object.freeze({
   id: "timer",

@@ -150,10 +150,20 @@ export class TimerOwner {
 
   statusFromCache(): TimerStatus { return this.voiceStatus(); }
 
-  voiceReply(signal: AbortSignal, kind: "status" | "refused" | "ambiguous" | "clarify-duration" | "clarify-unit", session?: number): void {
+  voiceReply(signal: AbortSignal, kind: "status" | "upgrade" | "unavailable" | "retry" | "refused" | "ambiguous" | "clarify-duration" | "clarify-unit", session?: number): void {
     if (signal.aborted || !this.#timerAllowed("hands-free")) return;
     if (kind === "status") {
       void this.#queryStatus(undefined, "hands-free", signal, session);
+      return;
+    }
+    if (kind === "upgrade" || kind === "unavailable") {
+      // The inventory has already displayed the exact reason. A duration retry cannot fix it.
+      this.#queueReply("hands-free", kind === "upgrade" ? "timer-upgrade" : "timer-refused", true);
+      return;
+    }
+    if (kind === "retry") {
+      const retry = "Timer request could not be verified. Please say the request again.";
+      this.#showFeedback(signal, "hands-free", retry, "timer-refused", true, retry);
       return;
     }
     const text = kind === "refused"
@@ -179,6 +189,10 @@ export class TimerOwner {
     this.#showPrivate(text, fallback);
     if (isAborted(signal) || !this.#timerAllowed(mode) || !this.#options.terminal.disclosable()) return;
     if (mode !== "hands-free") return;
+    this.#queueReply(mode, cue, localFallback);
+  }
+
+  #queueReply(mode: Mode, cue: TimerCue, localFallback: boolean): void {
     const now = performance.now();
     this.#reply = { mode, cue, localFallback, dueAt: now + LOCAL_CUE_FALLBACK_MS, expiresAt: now + 12_000, shownText: true };
     this.#scheduleNoticeTimer(LOCAL_CUE_FALLBACK_MS);
