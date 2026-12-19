@@ -58,6 +58,8 @@ compatible 153-clip manifest are verified by digest before use.
 
 ## Installed source and approval order
 
+Timer uses the shared reviewed installed adapter helper `openReviewedInstalledAdapter` in `apps/cli/src/adapters/installed.ts`; `openReviewedTimer` keeps Timer's exact reviewed pin, fingerprint and elapsed receipt validator while sharing module/file verification, active-snapshot checks, sandbox discovery and executor binding with other reviewed installed tools such as Text Stats.
+
 `openReviewedTimer({ store, isAllowed, signal, lifetimeMs, onStarted })` explicitly verifies
 and opens the reviewed Timer. The owner supplies its own profile's `ModuleStore`, a live
 literal-true permission check, and a withdrawal signal independent of voice. Abort it on

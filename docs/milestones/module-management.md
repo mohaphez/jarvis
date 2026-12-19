@@ -33,12 +33,21 @@ exception policy. Physical lock behavior remains unverified.
 owned profile store path, an absolute staged directory and reviewed artifact pins. The owner
 terminal calls it under the profile lease before voice startup. The installed Linux runtime
 looks for `beta-2/<module>-<version>.jmod` under its installation prefix. The engine pins
-Timer 0.2.0 and English Coach 0.1.0 independently of any catalog. No network lookup runs.
+Timer 0.2.0, English Coach 0.1.0 and the optional Text Stats 0.1.0 independently of any
+catalog. Text Stats is optional: when an older sidecar directory contains only Timer and
+English Coach, guided setup stays quiet about the missing optional package and continues to
+work. No network lookup runs.
 
-For a missing Timer or English Coach, it offers one English review with the exact id, version
-and full digest. A fresh `2` installs and enables that package. Timer also approves only its
-declared `timer` local capability. Enter skips. No module runs. The prompt distinguishes
-installation from [hands-free run authorization](../security/permission-model.md).
+For a missing Timer, English Coach or staged Text Stats, it offers one English review with the
+exact id, version, full digest and reviewed local capability disclosure. A fresh `2` installs
+and enables that package. For Timer, that same reviewed choice approves only its declared
+`timer` local capability. English Coach requests none. Text Stats requests `text-stats
+[local]`, but guided setup does not approve it automatically: the review says so, and the
+person must review and approve it deliberately with `jarvis modules status text-stats` before
+typed or hands-free use. Enter skips. No module runs and no approval occurs without an explicit
+choice. Existing installations, disabled modules and revoked capabilities remain untouched,
+so repeating setup never renews a revoked grant. The prompt
+distinguishes installation from [hands-free run authorization](../security/permission-model.md).
 Provider and voice permissions remain separate.
 
 The helper reuses the module manager's private-terminal confirmation and bounded artifact
@@ -50,13 +59,14 @@ status and use the module manager. Starter setup does not update versions. Parti
 stops that module, reports that earlier steps may have completed and requires manual review;
 the sequence is not an atomic transaction and is never automatically retried.
 
-A disposable real-terminal journey with the supplied Timer and Coach 0.1.0 artifacts verified
-skip, explicit configuration, a quiet repeat and preservation of a revoked Timer approval.
-A separate non-TTY run and missing-sidecar check verified that no store was created. CLI
-build, lint and type checking passed on Node 22.22.3. A separate disposable installation
-configured Timer 0.2.0 and Coach 0.1.0 at startup with simulated desktop events. The real
-sandboxed one-minute countdown completed in 60.09 seconds and saved its result. Live speech,
-physical desktop observation and audio remain unverified.
+A disposable real-terminal journey with the supplied Timer, Coach 0.1.0 and Text Stats 0.1.0
+artifacts verified one-choice configuration with exact disclosure, skipping, a quiet repeat,
+preservation of a revoked Text Stats grant, and Timer+Coach-only sidecar directories with and
+without the optional Text Stats artifact. Combined startup used the three-module staged
+catalog with simulated desktop events; only-Text-Stats and only-Timer capability views were
+checked separately, including live wake authorization refresh and lock/revocation changes so
+one adapter cannot advertise another. Live speech, physical desktop observation and audio
+remain unverified.
 
 The lifecycle is absent, installed disabled, enabled, and removed. An incompatible or damaged installation is never active. Installation, update and rollback leave the module disabled with no approvals. Enabling exposes bounded untrusted skills. Approving a capability against the exact artifact digest exposes only that capability's declared tools. It does not authorize an invocation. [Permission rules](../security/permission-model.md) still govern every call.
 

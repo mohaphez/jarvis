@@ -18,9 +18,11 @@ This is the terminal portion of [M6](../DEFINITION_OF_DONE.md#m6-desktop), not c
 that gate. Home and Settings both open the [Conversations menu](reviewed-memory.md#conversation-archive)
 (sharing, local archive and deletion), while Settings also opens Modules (including
 per-action verification), Memory (reviewed vault), voice limits, diagnostics, keys, audio and
-wake options. A desktop tray, login-startup opt-in, notification preferences and a system
-tray pause/emergency-stop control remain unimplemented; the terminal `mute`, `stop`,
-`shutdown`, urgent commands and control socket remain the current pause/stop path.
+wake options. Settings also groups local agent, X11 desktop actions, connectors, reminders,
+tray/startup, diagnostics and help under More apps, diagnostics and help. `jarvis tray` provides
+an X11 status icon with private IPC pause/resume/emergency-stop over the existing owner control
+socket, and `jarvis tray autostart on|off|status` manages only a reversible XDG desktop entry.
+Wayland tray and physical desktop panel behavior remain NOT VERIFIED.
 On 18 December 2026 a disposable terminal exercised its direct command for opt-in,
 search, thread display, deletion and sharing withdrawal. Settings can request wake options and limits
 for one reviewed run during the current menu visit. Conversation can use languages the selected model actually

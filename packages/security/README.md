@@ -1,5 +1,7 @@
 # @jarvis/security
 
+`createX11DesktopSurface(environment)` provides the X11-only desktop observation/action boundary: bounded helper queries, exact window identity/focus checks, relative click, bounded ASCII typing and allowlisted app launch using a minimal X11 child environment. No Wayland backend or screenshot capture is offered.
+
 Local authority for provider consent, operating-system credentials, profile ownership and
 same-user control. Consent is deny-by-default and binds the exact provider, endpoint
 environment, model and role. No microphone or wake permission creates hosted consent.

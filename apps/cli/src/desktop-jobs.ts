@@ -16,7 +16,7 @@ export class DesktopJobs {
   #locked = false;
   readonly #verification: Readonly<Record<VoiceAction, boolean>>;
 
-  constructor(observer: DesktopLockObserver, terminal: () => boolean, verification: Readonly<Record<VoiceAction, boolean>> = { timer: true, coach: true }) {
+  constructor(observer: DesktopLockObserver, terminal: () => boolean, verification: Readonly<Record<VoiceAction, boolean>> = { timer: true, coach: true, "text-stats": true }) {
     this.#observer = observer;
     this.#verification = verification;
     this.#terminal = terminal;
@@ -61,8 +61,9 @@ export class DesktopJobs {
       case "invalid_observation":
       case "subscriber_failed":
         return "Desktop checks stopped. Protected actions and history are off. Screen locks cannot be monitored.";
-      case "starting":
       case "locked":
+        return "Desktop locked. Private actions are paused.";
+      case "starting":
       case "changed":
       case "unlocked":
       case "closed":

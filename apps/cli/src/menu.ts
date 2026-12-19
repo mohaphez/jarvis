@@ -102,10 +102,10 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
       say(copy.runVisit);
       const choice = await pick(copy.settings, [
         item("model", "chooseModel", "modelsHelp"), item("key", "key", "keyHelp"),
-        item("diagnostics", "diagnostics", "diagnosticsHelp"), item("audio", "audio", "audioHelp"),
-        item("wake", "wake", "wakeHelp"), item("access", "access", "accessHelp"),
-        item("limits", "limits", "limitsHelp"), item("conversations", "conversations", "conversationsHelp"),
-        item("help", "help", "helpText"), item("modules", "modules", "modulesHelp"),
+        item("audio", "audio", "audioHelp"), item("wake", "wake", "wakeHelp"),
+        item("access", "access", "accessHelp"), item("limits", "limits", "limitsHelp"),
+        item("conversations", "conversations", "conversationsHelp"), item("modules", "modules", "modulesHelp"),
+        item("more", "more", "moreHelp"),
       ]);
       switch (choice) {
         case undefined: return 0;
@@ -115,14 +115,6 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
           await actions("key", [
             { label: "keySet", help: "keyHelp", args: ["key", "set"] },
             { label: "keyRemove", help: "keyRemoveHelp", args: ["key", "remove"] },
-          ]);
-          break;
-        case "diagnostics":
-          say(`${copy.diagnostics}: ${copy[loaded.profile.diagnostics.enabled ? "on" : "off"]}`);
-          await actions("diagnostics", [
-            { label: "on", help: "diagnosticsHelp", args: ["diagnostics", "on"] },
-            { label: "off", help: "diagnosticsHelp", args: ["diagnostics", "off"] },
-            { label: "diagnosticsNow", help: "diagnosticsHelp", args: ["diagnostics"] },
           ]);
           break;
         case "audio":
@@ -151,8 +143,36 @@ export async function menu(ports: CliPorts, initial: "home" | "settings", dispat
           if (await ports.stdin().fresh()) await dispatch(["conversations"], ports);
           else say(copy.cancelled);
           break;
-        case "help": say(copy.helpText); break;
         case "modules": await dispatch(["modules"], ports); break;
+        case "more": {
+          const more = await pick(copy.more, [
+            item("agent", "agent", "agentHelp"), item("desktop", "desktop", "desktopHelp"),
+            item("connectors", "connectors", "connectorsHelp"), item("reminders", "reminders", "remindersHelp"),
+            item("tray", "tray", "trayHelp"), item("diagnostics", "diagnostics", "diagnosticsHelp"),
+            item("help", "help", "helpText"), item("back", "back"),
+          ]);
+          if (more === "agent" && await ports.stdin().fresh()) await dispatch(["agent"], ports);
+          else if (more === "desktop" && await ports.stdin().fresh()) await dispatch(["desktop"], ports);
+          else if (more === "connectors" && await ports.stdin().fresh()) await dispatch(["connectors"], ports);
+          else if (more === "reminders" && await ports.stdin().fresh()) await dispatch(["reminders"], ports);
+          else if (more === "tray") {
+            say(copy.trayHelp);
+            const trayChoice = await pick(copy.tray, [
+              item("status", "on", "trayHelp"), item("on", "on", "trayHelp"),
+              item("off", "off", "trayHelp"), item("back", "back"),
+            ]);
+            const action = trayChoice === "status" ? "status" : trayChoice === "on" ? "on" : trayChoice === "off" ? "off" : undefined;
+            if (action !== undefined && await ports.stdin().fresh()) await dispatch(["tray", "autostart", action], ports);
+          } else if (more === "diagnostics") {
+            say(`${copy.diagnostics}: ${copy[loaded.profile.diagnostics.enabled ? "on" : "off"]}`);
+            await actions("diagnostics", [
+              { label: "on", help: "diagnosticsHelp", args: ["diagnostics", "on"] },
+              { label: "off", help: "diagnosticsHelp", args: ["diagnostics", "off"] },
+              { label: "diagnosticsNow", help: "diagnosticsHelp", args: ["diagnostics"] },
+            ]);
+          } else if (more === "help") say(copy.helpText);
+          break;
+        }
       }
     }
     return 0;

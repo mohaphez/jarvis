@@ -3,6 +3,7 @@ import type { InstalledModule } from "@jarvis/modules";
 import { REVIEWED_COACH } from "@jarvis/providers";
 import { z } from "zod";
 
+import { REVIEWED_TEXT_STATS } from "../adapters/registry.js";
 import { pickMenu } from "../menu-view.js";
 import type { CliPorts } from "../ports.js";
 import { REVIEWED_TIMER } from "../timer/source.js";
@@ -12,6 +13,11 @@ import { identity, say } from "./view.js";
 export const VOICE_ACTIONS = {
   timer: { pin: REVIEWED_TIMER, action: REVIEWED_TIMER.tool, required: false },
   coach: { pin: REVIEWED_COACH, action: REVIEWED_COACH.skill, required: true },
+  "text-stats": {
+    pin: { id: REVIEWED_TEXT_STATS.pin.module, version: REVIEWED_TEXT_STATS.pin.version, sha256: REVIEWED_TEXT_STATS.pin.sha256 },
+    action: REVIEWED_TEXT_STATS.pin.tool,
+    required: REVIEWED_TEXT_STATS.verificationDefault,
+  },
 } as const;
 export type VoiceAction = keyof typeof VOICE_ACTIONS;
 
@@ -43,7 +49,10 @@ function required(entries: readonly Rule[], action: VoiceAction): boolean {
 
 export async function verificationPolicy(profile: string): Promise<Readonly<Record<VoiceAction, boolean>> | null> {
   const entries = await load(profile);
-  return entries === null ? null : { timer: required(entries, "timer"), coach: required(entries, "coach") };
+  if (entries === null) return null;
+  const result: Partial<Record<VoiceAction, boolean>> = {};
+  for (const action of Object.keys(VOICE_ACTIONS) as VoiceAction[]) result[action] = required(entries, action);
+  return Object.freeze(result as Record<VoiceAction, boolean>);
 }
 
 export async function verificationMenu(ports: CliPorts, profile: string, installed: InstalledModule): Promise<void> {

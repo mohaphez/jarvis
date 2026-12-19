@@ -372,9 +372,10 @@ A real minute produced one start cue, one decreasing status cue after idle disco
 completion cue while resting, elapsed status and idle status after restart, with singular
 “1 second” feedback. Source and packaged traces with clips matched; a separate isolated-home
 packaged quick run exercised generated tone fallback. Status sharing returned a fresh reading
-only for the status delegation and the unrelated delegation got no Timer data. Commands:
-`pnpm --filter @jarvis/{core,conversation,providers,voice,agents,memory,cli} run check`,
-disposable `parser-check.mjs`, `P1/memory-check.mjs`, `quick-driver.mjs`,
-`boundary-driver.mjs`, `overlap-driver.mjs`, `status-share-driver.mjs`, `t4-driver.mjs` (see
-private validation records). No repository tests changed. Live model patience/timing,
-physical audio and hardware remain NOT VERIFIED.
+only for the status delegation and the unrelated delegation got no Timer data. Commands checked: `pnpm --filter @jarvis/{core,conversation,providers,voice,agents,memory,cli} run check`.
+Reproduce the synthetic journeys in a disposable profile with a fake local provider/audio
+fixture: parse natural requests, split speech across a backchannel with 250/750 ms transcript
+pauses, overlap assistant audio with fresh speech, clarify missing duration/unit, and run a
+real one-minute sandbox Timer for start/status/completion/elapsed cues; package the same flow
+for the Linux bundle. No repository tests changed. Live model patience/timing, physical audio
+and hardware remain NOT VERIFIED.

@@ -5,6 +5,11 @@ import { SESSION_LIMITS } from "@jarvis/configuration";
 import { VOICE_START_LIMITS } from "@jarvis/core";
 import { WAKE_THRESHOLD } from "@jarvis/voice";
 
+import { agentCommand } from "./agent/command.js";
+import { desktopCommand } from "./desktop/command.js";
+import { connectorsCommand } from "./connectors/command.js";
+import { remindersCommand } from "./reminders/command.js";
+import { trayCommand } from "./tray/tray.js";
 import { audioCheck } from "./audio-check.js";
 import { audioCalibrate, audioProfiles, audioReset, audioSaveCurrent } from "./audio-commands.js";
 import { sendCommand } from "./client.js";
@@ -49,6 +54,11 @@ const HELP = [
   "  settings                  Change preferences in one terminal visit.",
   "  doctor                    Read-only local configuration diagnostics; no key, network or devices.",
   "  modules [help]            Browse local catalogs, manage pinned modules or author new modules.",
+  "  agent [help]              Configure and consent to one local loopback agent endpoint for bounded delegated tasks.",
+  "  desktop [help]            Private X11 session for one approved window: open allowed app, inspect, focus, click or type.",
+  "  connectors [help]         Local-only mail/calendar/browser/files routes with previews, confirmation and reconciliation.",
+  "  reminders [help]          Add, list, cancel or reschedule local reminders with consent and quiet hours.",
+  "  tray [help]               Run the Linux X11 tray with private IPC, pause/resume/emergency-stop and opt-in XDG autostart.",
   "  memory [help]             Review local notes in a private terminal visit; access starts off.",
   "  conversations             Save, search and delete local voice transcripts.",
   "",
@@ -112,6 +122,11 @@ const HELP = [
  */
 export async function runCli(args: readonly string[], ports: CliPorts): Promise<number> {
   if (args[0] === "conversations" && args.length === 1) return conversationsCommand(ports);
+  if (args[0] === "agent") return agentCommand(ports, args.slice(1));
+  if (args[0] === "desktop") return desktopCommand(ports, args.slice(1));
+  if (args[0] === "connectors") return connectorsCommand(ports, args.slice(1));
+  if (args[0] === "reminders") return remindersCommand(ports, args.slice(1));
+  if (args[0] === "tray") return trayCommand(ports, args.slice(1));
   if (args[0] === "modules") return modulesCommand(ports, args.slice(1));
   if (args[0] === "memory") return memoryCommand(ports, args.slice(1));
   let parsed;

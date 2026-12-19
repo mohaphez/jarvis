@@ -4,6 +4,7 @@ import type { DesktopLockReason } from "@jarvis/security";
 import { ModuleStore, type InstalledModule } from "@jarvis/modules";
 
 import type { DesktopJobs } from "./desktop-jobs.js";
+import { REVIEWED_INSTALLED_ADAPTERS, type ReviewedInstalledAdapter } from "./adapters/registry.js";
 import { REVIEWED_TIMER } from "./timer/source.js";
 import { VOICE_ACTIONS, type VoiceAction } from "./modules/verification.js";
 
@@ -65,7 +66,12 @@ interface InventoryRequest {
 const ACTION_LABELS: Readonly<Record<VoiceAction, string>> = Object.freeze({
   timer: "Timer",
   coach: "English Coach",
+  "text-stats": "Text Stats",
 });
+
+function adapterForAction(action: VoiceAction): ReviewedInstalledAdapter | undefined {
+  return REVIEWED_INSTALLED_ADAPTERS.find((adapter) => adapter.action === action);
+}
 
 function desktopReason(desktop: DesktopJobs | undefined, action: VoiceAction): { allowed: boolean; reason: CapabilityReason | null; required: boolean } {
   const required = desktop?.requiresVerification(action) ?? true;
@@ -91,7 +97,8 @@ function reviewedAction(
   request: InventoryRequest,
 ): CapabilityInventoryEntry {
   const spec = VOICE_ACTIONS[action];
-  const label = ACTION_LABELS[action];
+  const adapter = adapterForAction(action);
+  const label = adapter?.label ?? ACTION_LABELS[action];
   const pin = spec.pin;
   const routeAvailable = request.destination !== null && voiceCapabilitiesFor(request.destination) !== undefined;
   const desktop = desktopReason(request.desktop, action);
@@ -101,11 +108,16 @@ function reviewedAction(
   const pinned = installed && source.version === pin.version && source.sha256 === pin.sha256;
   const status = source === undefined ? "absent" : source.status === "active" ? (source.enabled ? "active" : "disabled") : source.status;
   const enabled = source?.enabled === true && status === "active";
-  const capabilityApproved = action !== "timer"
+  const capabilityId = action === "timer" ? REVIEWED_TIMER.id : adapter?.pin.capability;
+  const capabilityApproved = capabilityId === undefined
     ? true
-    : source?.capabilities.some((entry) => entry.capability.id === REVIEWED_TIMER.id && entry.capability.kind === "local" && entry.approved) === true;
+    : source?.capabilities.some((entry) => entry.capability.id === capabilityId && entry.capability.kind === "local" && entry.approved) === true;
+  const expectedTool = action === "timer"
+    ? { server: REVIEWED_TIMER.id, tool: REVIEWED_TIMER.tool, capability: REVIEWED_TIMER.id }
+    : adapter === undefined ? undefined : { server: adapter.pin.server, tool: adapter.pin.tool, capability: adapter.pin.capability };
   const integrityValid = status === "active" && store !== null && activeSnapshot(store, pin.id) &&
-    (action !== "timer" || source?.manifest?.mcpServers.some((server) => server.id === REVIEWED_TIMER.id && server.tools.some((tool) => tool.name === REVIEWED_TIMER.tool && tool.capability === REVIEWED_TIMER.id)) === true);
+    (expectedTool === undefined || source?.manifest?.mcpServers.some((server) => server.id === expectedTool.server &&
+      server.tools.length === 1 && server.tools[0]?.name === expectedTool.tool && server.tools[0].capability === expectedTool.capability) === true);
   const installedValid = installed && pinned && enabled && capabilityApproved && integrityValid;
   let reason: CapabilityReason = "available";
   if (store === null) reason = "configuration_unreadable";
@@ -121,8 +133,8 @@ function reviewedAction(
   return Object.freeze({
     id: pin.id,
     label,
-    kind: action === "timer" ? "tool" : "skill",
-    lifetime: action === "timer" ? "independent-job" : "session-skill",
+    kind: action === "timer" || adapter !== undefined ? "tool" : "skill",
+    lifetime: action === "timer" || adapter !== undefined ? "independent-job" : "session-skill",
     installed,
     enabled,
     pinned,
@@ -196,13 +208,27 @@ export async function buildCapabilityInventory(request: InventoryRequest): Promi
   const list = store?.list() ?? [];
   const timer = reviewedAction("timer", store, list.find((entry) => entry.id === REVIEWED_TIMER.id), request);
   const coach = reviewedAction("coach", store, list.find((entry) => entry.id === REVIEWED_COACH.id), request);
+  const adapters = REVIEWED_INSTALLED_ADAPTERS.map((adapter) =>
+    reviewedAction(adapter.action, store, list.find((entry) => entry.id === adapter.pin.module), request));
+  const excluded = new Set([
+    REVIEWED_TIMER.id,
+    REVIEWED_COACH.id,
+    ...REVIEWED_INSTALLED_ADAPTERS.map((adapter) => adapter.pin.module),
+  ]);
   const entries = Object.freeze([
     timer,
     coach,
-    ...genericModules(store, new Set([REVIEWED_TIMER.id, REVIEWED_COACH.id]), request),
+    ...adapters,
+    ...genericModules(store, excluded, request),
   ]);
-  // Extra curated tools are supplied by future reviewed adapters; no raw module text enters model guidance.
-  return Object.freeze({ entries, providerTools: Object.freeze([]) });
+  const providerTools = adapters.map((entry) => Object.freeze({
+    id: entry.id,
+    label: entry.label,
+    lifetime: "independent-job" as const,
+    available: entry.available,
+    ...(entry.available ? {} : { reason: entry.reason }),
+  }));
+  return Object.freeze({ entries, providerTools: Object.freeze(providerTools) });
 }
 
 /** Short one-step reason line for local owner guidance/help. Never includes module text. */
@@ -247,7 +273,7 @@ export function capabilityStatusLine(entry: CapabilityInventoryEntry): string {
     `desktop ${entry.desktopAllowed ? "allowed" : "blocked"}`,
     `run ${entry.handsFree ? "hands-free" : "terminal review"}`,
     `route ${entry.routeAvailable ? "available" : "unavailable"}`,
-    ...(entry.kind === "tool" ? [`status sharing ${entry.providerStatusShared ? "on" : "off"}`] : []),
+    ...(entry.id === REVIEWED_TIMER.id ? [`status sharing ${entry.providerStatusShared ? "on" : "off"}`] : []),
     `result ${entry.reason}`,
   ];
   return `${entry.label}: ${parts.join("; ")}.`;

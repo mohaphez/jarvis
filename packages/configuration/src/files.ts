@@ -95,11 +95,11 @@ const ROOT_UID = 0;
 
 export const INDEPENDENT_CHECKPOINT_MAX_BYTES = 256 * 1024;
 
-type PreferenceFile = "verification" | "conversations";
+type PreferenceFile = "verification" | "conversations" | "agent" | "desktop" | "reminders" | "connectors" | "connectors-journal" | "tray";
 const PREFERENCE_BYTES = 16 * 1024;
 
 export async function readPreferenceFile(profile: string, name: PreferenceFile): Promise<ReadResult> {
-  if (splitProfilePath(profile) === null || !["verification", "conversations"].includes(name)) return failure({ code: "relative_path" });
+  if (splitProfilePath(profile) === null || !["verification", "conversations", "agent", "desktop", "reminders", "connectors", "connectors-journal", "tray"].includes(name)) return failure({ code: "relative_path" });
   return readPrivateFile(`${profile}.${name}.json`, PREFERENCE_BYTES, "refuse");
 }
 
@@ -121,6 +121,21 @@ export async function conversationDatabasePath(profile: string): Promise<string>
   try {
     const stats = await handle.stat();
     if (ownershipError(stats, "file") !== null || stats.nlink !== 1) throw new Error("unsafe_archive_file");
+  } finally { await handle.close(); }
+  return file;
+}
+
+export async function reminderDatabasePath(profile: string): Promise<string> {
+  if (splitProfilePath(profile) === null) throw new Error("invalid_profile_path");
+  const directory = await trustedDirectory(`${profile}.reminders`, "create", "refuse");
+  if (directory === "absent" || !("path" in directory) || ((await lstat(directory.path)).mode & GROUP_OR_OTHER) !== 0) {
+    throw new Error("unsafe_reminder_directory");
+  }
+  const file = join(directory.path, "reminders.sqlite");
+  const handle = await open(file, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK | constants.O_NOCTTY, FILE_MODE);
+  try {
+    const stats = await handle.stat();
+    if (ownershipError(stats, "file") !== null || stats.nlink !== 1) throw new Error("unsafe_reminder_file");
   } finally { await handle.close(); }
   return file;
 }

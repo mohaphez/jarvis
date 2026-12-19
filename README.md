@@ -33,7 +33,7 @@ node apps/cli/dist/main.js run
 
 For hands-free conversation and voice actions with the [local wake files](docs/typescript-cli.md#standby) installed, run `jarvis run --hands-free`. The installed voice Timer works by default even if Linux cannot verify the desktop. Coach still requires verification by default. Change either setting in `jarvis modules` under Installed modules → choose a module → Hands-free desktop verification. At “Standby ready”, say “Hey Jarvis”. Wait for the connected sound before speaking. After sleep or idle disconnect, say “Hey Jarvis” again when ready.
 
-Anyone near the microphone can use these two enabled modules until you quit. Use `jarvis run --standby` for wake listening with terminal review instead, or `jarvis run` for manual conversation. In the private Linux beta, press `2` for each starter module you want. Enter skips it. If the packages aren't staged, use [module management](docs/typescript-cli.md#external-modules).
+Anyone near the microphone can use these enabled modules until you quit. Use `jarvis run --standby` for wake listening with terminal review instead, or `jarvis run` for manual conversation. In the private Linux beta, `jarvis run` offers staged Timer, English Coach and optional Text Stats packages with exact digest/capability review: press `2` for one explicit setup choice or Enter to skip; skipped/revoked grants are never renewed and Timer+Coach-only sidecar directories still work. If the packages aren't staged, use [module management](docs/typescript-cli.md#external-modules). Desktop actions, connectors, reminders and tray/autostart need a private terminal and local fixtures/desktop observation as described in the [CLI guide](docs/typescript-cli.md#settings); no real account or peer service is bundled.
 
 - Say “Set a timer for one minute” or a natural variation such as “I need to have a one minute timer”. If a duration or unit is missing, answer Jarvis’s short local question. Listen for the local start cue, then ask “How much time is left?” The alarm can play after voice ends or during a later wake. Keep Jarvis open and unlocked. See [Timer speech and status sharing](docs/typescript-cli.md#hands-free-voice-actions).
 - Say “Start English Coach” to send the reviewed lesson instructions to your voice provider for [one practice conversation](docs/typescript-cli.md#english-coach). Charges may apply. Asking for language help alone doesn't select the module.
@@ -45,17 +45,21 @@ Typed Timer needs no provider key. Hosted conversation requires one and may incu
 ## Currently supported and not yet supported
 
 Implemented with synthetic/local evidence: plain voice conversation and local controls;
-wake checks/calibration and standby permissions; hands-free Timer and English Coach with local
-cues; local module installation, enablement, capability approval, verification and rollback;
-offline/read-only MCP examples; opt-in conversation archive with dated/titled search and
-route-scoped recall; separate reviewed memory vault; owner jobs, history and generic notices;
-English Home/Settings/help and numeric diagnostics. Some of these still lack physical hardware
-or live-model verification; see the [feature records](docs/milestones/README.md).
+wake checks/calibration and standby permissions; hands-free Timer, Text Stats and English Coach
+with local cues; local module installation, enablement, capability approval, verification and
+rollback; reviewed installed adapters and offline/read-only MCP examples; opt-in conversation
+archive with dated/titled search and route-scoped recall; separate reviewed memory vault; owner
+jobs, history and generic notices; configured loopback local-agent delegation; permissioned
+X11 desktop actions for one approved window; local-only loopback mail/calendar/browser and scoped
+file connectors; timezone-aware reminders with quiet hours and consent; X11 tray with private IPC
+and reversible XDG autostart; English Home/Settings/help and numeric diagnostics. Some of these
+still lack physical hardware, real accounts or live-model verification; see the
+[feature records](docs/milestones/README.md).
 
-Not yet implemented or only library-level: real paid-agent route selection from the CLI,
-permissioned desktop observation/actions (windows, pointer/keyboard), mail/Gmail, browser or
-calendar connectors, durable reminder/follow-up scheduling, and tray/login-startup controls.
-Never treat an offline example or this list as live account, hardware or release evidence.
+Not verified live: real paid or cloud agents, real desktop panels/wayland, real Gmail/calendar/
+browser accounts, physical microphones/speakers, real wake detection and provider timing/billing.
+All connector/desktop/agent/reminder/tray checks used disposable local peers and XDG roots. Never
+treat a loopback example as live service evidence.
 
 ## Start here
 

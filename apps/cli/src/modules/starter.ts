@@ -9,6 +9,39 @@ import { confirmChange, trustedTerminal } from "./actions.js";
 import { isSha256 } from "./input.js";
 import { identity, moduleFailure, say } from "./view.js";
 
+interface StarterSpec {
+  readonly label: string;
+  readonly capability: string | null;
+  readonly optional: boolean;
+  /** Whether this reviewed starter's declared local capability is approved by the same choice. */
+  readonly approveCapability: boolean;
+  readonly review: string;
+}
+
+const STARTER_SPECS: ReadonlyMap<string, StarterSpec> = new Map(Object.entries({
+  timer: {
+    label: "Timer",
+    capability: "timer",
+    optional: false,
+    approveCapability: true,
+    review: "Install and enable Timer. Approve only timer [local]. By default, hands-free voice can start countdowns with alerts even if desktop checks fail.",
+  },
+  "english-coach": {
+    label: "English Coach",
+    capability: null,
+    optional: false,
+    approveCapability: false,
+    review: "Install and enable English Coach. No capabilities requested. Hands-free runs allow spoken lesson requests.",
+  },
+  "text-stats": {
+    label: "Text Stats",
+    capability: "text-stats",
+    optional: true,
+    approveCapability: false,
+    review: "Install and enable Text Stats. It requests only one local capability, text-stats [local], for counting words and characters from one bounded piece of text in the local sandbox with no device, file or network access. This setup does not approve that capability automatically. After setup, quit and use jarvis modules status text-stats to review and approve it deliberately; hands-free and typed use remain unavailable until then.",
+  },
+} satisfies Record<string, StarterSpec>));
+
 export async function offerStarterModules(ports: CliPorts, storePath: string, directory: string, pins: readonly ArtifactPin[]): Promise<void> {
   if (!trustedTerminal(ports) || !safePath(directory) || !safePath(storePath) || pins.length > 32) return;
   const sidecar = await lstat(directory).catch(() => undefined);
@@ -17,21 +50,30 @@ export async function offerStarterModules(ports: CliPorts, storePath: string, di
     say(ports, "Starter modules unavailable. Use jarvis modules help to review local packages.");
     return;
   }
-  const selected = pins.filter((pin) => pin.module === "timer" || pin.module === "english-coach").map((pin) => ({ ...pin }));
-  if (new Set(selected.map((pin) => pin.module)).size !== selected.length || selected.some((pin) => !isSemanticVersion(pin.version) || !isSha256(pin.sha256))) return;
+  const selected: { readonly pin: ArtifactPin; readonly spec: StarterSpec }[] = [];
+  for (const pin of pins) {
+    const spec = STARTER_SPECS.get(pin.module);
+    if (spec !== undefined) selected.push({ pin: { ...pin }, spec });
+  }
+  if (new Set(selected.map((entry) => entry.pin.module)).size !== selected.length ||
+      selected.some((entry) => !isSemanticVersion(entry.pin.version) || !isSha256(entry.pin.sha256))) return;
   let store: ModuleStore | undefined;
-  for (const pin of selected) {
+  for (const { pin, spec } of selected) {
     const artifactFile = join(directory, `${pin.module}-${pin.version}.jmod`);
+    const staged = await lstat(artifactFile).catch(() => undefined);
+    // Optional new starters stay quiet when an older Timer+Coach-only sidecar directory lacks them.
+    if (staged === undefined && spec.optional) continue;
     const artifact = await readArtifact(artifactFile, pin);
     if (!artifact.ok) {
       moduleFailure(ports, artifact.error.code);
       continue;
     }
     const manifest = artifact.value.content.manifest;
-    const timer = pin.module === "timer";
-    if (!checkEngineCompatibility(manifest).compatible || (timer
-      ? manifest.capabilities.length !== 1 || manifest.capabilities[0]?.id !== "timer" || manifest.capabilities[0].kind !== "local"
-      : manifest.capabilities.length !== 0)) {
+    const expectedCapability = spec.capability;
+    if (!checkEngineCompatibility(manifest).compatible ||
+        (expectedCapability !== null
+          ? manifest.capabilities.length !== 1 || manifest.capabilities[0]?.id !== expectedCapability || manifest.capabilities[0].kind !== "local"
+          : manifest.capabilities.length !== 0)) {
       say(ports, "Starter package is unsupported. Use jarvis modules help to review it separately.");
       continue;
     }
@@ -44,17 +86,17 @@ export async function offerStarterModules(ports: CliPorts, storePath: string, di
     if (!refreshed.ok) { moduleFailure(ports, refreshed.error.code); return; }
     const current = store.list().find((entry) => entry.id === pin.module);
     if (current !== undefined) {
+      const capabilityApproved = expectedCapability === null ||
+        current.capabilities.some((entry) => entry.capability.id === expectedCapability && entry.capability.kind === "local" && entry.approved);
       if (current.version !== pin.version || current.sha256 !== pin.sha256 || current.status !== "active" ||
-        timer && !current.capabilities.some((entry) => entry.capability.id === "timer" && entry.approved)) {
-        say(ports, `${timer ? "Timer" : "English Coach"} is already installed. Setup leaves it unchanged. Quit and use jarvis modules status ${pin.module}, then jarvis modules help to review enablement, capabilities or a pinned update.`);
+        !current.enabled || (spec.approveCapability && !capabilityApproved)) {
+        say(ports, `${spec.label} is already installed. Setup leaves it unchanged. Quit and use jarvis modules status ${pin.module}, then jarvis modules help to review enablement, capabilities or a pinned update.`);
       }
       continue;
     }
     const root = await lstat(storePath).catch(() => undefined);
     if (root === undefined || !root.isDirectory() || root.isSymbolicLink()) return;
-    const review = `Set up ${timer ? "Timer" : "English Coach"}?\n${identity(pin)}\n${timer
-      ? "Install and enable Timer. Approve only timer [local]. By default, hands-free voice can start countdowns with alerts even if desktop checks fail."
-      : "Install and enable English Coach. No capabilities requested. Hands-free runs allow spoken lesson requests."}\nOnly accept a package you trust. Press Enter to skip.`;
+    const review = `Set up ${spec.label}?\n${identity(pin)}\n${spec.review}\nOnly accept a package you trust. Press Enter to skip.`;
     if (!(await confirmChange(ports, review))) {
       if (ports.stdin().closed) return;
       say(ports, "Skipped.");
@@ -79,12 +121,14 @@ export async function offerStarterModules(ports: CliPorts, storePath: string, di
     const enabled = await store.enable(pin.module);
     if (!enabled.ok) { moduleFailure(ports, enabled.error.code); stopped(ports, pin); continue; }
     expected = enabled.value;
-    if (timer) {
+    if (spec.approveCapability && expectedCapability !== null) {
       if (!(await stillCurrent())) { stopped(ports, pin); continue; }
-      const approved = await store.approve(pin.module, "timer", pin.sha256);
+      const approved = await store.approve(pin.module, expectedCapability, pin.sha256);
       if (!approved.ok) { moduleFailure(ports, approved.error.code); stopped(ports, pin); continue; }
     }
-    say(ports, `${timer ? "Timer" : "English Coach"} configured.`);
+    say(ports, expectedCapability === null || spec.approveCapability
+      ? `${spec.label} configured.`
+      : `${spec.label} installed and enabled. Its local capability was not approved automatically; review and approve it deliberately with jarvis modules.`);
   }
 }
 

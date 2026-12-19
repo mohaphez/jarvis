@@ -35,6 +35,7 @@ import type { CliPorts } from "./ports.js";
 import { locateProfile, readProfile } from "./profile-access.js";
 import { responseLines, routeLabel } from "./render.js";
 import { Screen, type CheckInCue } from "./screen.js";
+import { terminalSafe } from "./output.js";
 import { limitLine } from "./usage.js";
 import { DesktopJobs } from "./desktop-jobs.js";
 import { moduleStorePath } from "./modules/store.js";
@@ -44,6 +45,8 @@ import { memoryData } from "./memory/review.js";
 import { coachAvailable, openReviewedCoach } from "./coach/source.js";
 import { offerStarterModules } from "./modules/starter.js";
 import { buildCapabilityInventory, capabilityReasonText, type CapabilityInventory } from "./capabilities.js";
+import { REVIEWED_INSTALLED_ADAPTERS, selectReviewedAdapter, selectTypedAdapterCommand } from "./adapters/registry.js";
+import { deliverOneDue, readReminderConfig, ReminderStore } from "./reminders/service.js";
 import {
   classifyTimerRequest,
   isIncompleteTimerSpeech,
@@ -249,7 +252,7 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
         : readySource;
     let host: ConversationHost;
     try {
-      const capabilities = await owner.localCapabilities();
+      await owner.localCapabilities();
       host = new ConversationHost({
         profile: effectiveProfile,
         voice: voiceSource,
@@ -260,6 +263,7 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
         checkIn: options.checkIn ?? false,
         ...(desktop === undefined && memory === undefined ? {} : {
           localCapabilities: () => {
+            const capabilities = owner.publishedCapabilities();
             const timerStatus = capabilities.handsFree && capabilities.timer ? () => owner.timerStatus() : undefined;
             return {
               ...memory?.context(timerStatus, timerStatus === undefined ? undefined : (text) => isSpokenTimerStatus(text) ? owner.timerStatus() : undefined),
@@ -385,7 +389,7 @@ class Owner {
   #desktopCleanup: (() => void) | undefined;
   #clarificationAsked = 0;
   #clarificationAnswered = 0;
-  readonly #proposalDiag = { turns: 0, stale: 0, undisclosable: 0, status: 0, timer: 0, clarify: 0, other: 0, ambiguous: 0 };
+  readonly #proposalDiag = { turns: 0, stale: 0, undisclosable: 0, status: 0, timer: 0, clarify: 0, other: 0, ambiguous: 0, adapter: 0 };
   #timerFeedbackAbort: AbortController | undefined;
   #pastedInput = false;
   #pasteTail = "";
@@ -393,6 +397,10 @@ class Owner {
   #requestStop: (cause: StopCause) => void = () => undefined;
   #stopping = false;
   #host: ConversationHost | undefined;
+  readonly #profilePath: string;
+  #reminderStore: ReminderStore | undefined;
+  #reminderTimer: ReturnType<typeof setInterval> | undefined;
+  #reminderBusy = false;
   /** The open consent question: the next typed line answers it, nothing earlier. */
   #answer: ((event: LineEvent) => void) | undefined;
   /** The question whose queued input is being drained after a read-only usage display. */
@@ -428,6 +436,7 @@ class Owner {
     this.#permissions = options.permissions;
     this.#protectedJobs = options.jobs.desktop !== undefined && options.jobs.host === undefined;
     this.#desktop = options.jobs.desktop;
+    this.#profilePath = options.jobs.profilePath;
     this.#screen = new Screen(ports.stdout, options.voice, options.checkInCue);
     this.#jobs = new OwnerJobs(options.jobs, {
       disclosable: () => this.#jobsDisclosable(),
@@ -541,6 +550,14 @@ class Owner {
       }
     }
 
+    if (this.#reminderTimer === undefined) {
+      this.#reminderTimer = setInterval(() => {
+        void this.#deliverReminder(host).catch(() => undefined);
+      }, 1000);
+      this.#reminderTimer.unref();
+      // Later runs/wakes retrieve any due notices immediately under the same consent.
+      void this.#deliverReminder(host).catch(() => undefined);
+    }
     const cause = await this.#stopped;
     this.#screen.line("Shutting down…");
     // Independent jobs stop before the profile lease is released; voice sleep never stops them.
@@ -609,6 +626,16 @@ class Owner {
     if (host === undefined || host.startsExhausted || this.#coach !== undefined) {
       return false;
     }
+    // A real hands-free wake bypasses #startConversation: refresh the same capability view here
+    // and fail closed, so stale installed/revoked authority never reaches this connection.
+    try {
+      await this.localCapabilities();
+    } catch {
+      return false;
+    }
+    if (this.#wakeRefreshClosed(host)) {
+      return false;
+    }
     const standby = this.#standbyGeneration;
     const permission = await this.#localPermission("conversation");
     if (permission.allowed) {
@@ -622,6 +649,10 @@ class Owner {
     }
     // Otherwise the host gate disarms the spent detector if it is still current.
     return false;
+  }
+
+  #wakeRefreshClosed(host: ConversationHost): boolean {
+    return this.#stopping || this.#coach !== undefined || host.startsExhausted;
   }
 
   /**
@@ -666,6 +697,35 @@ class Owner {
     if (this.#coach !== undefined && !this.#coachCurrent(this.#coach)) this.#retireCoach();
   }
 
+  /** Current cached capability view for synchronous host snapshots; refreshed before starts and wakes. */
+  currentCapabilities(): LocalCapabilities { return this.#capabilities; }
+
+  /**
+   * Publish the current capability snapshot to a connection. Installed/module facts come from the
+   * last refresh; current desktop lock/authority is re-evaluated synchronously so a locked or
+   * withdrawn desktop never publishes an available tool flag.
+   */
+  publishedCapabilities(): LocalCapabilities {
+    const desktop = this.#desktop?.authority;
+    const tools = this.#capabilities.tools?.map((tool) => {
+      if (!tool.available) return tool;
+      const adapter = REVIEWED_INSTALLED_ADAPTERS.find((candidate) => candidate.id === tool.id);
+      const entry = adapter === undefined ? undefined : this.#inventory?.entries.find((candidate) => candidate.id === adapter.pin.module);
+      const allowed = adapter !== undefined && entry?.installedValid === true && entry.routeAvailable &&
+        (desktop === undefined || desktop.allowsVoice(adapter.action));
+      if (allowed) return tool;
+      const reason = adapter !== undefined && desktop !== undefined && !desktop.allowsVoice(adapter.action)
+        ? desktop.lockReason() === "locked" ? "desktop_locked"
+          : desktop.lockReason() === "verification_required" ? "desktop_verification_required" : "desktop_unavailable"
+        : entry?.reason ?? "unavailable";
+      return Object.freeze({ ...tool, available: false, reason });
+    });
+    return Object.freeze({
+      ...this.#capabilities,
+      ...(tools === undefined ? {} : { tools: Object.freeze(tools) }),
+    });
+  }
+
   voiceControl(): void {
     this.#clearTimerClarification();
     this.#abortTimerFeedback();
@@ -673,27 +733,34 @@ class Owner {
 
   async localCapabilities(): Promise<LocalCapabilities> {
     if (this.#desktop !== undefined) {
-      const destination = Object.freeze({ role: "voice" as const, ...this.#voice });
-      const inventory = await buildCapabilityInventory({
-        storePath: this.#desktop.storePath,
-        destination,
-        desktop: this.#desktop.authority,
-        handsFree: this.#handsFree,
-        providerStatusShared: this.#memory?.sharingTimer === true,
-      });
-      this.#inventory = inventory;
-      // Reuse the exact inventory entries; keep the store-read compatibility for injected owners.
-      const timerEntry = inventory.entries.find((entry) => entry.id === REVIEWED_TIMER.id);
-      const coachEntry = inventory.entries.find((entry) => entry.id === "english-coach");
-      const timer = timerEntry?.installedValid === true || await this.#jobs.supportsVoiceActions();
-      const opened = await ModuleStore.open(this.#desktop.storePath);
-      const coach = coachEntry?.installedValid === true && opened.ok && await coachAvailable(opened.value);
-      this.#capabilities = Object.freeze({
-        timer,
-        coach,
-        handsFree: this.#handsFree,
-        ...(inventory.providerTools.length > 0 ? { tools: inventory.providerTools } : {}),
-      });
+      try {
+        const destination = Object.freeze({ role: "voice" as const, ...this.#voice });
+        const inventory = await buildCapabilityInventory({
+          storePath: this.#desktop.storePath,
+          destination,
+          desktop: this.#desktop.authority,
+          handsFree: this.#handsFree,
+          providerStatusShared: this.#memory?.sharingTimer === true,
+        });
+        this.#inventory = inventory;
+        // Exact reviewed entries: a different installed adapter must never advertise Timer.
+        const timerEntry = inventory.entries.find((entry) => entry.id === REVIEWED_TIMER.id);
+        const coachEntry = inventory.entries.find((entry) => entry.id === "english-coach");
+        const timer = timerEntry?.installedValid === true;
+        const opened = await ModuleStore.open(this.#desktop.storePath);
+        const coach = coachEntry?.installedValid === true && opened.ok && await coachAvailable(opened.value);
+        this.#capabilities = Object.freeze({
+          timer,
+          coach,
+          handsFree: this.#handsFree,
+          ...(inventory.providerTools.length > 0 ? { tools: inventory.providerTools } : {}),
+        });
+      } catch (error) {
+        // Fail closed: never keep a previous capability view after a failed refresh.
+        this.#inventory = undefined;
+        this.#capabilities = Object.freeze({ timer: false, coach: false, handsFree: this.#handsFree });
+        throw error;
+      }
     }
     return this.#capabilities;
   }
@@ -718,6 +785,11 @@ class Owner {
         : 'Say “Start English Coach”. Voice Coach needs no desktop verification.');
     } else if (coachEntry !== undefined) {
       this.#screen.line(capabilityReasonText(coachEntry));
+    }
+    for (const adapter of REVIEWED_INSTALLED_ADAPTERS) {
+      const entry = this.#inventory?.entries.find((candidate) => candidate.id === adapter.pin.module);
+      if (entry === undefined) continue;
+      this.#screen.line(entry.available ? `${adapter.label}: ${adapter.ownerGuidance}` : capabilityReasonText(entry));
     }
     for (const entry of this.#inventory?.entries ?? []) {
       if (entry.kind !== "module" || entry.available) continue;
@@ -760,6 +832,7 @@ class Owner {
       localProposalClarify: this.#proposalDiag.clarify,
       localProposalOther: this.#proposalDiag.other,
       localProposalAmbiguous: this.#proposalDiag.ambiguous,
+      localProposalAdapter: this.#proposalDiag.adapter,
     });
   }
 
@@ -874,6 +947,16 @@ class Owner {
       this.#jobs.timerReply(signal, "refused");
       return true;
     }
+    const selectedAdapter = selectReviewedAdapter(input);
+    if (selectedAdapter !== null) {
+      const entry = this.#inventory?.entries.find((candidate) => candidate.id === selectedAdapter.adapter.pin.module);
+      if (entry?.installedValid === true) {
+        this.#clearTimerClarification();
+        this.#proposalDiag.adapter++;
+        this.#jobs.localAdapterProposal(selectedAdapter.adapter.id, selectedAdapter.fields, signal, this.#handsFree ? "hands-free" : "review");
+        return true;
+      }
+    }
     if (!this.#capabilities.coach || input.length > 160 || /[\p{Cc}\p{Cf}]/u.test(input)) {
       this.#proposalDiag.other++;
       return false;
@@ -892,6 +975,12 @@ class Owner {
   }
 
   async closeJobs(): Promise<void> {
+    if (this.#reminderTimer !== undefined) {
+      clearInterval(this.#reminderTimer);
+      this.#reminderTimer = undefined;
+    }
+    this.#reminderStore?.close();
+    this.#reminderStore = undefined;
     this.#clearTimerClarification();
     this.#abortTimerFeedback();
     this.#desktopCleanup?.();
@@ -905,7 +994,35 @@ class Owner {
     this.#jobs.turnChanged();
   }
 
-  /** Job data may reach the terminal only now: no question, no mute, not stopping. */
+  /** Claim and show at most one due reminder during a private, unlocked, unmuted, non-question moment. */
+  async #deliverReminder(host: ConversationHost): Promise<void> {
+    if (this.#stopping || this.#reminderBusy) return;
+    const status = host.status();
+    if (status.muted || status.shutDown || !this.#reminderDeliveryAllowed()) return;
+    this.#reminderBusy = true;
+    try {
+      const config = await readReminderConfig(this.#profilePath);
+      if (config?.enabled !== true) return;
+      if (!this.#reminderDeliveryAllowed()) return;
+      this.#reminderStore ??= await ReminderStore.open(this.#profilePath);
+      if (!this.#reminderDeliveryAllowed()) return;
+      deliverOneDue(this.#reminderStore, Date.now(), config, (reminder) => {
+        if (this.#stopping || !this.#reminderDeliveryAllowed()) return false;
+        return this.#screen.showPrivate([`Reminder: ${terminalSafe(reminder.label)}`]) === "written";
+      }, {
+        beforeDisplay: () => !this.#stopping && this.#reminderDeliveryAllowed(),
+      });
+    } finally {
+      this.#reminderBusy = false;
+    }
+  }
+
+  /** Private reminder output additionally requires verified current desktop authority. */
+  #reminderDeliveryAllowed(): boolean {
+    return this.#jobsDisclosable() && (this.#desktop === undefined || this.#desktop.authority.available());
+  }
+
+  /** Job data may reach the terminal only now: no question, no mute, no lock, not stopping. */
   #jobsDisclosable(): boolean {
     const status = this.#host?.status();
     return (
@@ -914,6 +1031,7 @@ class Owner {
       !status.muted &&
       !status.shutDown &&
       !this.#stopping &&
+      (this.#desktop === undefined || this.#desktop.authority.lockReason() !== "locked") &&
       this.#asking === 0 &&
       this.#answer === undefined &&
       this.#readingUsage === undefined &&
@@ -1024,6 +1142,9 @@ class Owner {
   }
 
   async #startConversation(host: ConversationHost, start: () => ReturnType<ConversationHost["startCoach"]>, signal?: AbortSignal): Promise<CommandResult> {
+    // Refresh the single capability view before each new connection snapshot (serialized, never
+    // concurrent with module verification inside a Coach selection).
+    await this.localCapabilities().catch(() => undefined);
     const status = host.status();
     if (status.shutDown || status.muted || (status.state !== "disarmed" && status.state !== "standby")) {
       return { kind: "refused", reason: status.shutDown ? "shut_down" : status.muted ? "muted" : "busy" };
@@ -1263,6 +1384,16 @@ class Owner {
       this.#screen.lines(this.#jobs.guidance());
       this.#moduleGuidance();
       this.#screen.line("  Enter alone starts a conversation; quit stops Jarvis.");
+      return;
+    }
+    const typedAdapter = selectTypedAdapterCommand(event.text);
+    if (typedAdapter !== null) {
+      if (typedAdapter.fields === null) this.#screen.line(`Use ${typedAdapter.adapter.command} <text>, at most 300 printable characters.`);
+      else this.#jobs.adapterCommand(typedAdapter.adapter.id, typedAdapter.fields);
+      return;
+    }
+    if (/^agent(?:\s|$)/iu.test(word)) {
+      this.#jobs.agentCommand(event.text);
       return;
     }
     const command = word === "" ? "start" : commandNamed(word);

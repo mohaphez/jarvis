@@ -7,8 +7,7 @@ adapters: `validateCapabilityInput` (strict declared string fields with lengths/
 `boundedCapabilityOutput` (JSON-serializable output within an explicit UTF-8 byte limit),
 `capabilityStatusFromEntry` (payload-free status projection from `IndependentInboxEntry`
 states with bounded failure code, distinct `session-skill`/`independent-job` lifetimes) and
-`CapabilityReason`/`CapabilityState`/`CapabilityLifetime`/`CapabilityStatus`. Timer and the
-offline read-only page example both consume these helpers through `IndependentJobRunner`;
+`CapabilityReason`/`CapabilityState`/`CapabilityLifetime`/`CapabilityStatus`. Timer, Text Stats and the offline read-only page example consume these helpers through the shared independent-job path;
 adapter-specific canonicalization and receipt validation stay in each adapter.
 
 Bounded, cancellable jobs. The session runner belongs to one
