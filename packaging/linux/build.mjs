@@ -3,6 +3,7 @@ import { constants, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { digest, fileDigest, format, inventory, requireLinux, verifyBundle } from "./bundle.mjs";
 
 const root = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
@@ -24,18 +25,34 @@ function resolveDependency(from, name) {
   }
 }
 
-async function copyPackage(source, destination, kind) {
+// Incremental builds can trust modified outputs. Recompile the CLI graph and
+// exclude artifacts left in dist by deleted or renamed workspace sources.
+function compileWorkspace() {
+  const emitted = new Set();
+  const host = ts.createSolutionBuilderHost();
+  const write = host.writeFile;
+  host.writeFile = (file, ...args) => {
+    write(file, ...args);
+    emitted.add(path.resolve(file));
+  };
+  const builder = ts.createSolutionBuilder(host, [path.join(root, "apps/cli")], { force: true });
+  if (builder.build() !== ts.ExitStatus.Success) throw new Error("CLI compilation failed.");
+  return emitted;
+}
+
+async function copyPackage(source, destination, workspaceOutputs) {
   async function walk(from, to, depth = 0) {
     await mkdir(to, { recursive: true, mode: 0o700 });
     await chmod(to, 0o700);
     for (const entry of (await readdir(from, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name, "en"))) {
       if (omitted.has(entry.name) || entry.name.startsWith(".") || /^(?:test|example)[.-]/iu.test(entry.name)) continue;
-      if (kind === "workspace" && depth === 0 && entry.name !== "dist" && entry.name !== "package.json" && !noticeFile.test(entry.name)) continue;
+      if (workspaceOutputs && depth === 0 && entry.name !== "dist" && entry.name !== "package.json" && !noticeFile.test(entry.name)) continue;
       const sourceFile = path.join(from, entry.name);
       const targetFile = path.join(to, entry.name);
       if (entry.isSymbolicLink()) throw new Error(`Package contains a symlink: ${sourceFile}`);
       if (entry.isDirectory()) await walk(sourceFile, targetFile, depth + 1);
       else if (entry.isFile() && (runtimeFile.test(entry.name) || noticeFile.test(entry.name))) {
+        if (workspaceOutputs && depth > 0 && !workspaceOutputs.has(sourceFile)) continue;
         if ((await stat(sourceFile)).nlink !== 1) throw new Error("Use a copied dependency installation, without hardlinks.");
         await copyFile(sourceFile, targetFile);
         await chmod(targetFile, 0o600);
@@ -49,6 +66,7 @@ async function build(output) {
   requireLinux();
   process.umask(0o077);
   if (process.version !== "v22.22.3") throw new Error("Build with the approved local Node 22.22.3 runtime.");
+  const emitted = compileWorkspace();
   await mkdir(output, { recursive: true, mode: 0o700 });
   const temporary = await mkdtemp(path.join(output, ".jarvis-build-"));
   const bundle = path.join(temporary, "jarvis");
@@ -76,7 +94,7 @@ async function build(output) {
       const relative = workspace ? `app/${path.relative(root, source)}` : `app/node_modules/.store/${String(packages.size).padStart(4, "0")}`;
       packages.set(source, relative);
       const target = path.join(bundle, relative);
-      await copyPackage(source, target, workspace ? "workspace" : "dependency");
+      await copyPackage(source, target, workspace ? emitted : undefined);
       if (workspace) {
         await copyFile(path.join(root, "LICENSE"), path.join(target, "LICENSE"));
         await chmod(path.join(target, "LICENSE"), 0o600);

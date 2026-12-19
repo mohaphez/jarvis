@@ -26,6 +26,7 @@ export class Screen {
   readonly #out: TerminalOutput;
   readonly #voice: ProviderSelection;
   readonly #checkInCue: CheckInCue;
+  readonly #manualReady: () => boolean;
   /** The speaker whose transcript line is open (no newline yet). */
   #speaker: Speaker | null = null;
   /** A question is on screen without its newline; other lines wait until it is answered. */
@@ -34,10 +35,11 @@ export class Screen {
   /** The waiting notice is the last line on screen. */
   #notice = false;
 
-  constructor(out: TerminalOutput, voice: ProviderSelection, checkInCue: CheckInCue) {
+  constructor(out: TerminalOutput, voice: ProviderSelection, checkInCue: CheckInCue, manualReady: () => boolean = () => true) {
     this.#out = out;
     this.#voice = voice;
     this.#checkInCue = checkInCue;
+    this.#manualReady = manualReady;
   }
 
   line(text: string): void {
@@ -187,11 +189,13 @@ export class Screen {
           this.line(REFUSAL_TEXT.usage_exhausted);
           return;
         }
-        this.line(
-          event.reason === "unmute"
+        if (event.reason === "unmute") {
+          this.line(this.#manualReady()
             ? "Unmuted. The microphone opens when a conversation starts. Press Enter to talk."
-            : "Ready. Press Enter to talk.",
-        );
+            : "Unmuted. The microphone opens when a conversation starts.");
+        } else if (this.#manualReady()) {
+          this.line("Ready. Press Enter to talk.");
+        }
         return;
       case "revoking":
         return;

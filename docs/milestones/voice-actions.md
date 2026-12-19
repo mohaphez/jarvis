@@ -89,6 +89,22 @@ The supported GPT-Live protocol has no final-transcript, turn-complete or patien
 No speculative wire field, reply muting or emergency-control delay was added. Reduced
 backchannels, actual provider timing and physical speech remain NOT VERIFIED.
 
+On 19 December 2026 [Timer request parsing](../../apps/cli/src/timer/proposal.ts)
+added direct requests such as “I want to ask you to set a four second timer” and
+the spoken contraction “wanna”. A final greeting such as “Hello” can follow the request.
+An indirect question about a timer stays in conversation. Quoted, negated and compound
+requests cannot start a countdown. A genuine overlap requires a fresh retry.
+
+To reproduce the startup check, install all three reviewed modules in a disposable profile.
+Approve Timer only and simulate a wake while the desktop check is pending. Ask for a short
+timer, then have the observer report no session. The terminal should report one start and
+one completion. Repeat with a lock after the start. The countdown should be cancelled.
+Both transitions passed in the packaged Linux build. The installed runtime also received a
+polite one-minute request in two speech intervals with a brief assistant backchannel. It
+started once, reported 39 seconds remaining after reconnecting and played the completion
+cue once while resting. A later wake reported completion and restarting cleared live status.
+The audio sink and provider were simulated. Physical delivery and live timing remain unverified.
+
 ### Hands-free Timer status
 
 M3/M5, checked 19 December 2026. [Spoken actions](../../apps/cli/src/spoken-action.ts)

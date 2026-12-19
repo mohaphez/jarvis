@@ -248,6 +248,7 @@ export class OwnerJobs {
   #questions = new AbortController();
   /** Automatic generic notices for the open runner, only when the host offers notice choices. */
   #notices: JobNotices | null = null;
+  #lastDesktopGuidance: string | undefined;
 
   constructor(options: OwnerJobsOptions, terminal: JobsTerminal) {
     this.#host = options.host ?? options.desktop?.authority ?? null;
@@ -284,6 +285,18 @@ export class OwnerJobs {
 
   guidance(): readonly string[] {
     return this.#host instanceof DesktopJobs ? [this.#host.guidance()] : [];
+  }
+
+  /** Show desktop guidance once per distinct current message, including startup transitions. */
+  announceGuidance(): void {
+    if (!(this.#host instanceof DesktopJobs)) return;
+    this.#emitGuidance(this.#host.guidance());
+  }
+
+  #emitGuidance(text: string | undefined): void {
+    if (text === undefined || text === this.#lastDesktopGuidance) return;
+    this.#lastDesktopGuidance = text;
+    this.#terminal.line(text);
   }
 
   timerStatus(): TimerStatus { return this.#timer?.voiceStatus() ?? { state: "unknown" }; }
@@ -595,9 +608,14 @@ export class OwnerJobs {
       return;
     }
     if (change === "changed") {
-      this.withdrawQuestion();
-      if (this.#timer !== undefined && this.#terminal.disclosable() && this.#available()) {
-        this.#terminal.line("Desktop verified. Local requests are available.");
+      if (this.#host instanceof DesktopJobs && !this.#available()) {
+        // This is a fixed desktop status line. Screen queues it behind a permission prompt.
+        this.announceGuidance();
+      } else {
+        this.withdrawQuestion();
+        if (this.#timer !== undefined && this.#terminal.disclosable() && this.#available()) {
+          this.#emitGuidance("Desktop verified. Local requests are available.");
+        }
       }
       this.noticeOpportunity();
       return;
@@ -609,9 +627,8 @@ export class OwnerJobs {
     for (const owner of this.#adapters.values()) owner.revoke(change === "locked" ? "locked" : "revoked");
     this.#agent?.revoke(change === "locked" ? "locked" : "revoked");
     this.#retire(typeof change === "string" && Object.hasOwn(STOP_REASON, change) ? STOP_REASON[change as keyof typeof STOP_REASON] : "revoked");
-    if (this.#host instanceof DesktopJobs && this.#terminal.disclosable()) {
-      const guidance = this.#host.actionGuidance();
-      if (guidance !== undefined) this.#terminal.line(guidance);
+    if (this.#host instanceof DesktopJobs) {
+      this.#emitGuidance(this.#host.actionGuidance());
     }
   }
 

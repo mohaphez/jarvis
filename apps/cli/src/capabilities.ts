@@ -86,6 +86,30 @@ function desktopReason(desktop: DesktopJobs | undefined, action: VoiceAction): {
   return { allowed: false, reason: "desktop_unavailable", required };
 }
 
+/**
+ * Re-evaluate one reviewed entry against the current desktop sample and authority. Installation,
+ * explicit verification and revocation stay on the entry; lock/terminal/observer policy is live.
+ */
+export function liveDesktopCapability(
+  entry: CapabilityInventoryEntry,
+  desktop: DesktopJobs | undefined,
+  action: VoiceAction,
+): Pick<CapabilityInventoryEntry, "available" | "desktopAllowed" | "reason" | "verificationRequired"> {
+  if (!entry.installedValid) {
+    return { available: false, desktopAllowed: false, reason: entry.reason, verificationRequired: entry.verificationRequired };
+  }
+  const state = desktopReason(desktop, action);
+  if (!entry.routeAvailable) {
+    return { available: false, desktopAllowed: state.allowed, reason: "provider_unavailable", verificationRequired: state.required };
+  }
+  return {
+    available: state.allowed,
+    desktopAllowed: state.allowed,
+    reason: state.allowed ? "available" : state.reason ?? "desktop_unavailable",
+    verificationRequired: state.required,
+  };
+}
+
 function activeSnapshot(store: ModuleStore, module: string): boolean {
   return store.snapshot().modules.some((entry) => entry.id === module && store.isCurrent(entry));
 }

@@ -22,18 +22,15 @@ At “Standby ready”, say “Hey Jarvis”,
 wait for the connection sound and then give the request. Repeating “Hey Jarvis” at the
 start of a connected English command is fine.
 
-- Say a natural Timer request such as “Set a timer for one minute”, “I need to have a one
-  minute timer”, “I’m good. I need to have a one minute timer” or “one minute and thirty
-  seconds timer”. A pause, a brief assistant backchannel or a dropped word does not split an
-  unfinished request. Ordinary statements or questions that merely mention a timer (“Tell me
-  about space”, “How do I use the timer?”, “I have a timer”) are just conversation: genuine
-  request intent is required before any start, clarification or refusal. Missing duration or
-  unit gets one short local question such as “How long should the timer be?” or “Seconds,
-  minutes, or hours?” (“Which time unit?” in the fixed speech clip); answer it with fresh
-  speech. `sleep` and `stop talking` still cancel the open question. Negated (including “No
-  wait”), quoted, repeated/extra-unit, zero, over-limit and extra-clause phrases never start
-  anything. If speech genuinely overlaps another reply, Jarvis asks you to say the request
-  again rather than executing it.
+- Say “Set a timer for one minute” or “I wanna ask you to set up a one minute timer”.
+  A short pause before “timer” is fine. Jarvis also accepts a greeting after the request.
+  Asking about a timer, quoting someone or saying “don't set a timer” starts nothing.
+  If speech overlaps a reply, wait for the retry prompt and repeat your request.
+- If Jarvis asks for a duration or unit, answer with the missing detail.
+  Say “sleep” or “stop talking” to cancel the question.
+- By default a spoken Timer works even when Jarvis cannot verify your desktop.
+  A detected lock stops it. You can require verification in Modules.
+  English Coach requires verification by default. Text Stats needs its own approval.
 - Listen for two rising notes or “Timer started” after the module reports a start. A model
   reply alone cannot confirm it; Jarvis asks the model not to announce a start or a
   confirmation sound itself. If local audio is unavailable, the terminal reports it.

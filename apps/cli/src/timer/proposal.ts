@@ -51,8 +51,13 @@ function stripTrailing(text: string): string {
   let next = text;
   for (;;) {
     const stripped = next.replace(/(?:^| )(?:please|now|thanks|thank you|for me)$/u, "").trim();
-    if (stripped === next) return next;
-    next = stripped;
+    if (stripped !== next) { next = stripped; continue; }
+    // Harmless greeting appended after a request, including split transcript fragments such
+    // as "set a timer for one minute. Hello" or "one minute timer hello".
+    const greeting = next.replace(/(?:^| )(?:hello|hi|hey)(?: jarvis)?$/u, "").trim();
+    if (greeting === next) return next;
+    if (greeting.length === 0) return next;
+    next = greeting;
   }
 }
 
@@ -70,10 +75,21 @@ const LEADING_COURTESY: readonly RegExp[] = [
   /^(?:actually|make it|set it to|change it to)(?: |$)/u,
 ];
 
+/** Direct polite request wrappers: "I want to ask you to ...", "I wanna ask you to ...", etc. */
+const DIRECT_POLITE_REQUEST: readonly RegExp[] = [
+  /^(?:(?:can|could|may) i(?: please)?|i(?:'d| would)? (?:like|love|want|need)|i wanna)(?: just| really)? (?:to )?ask you to(?: |$)/u,
+  /^(?:i(?:'d| would)? (?:like|love|want|need)|i wanna)(?: just| really)? you to(?: |$)/u,
+  /^i(?:'m| am)(?: just| really)? asking you to(?: |$)/u,
+];
+
+/** First-person "ask you about/if/whether ..." is conversation, not a direct Timer command. */
+const NON_DIRECT_ASK = /^(?:i(?:'d| would)? (?:like|love|want|need)|i wanna)(?: just| really)? (?:to )?ask you (?!to(?: |$))/u;
+
 /** Request verbs/nouns that express genuine Timer intent. */
 const LEADING_INTENT: readonly RegExp[] = [
   /^(?:can|could|may) i(?: please)? (?:get|have)(?: |$)/u,
   /^i(?:'d| would)? (?:like|love|want|need)(?: to)?(?: have| get| set| start| create| make| put| put on| begin)?(?: |$)/u,
+  /^i wanna(?: |$)/u,
   /^(?:give me|gimme|get me)(?: |$)/u,
   /^(?:set up|set|start|create|make|put on|put|begin)(?: |$)/u,
 ];
@@ -98,16 +114,28 @@ function stripArticle(text: string): string {
 interface Framed {
   readonly text: string;
   readonly intent: boolean;
+  /** A direct polite request wrapper such as "I want to ask you to" was consumed. */
+  readonly direct: boolean;
 }
 
 /** Remove conversational framing while recording whether a genuine request phrase was present. */
 function stripFraming(text: string): Framed {
   let next = stripTrailing(text).trim();
   let intent = false;
+  let direct = false;
   for (;;) {
     const before = next;
     for (const pattern of LEADING_FILLERS) next = next.replace(pattern, "").trim();
     for (const pattern of LEADING_COURTESY) next = next.replace(pattern, "").trim();
+    for (const pattern of DIRECT_POLITE_REQUEST) {
+      const stripped = next.replace(pattern, "").trim();
+      if (stripped !== next) {
+        intent = true;
+        direct = true;
+        next = stripped;
+      }
+    }
+    if (NON_DIRECT_ASK.test(next)) return { text: next, intent, direct };
     for (const pattern of LEADING_INTENT) {
       const stripped = next.replace(pattern, "").trim();
       if (stripped !== next) {
@@ -117,7 +145,7 @@ function stripFraming(text: string): Framed {
     }
     next = stripArticle(next).trim();
     next = stripTrailing(next);
-    if (next === before) return { text: next, intent };
+    if (next === before) return { text: next, intent, direct };
   }
 }
 
@@ -254,8 +282,9 @@ export function isIncompleteTimerSpeech(input: unknown): boolean {
   }
   if (classification.kind === "refused") return false;
 
-  const framed = stripFraming(raw).text;
-  if (framed.length === 0) return false;
+  const framedResult = stripFraming(raw);
+  const framed = framedResult.text;
+  if (framed.length === 0) return framedResult.direct;
   if (/\b(?:set up|set|start|create|make|put on|give me|i need|i want|i'd like)(?: (?:a|an|the))?(?: timer)?$/u.test(raw)) {
     return true;
   }

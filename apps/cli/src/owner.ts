@@ -44,7 +44,7 @@ import { ConversationMemory } from "./memory/conversations.js";
 import { memoryData } from "./memory/review.js";
 import { coachAvailable, openReviewedCoach } from "./coach/source.js";
 import { offerStarterModules } from "./modules/starter.js";
-import { buildCapabilityInventory, capabilityReasonText, type CapabilityInventory } from "./capabilities.js";
+import { buildCapabilityInventory, capabilityReasonText, liveDesktopCapability, type CapabilityInventory } from "./capabilities.js";
 import { REVIEWED_INSTALLED_ADAPTERS, selectReviewedAdapter, selectTypedAdapterCommand } from "./adapters/registry.js";
 import { deliverOneDue, readReminderConfig, ReminderStore } from "./reminders/service.js";
 import {
@@ -437,7 +437,7 @@ class Owner {
     this.#protectedJobs = options.jobs.desktop !== undefined && options.jobs.host === undefined;
     this.#desktop = options.jobs.desktop;
     this.#profilePath = options.jobs.profilePath;
-    this.#screen = new Screen(ports.stdout, options.voice, options.checkInCue);
+    this.#screen = new Screen(ports.stdout, options.voice, options.checkInCue, () => !this.#stopping && !this.#handsFree);
     this.#jobs = new OwnerJobs(options.jobs, {
       disclosable: () => this.#jobsDisclosable(),
       line: (text) => {
@@ -541,7 +541,7 @@ class Owner {
       ? "Wait for the ready tone, then say “Hey Jarvis”. Wait for the connected sound before speaking."
       : "Press Enter to talk. For wake listening and sounds, restart with jarvis run --standby.");
     this.#screen.line("Type help for commands, or quit to stop. Spoken: “sleep”, “stop talking”.");
-    this.#screen.lines(this.#jobs.guidance());
+    this.#jobs.announceGuidance();
     this.#moduleGuidance();
     if (standby) {
       const result = await this.#enableStandby(host);
@@ -708,17 +708,15 @@ class Owner {
   publishedCapabilities(): LocalCapabilities {
     const desktop = this.#desktop?.authority;
     const tools = this.#capabilities.tools?.map((tool) => {
-      if (!tool.available) return tool;
       const adapter = REVIEWED_INSTALLED_ADAPTERS.find((candidate) => candidate.id === tool.id);
       const entry = adapter === undefined ? undefined : this.#inventory?.entries.find((candidate) => candidate.id === adapter.pin.module);
-      const allowed = adapter !== undefined && entry?.installedValid === true && entry.routeAvailable &&
-        (desktop === undefined || desktop.allowsVoice(adapter.action));
-      if (allowed) return tool;
-      const reason = adapter !== undefined && desktop !== undefined && !desktop.allowsVoice(adapter.action)
-        ? desktop.lockReason() === "locked" ? "desktop_locked"
-          : desktop.lockReason() === "verification_required" ? "desktop_verification_required" : "desktop_unavailable"
-        : entry?.reason ?? "unavailable";
-      return Object.freeze({ ...tool, available: false, reason });
+      if (adapter === undefined || entry === undefined) {
+        return Object.freeze({ id: tool.id, label: tool.label, lifetime: tool.lifetime, available: false, reason: tool.reason ?? "unavailable" });
+      }
+      const state = liveDesktopCapability(entry, desktop, adapter.action);
+      return state.available
+        ? Object.freeze({ id: tool.id, label: tool.label, lifetime: tool.lifetime, available: true })
+        : Object.freeze({ id: tool.id, label: tool.label, lifetime: tool.lifetime, available: false, reason: state.reason });
     });
     return Object.freeze({
       ...this.#capabilities,
@@ -770,26 +768,29 @@ class Owner {
     const desktop = this.#desktop.authority;
     const timerEntry = this.#inventory?.entries.find((entry) => entry.id === REVIEWED_TIMER.id);
     const coachEntry = this.#inventory?.entries.find((entry) => entry.id === "english-coach");
-    const timerAvailable = timerEntry?.available === true;
-    const coachAvailableNow = coachEntry?.available === true;
+    const timerState = timerEntry === undefined ? undefined : liveDesktopCapability(timerEntry, desktop, "timer");
+    const coachState = coachEntry === undefined ? undefined : liveDesktopCapability(coachEntry, desktop, "coach");
+    const timerAvailable = timerState?.available === true;
+    const coachAvailableNow = coachState?.available === true;
     if (timerAvailable) {
       this.#screen.line(desktop.requiresVerification("timer")
         ? 'Timer requires desktop verification. Say “Set a timer for one minute” or type timer 55.'
         : 'Say “Set a timer for one minute”. Voice Timer needs no desktop verification.');
-    } else if (timerEntry !== undefined) {
-      this.#screen.line(capabilityReasonText(timerEntry));
+    } else if (timerEntry !== undefined && timerState !== undefined) {
+      this.#screen.line(capabilityReasonText({ ...timerEntry, ...timerState }));
     }
     if (coachAvailableNow) {
       this.#screen.line(desktop.requiresVerification("coach")
         ? 'English Coach requires desktop verification. Say “Start English Coach” or type coach while idle.'
         : 'Say “Start English Coach”. Voice Coach needs no desktop verification.');
-    } else if (coachEntry !== undefined) {
-      this.#screen.line(capabilityReasonText(coachEntry));
+    } else if (coachEntry !== undefined && coachState !== undefined) {
+      this.#screen.line(capabilityReasonText({ ...coachEntry, ...coachState }));
     }
     for (const adapter of REVIEWED_INSTALLED_ADAPTERS) {
       const entry = this.#inventory?.entries.find((candidate) => candidate.id === adapter.pin.module);
       if (entry === undefined) continue;
-      this.#screen.line(entry.available ? `${adapter.label}: ${adapter.ownerGuidance}` : capabilityReasonText(entry));
+      const state = liveDesktopCapability(entry, desktop, adapter.action);
+      this.#screen.line(state.available ? `${adapter.label}: ${adapter.ownerGuidance}` : capabilityReasonText({ ...entry, ...state }));
     }
     for (const entry of this.#inventory?.entries ?? []) {
       if (entry.kind !== "module" || entry.available) continue;
@@ -805,15 +806,8 @@ class Owner {
         if (coachAvailableNow) this.#screen.line(`Coach sends lesson instructions to ${routeLabel(this.#voice)} for one new conversation. Charges may apply.`);
       } else this.#screen.line("Review requests here in the terminal. Restart with jarvis run --hands-free to allow these voice commands without codes.");
     }
-    if (timerAvailable && coachAvailableNow && (this.#inventory?.entries.every((entry) => entry.kind !== "module") ?? true)) return;
     if (!timerAvailable || !coachAvailableNow) {
-      const missing = [
-        this.#inventory?.entries.find((entry) => entry.id === REVIEWED_TIMER.id && !entry.available),
-        this.#inventory?.entries.find((entry) => entry.id === "english-coach" && !entry.available),
-      ];
-      if (missing.some((entry) => entry !== undefined)) {
-        this.#screen.line("Some voice actions are unavailable. Quit and run jarvis modules help to review setup.");
-      }
+      this.#screen.line("Some voice actions are unavailable. Quit and run jarvis modules help to review setup.");
     }
   }
 
@@ -1306,6 +1300,7 @@ class Owner {
 
   async #display(host: ConversationHost): Promise<void> {
     for await (const event of host.events()) {
+      if (event.type === "fault" && event.source === "playback" && this.#stopping) continue;
       this.#screen.show(event);
       // After the event's own lines were queued, so a notice never races them.
       this.#jobs.noticeOpportunity();

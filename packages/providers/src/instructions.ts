@@ -54,7 +54,7 @@ export function timerStatusText(status: TimerStatus): string {
     case "unknown": return "Timer status is unconfirmed.";
     case "running":
       if (Number.isSafeInteger(status.remainingSeconds) && status.remainingSeconds > 0 && status.remainingSeconds <= 86_400) {
-        return `Timer running. About ${String(status.remainingSeconds)} seconds remaining.`;
+        return `Timer running. About ${String(status.remainingSeconds)} second${status.remainingSeconds === 1 ? "" : "s"} remaining.`;
       }
       return "Timer status is unconfirmed.";
   }

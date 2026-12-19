@@ -3,6 +3,10 @@ import type { DesktopLockObserver, DesktopLockReason, DesktopLockSample } from "
 import type { JobHostChange } from "./ports.js";
 import type { VoiceAction } from "./modules/verification.js";
 
+function verifiedUnlock(sample: DesktopLockSample): boolean {
+  return sample.reason === "unlocked" && (sample.available as unknown) === true;
+}
+
 /** Process-owned policy shared by execution, history, questions and local output. */
 export class DesktopJobs {
   readonly #observer: DesktopLockObserver;
@@ -21,18 +25,21 @@ export class DesktopJobs {
     this.#verification = verification;
     this.#terminal = terminal;
     this.#unsubscribe = observer.subscribe((sample) => {
+      const wasVerified = verifiedUnlock(this.#sample);
       this.#sample = sample;
       if (sample.reason === "locked") this.#locked = true;
-      if (sample.reason === "unlocked" && sample.available) this.#locked = false;
-      for (const listener of this.#listeners) listener((sample.available as unknown) === true && sample.reason === "unlocked" ? "changed" : "locked");
+      if (verifiedUnlock(sample)) this.#locked = false;
+      // Finishing an initial check without a session takes no authority away.
+      // A detected lock or loss of a verified desktop still withdraws work.
+      const changed = verifiedUnlock(sample) || (!wasVerified && this.#unverifiedVoiceAllowed(sample));
+      for (const listener of this.#listeners) listener(changed ? "changed" : "locked");
     });
     this.#subscribed = true;
   }
 
   available(): boolean {
     const sample = this.#observer.sample();
-    return this.#subscribed && !this.#closed && this.#terminal() && sample === this.#sample &&
-      (sample.available as unknown) === true && sample.reason === "unlocked";
+    return this.#subscribed && !this.#closed && this.#terminal() && sample === this.#sample && verifiedUnlock(sample);
   }
 
   requiresVerification(action: VoiceAction): boolean { return (this.#verification[action] as unknown) !== false; }
@@ -43,10 +50,16 @@ export class DesktopJobs {
   allowsVoice(action: VoiceAction): boolean {
     if (this.requiresVerification(action)) return this.available();
     const sample = this.#observer.sample();
-    return this.#subscribed && !this.#closed && !this.#locked && this.#terminal() && sample === this.#sample &&
-      (sample.reason === "verification_required" || sample.reason === "observer_unavailable" ||
+    return this.#subscribed && !this.#closed && sample === this.#sample &&
+      ((verifiedUnlock(sample) && this.#terminal()) || this.#unverifiedVoiceAllowed(sample));
+  }
+
+  #unverifiedVoiceAllowed(sample: DesktopLockSample): boolean {
+    return !this.#locked && this.#terminal() &&
+      (sample.reason === "starting" || sample.reason === "changed" ||
+       sample.reason === "verification_required" || sample.reason === "observer_unavailable" ||
        sample.reason === "stale" || sample.reason === "invalid_observation" ||
-       sample.reason === "session_unavailable" || (sample.reason === "unlocked" && sample.available));
+       sample.reason === "session_unavailable");
   }
 
   actionGuidance(): string | undefined {

@@ -4,15 +4,14 @@ This installs the current terminal client and its Node runtime for one user. Lin
 
 ## Build a candidate
 
-Use the approved local Node 22.22.3 distribution, including its original `LICENSE` alongside its `bin` directory. From a checkout with the installed, locked production dependencies:
+Use the approved local Node 22.22.3 distribution, including its original `LICENSE` alongside its `bin` directory. From a checkout with the locked dependencies, including the TypeScript compiler:
 
 ```sh
 pnpm install --offline --frozen-lockfile --ignore-scripts --package-import-method=copy
-pnpm --filter @jarvis/cli run build
 node packaging/linux/build.mjs /absolute/private/output
 ```
 
-The build command downloads nothing and adds no dependencies. The preceding offline install requires a populated package store. Build as an ordinary user, using copied dependencies rather than store hardlinks. The builder reads the current CLI version and entry from `apps/cli/package.json`, follows the installed dependencies, optional dependencies and peers, and retains each resolved version separately. Later CLI workspace dependencies enter the same graph automatically. Build the current workspace first, including newly added dependencies.
+The build command downloads nothing and adds no dependencies. The preceding offline install requires a populated package store. Build as an ordinary user, using copied dependencies rather than store hardlinks. The builder reads the current CLI version and entry from `apps/cli/package.json`, follows the installed dependencies, optional dependencies and peers, and retains each resolved version separately. Later CLI workspace dependencies enter the same graph automatically. The builder recompiles the CLI and its workspace dependencies on every run. Only files emitted into workspace build directories by this compilation are eligible for packaging.
 
 The output is `jarvis-VERSION-CONTENTID-linux-x64.tar.gz` and its `.sha256` file. The archive has one `jarvis` directory containing the real compiled CLI, production package graph, JavaScript child entries, WASM assets, Node executable, project license, combined Node license, package notice inventory, installer and content manifest. It retains workspace-relative layout because some existing compiled imports refer to sibling packages. It excludes workspace source, source maps, development dependencies, tests, examples, profiles and checkout links. Third-party JavaScript source required at runtime, such as `protobufjs/src`, remains included. Upstream production dependencies that contain only type metadata still have their package metadata and licenses recorded. Archive files use owner-only modes so extraction under a private umask preserves their manifest permissions.
 
