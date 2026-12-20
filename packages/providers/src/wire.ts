@@ -188,8 +188,8 @@ export function encodeClose(eventId: string): string {
   return JSON.stringify({ type: "session.close", event_id: eventId });
 }
 
-/** Encode a spoken note for a client delegation (paraphrased aloud by the provider). */
-export function encodeCommentary(eventId: string, delegationId: string, content: string): string {
+/** Encode a spoken note. A verified host event outside a delegation uses a null id. */
+export function encodeCommentary(eventId: string, delegationId: string | null, content: string): string {
   return JSON.stringify({
     type: "session.commentary.append",
     event_id: eventId,

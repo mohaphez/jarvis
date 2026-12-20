@@ -6,8 +6,8 @@ to the one `ToolExecutor`. It grants nothing and approves nothing. Every call go
 executor's proposal, grant, confirmation and claim.
 
 Nothing starts when the package is imported, when a manifest is parsed or listed, or during
-ordinary chat. `McpHost.start` is the only way a process begins. Call it only from the
-trusted flow that enabled the module for the current session.
+ordinary chat. Trusted hosts start session processes with `McpHost.start` or separately
+approved independent processes with `IndependentMcpTool.discover`. Both use `ModuleLauncher`.
 
 ## Use
 
@@ -51,7 +51,7 @@ await host.endSession(session); // with executor.endSession(session)
 await host.close();
 ```
 
-There is no other call path. `execute` hands the executor a private dispatcher, which sends a
+For session tools, `execute` hands the executor a private dispatcher, which sends a
 call only when the invocation matches a tool that this process listed and that was approved
 with the same fingerprint.
 
@@ -113,8 +113,7 @@ lookup can finish after the conversation has closed. The server is an `OfflinePe
 in-memory object written by the trusted host itself, such as a synthetic fixture. It is never
 module code, an executable or a network endpoint. It speaks the same pinned protocol through
 the same framing, connection and discovery rules as a sandboxed server, and gains no
-authority. This is not a way to run installed modules: they start only through `McpHost` and
-the sandbox.
+authority. Installed modules use the sandboxed process interface below.
 
 ```ts
 import { OfflineMcpTool } from "@jarvis/mcp";
@@ -183,6 +182,114 @@ module with a session host. `status` describes the peer, not the executor's curr
 
 **Not supported.** Real module processes, `http` servers, cursors, more than one tool per
 peer, sessions, grants, network or private-data capabilities, retries and spoken results.
+
+## Independent tool in a sandboxed process
+
+`IndependentMcpTool` connects one declared `local` tool from an installed module to the same
+independent runner. It shares the offline tool's discovery, fingerprint, enable, binding and
+result rules. It starts an actual sandbox process, with a read-only module mount, private
+temporary directory, no work mount, no host profile and no network. There is no direct call
+method or session grant. Closing voice does not stop it.
+
+```ts
+import { IndependentMcpTool } from "@jarvis/mcp";
+import { ModuleLauncher } from "@jarvis/security";
+
+const discovered = await IndependentMcpTool.discover({
+  installation: { manifest, moduleDirectory },
+  tool: { module: manifest.id, server: "main", tool: "run" },
+  executor,
+  launcher: await ModuleLauncher.detect(),
+  approvedCapability: "compute",
+  isCurrent: () => installationStillPinnedAndApproved(),
+  signal: installationRevoked.signal,
+  lifetimeMs: 120_000,
+  onStarted: ({ operationId, total }) => {
+    // Match your pending approved operation and its exact expected total before showing it.
+    showStartEvidenceIfExpected(operationId, total);
+  },
+});
+if (discovered.ok) {
+  const tool = discovered.tool;
+  const enabled = tool.enable(approvedFingerprint);
+  if (enabled.ok) {
+    const runner = await IndependentJobRunner.open({
+      ownership, profilePath, approval,
+      tool: { id, version, inputFields: ["seconds"], binding: enabled.binding },
+    });
+    // runner.start receives the exact fixed string fields shown in per-job approval.
+    // Keep tool and runner open until the independent job finishes or is withdrawn.
+  }
+  await tool.close();
+}
+```
+
+The host must verify the installed files and pin before discovery, own an immutable
+installation snapshot until `close()` settles, and obtain explicit local approval for that
+installation's selected capability. `approvedCapability` is that exact manifest capability
+ID, not a grant derived from module text. `isCurrent` synchronously checks the installation,
+enabled state and approval. It must return literal `true`; a thrown check fails closed.
+The adapter checks it before launch, after discovery, before enable and before dispatch.
+The host must also abort `signal` immediately on withdrawal, removal, replacement, lock or
+shutdown. This is how idle and pending work are interrupted without polling. That signal
+must be independent of voice lifetime. Never let a model or module supply these host inputs.
+
+Discovery refuses missing authority, nonlocal capabilities, undeclared tools, unsupported
+transports and unavailable isolation before launch. The manifest supplies the validated
+command and argument vector. There is no native-spawn fallback. The process lifetime is a
+positive integer in milliseconds, at most 2,147,483,647; the launcher kills it at expiry.
+Job deadlines, executor limits and revocation can end a call sooner. Every failed discovery
+awaits sandbox cleanup. Close, expiry and process exit retire the binding; closing is
+idempotent and settles after the sandbox exits.
+
+`enable` registers only the selected reviewed fingerprint and atomically reserves a binding.
+A conflict or full binding table leaves no new registration and preserves existing tools.
+After a successful enable the executor retains the registration when the binding closes,
+as for offline tools. Reopening on a fresh host executor requires fresh discovery and the
+saved reviewed fingerprint. Reopening on the same executor can conflict with that retained
+registration. Only a host that owns the whole module may explicitly remove it before
+re-enabling. Never use global module removal to recover from failed setup, and never share
+that ownership with a session host.
+
+### Optional correlated start evidence
+
+Only when `onStarted` is supplied does a call carry a fresh opaque UUID in
+`params._meta.progressToken`. It conveys no stable operation ID, transcript or authority to
+the module. One `notifications/progress` may confirm start while that call is still pending,
+with the matching token, numeric `progress: 0` and a finite positive numeric `total` no
+greater than `Number.MAX_SAFE_INTEGER`. The callback receives only the executor's frozen
+`operationId` and that total. The host checks both against the exact approved operation
+and duration. Module text is discarded.
+
+Wrong tokens, malformed values, duplicates, cancellation and notifications after a result
+cannot confirm start. Observer throws, rejected promises or synchronous close cannot break
+cleanup. Notifications count against the existing unsolicited-message budget. Evidence
+does not dispatch another call, settle a result, extend a deadline or prove completion.
+`isError` remains part of terminal `McpToolOutput`; a sent call without a valid final answer
+remains uncertain and is never retransmitted.
+
+### Optional terminal receipt acceptance
+
+`IndependentMcpTool.discover` alone accepts an optional synchronous `acceptResult` predicate.
+It receives a frozen container with the actual immutable invocation's `arguments`, raw
+`isError` and raw `structuredContent`. It receives no result text, authority or transport.
+Keep it pure. When configured, the raw reply must explicitly contain `isError: false` and
+the predicate must return literal `true` before the call can succeed. Missing or true
+`isError`, a throw, a nonboolean return or a rejected receipt leaves the sent effect
+uncertain, never reported as not applied. The ordinary output parser and size limits still
+apply. Omitting the predicate preserves existing independent, offline and session behavior,
+including inert `isError: true` output.
+
+An installed host can use this to require an exact structured receipt for the approved
+invocation. Tool-specific policies belong in that host. Progress does not satisfy this
+predicate and cannot complete a job. The runner still owns terminal claims, retention and
+one-time generic notices; result text never supplies automatic notice instructions.
+
+This is a trusted-host library interface. Installation, pinning, permission UI, lock
+monitoring, CLI composition, voice and notification delivery need their own host. It does
+not implement a Timer parser. The internal [installed Timer contract](../../apps/cli/src/timer/README.md)
+composes this library without CLI wiring. See the [feature record](../../docs/milestones/independent-process.md)
+for the synthetic process verification and release limits.
 
 ### Offline example
 
@@ -349,5 +456,7 @@ The server process must:
 - send no requests other than `ping`, and no `notifications/tools/list_changed` unless it
   accepts being stopped and re-approved.
 
-A timer that fires after its call returns is independent work past the call. This version
-does not deliver it: X2 jobs own deferred results, and the session end stops the server.
+A timer using the independent process interface keeps `tools/call` pending until expiry.
+It may first send the correlated start evidence described above, then return an elapsed
+result with the actual approved duration. Returning a terminal result that says "set"
+does not schedule a second result. Session processes still stop with their session.

@@ -501,6 +501,7 @@ class SessionPlayback implements AudioPlayback {
     this.#localSpeech = true;
     this.#voicedAt = now;
     if (!this.#gateClosed && this.#audiblePending) {
+      this.#activity("playback-interrupted");
       this.interrupt(now);
       this.#interruptedStreamHeld = true;
     }

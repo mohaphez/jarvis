@@ -16,6 +16,7 @@ export type DirectWrite = "written" | "partial" | "refused";
 export interface OutputStream extends NodeJS.WritableStream {
   readonly fd: number;
   readonly isTTY?: boolean;
+  readonly columns?: number;
 }
 
 /** Writes one chunk and reports whether it reached the descriptor. */
@@ -39,6 +40,7 @@ type ChunkWriter = (chunk: Buffer, done: (written: boolean) => void) => void;
  *   and never delays exit.
  */
 export class TerminalOutput {
+  readonly #stream: OutputStream;
   /** Writing to a terminal: transcript text and line editing are shown only then. */
   readonly interactive: boolean;
   /**
@@ -56,6 +58,7 @@ export class TerminalOutput {
   #closed = false;
 
   constructor(stream: OutputStream) {
+    this.#stream = stream;
     this.interactive = stream.isTTY === true;
     const terminal = this.interactive ? reopenNonblocking(stream.fd) : null;
     this.#terminal = terminal;
@@ -79,6 +82,11 @@ export class TerminalOutput {
         });
       };
     }
+  }
+
+  get columns(): number {
+    const width = this.#stream.columns;
+    return width !== undefined && Number.isInteger(width) && width >= 20 ? Math.min(width, 120) : 80;
   }
 
   write(text: string): void {

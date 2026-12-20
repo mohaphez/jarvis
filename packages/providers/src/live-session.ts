@@ -1,4 +1,5 @@
 import {
+  appendSpeechFragment,
   AUDIO_FORMAT,
   type CloseOutcome,
   type MonotonicClock,
@@ -17,11 +18,18 @@ import {
   type AttemptOutcome,
   type AttemptStage,
 } from "./attempt.js";
-import { NO_ACTION_COMMENTARY } from "./instructions.js";
+import { type ClientActionHandler, ClientActionSession } from "./client-action.js";
+import { CLIENT_ACTION_COMMENTARY, type LocalCapabilities, type TimerAnnouncement, LOCAL_PROPOSAL_COMMENTARY, NO_ACTION_COMMENTARY, timerStatusText } from "./instructions.js";
 import { ReplyInterruption } from "./interruption.js";
 import type { PeerProcess } from "./peer-process.js";
 import type { CandidateCounts } from "./sdp.js";
 import { decodeServerEvent, encodeClose, encodeCommentary, type ServerEvent } from "./wire.js";
+
+const TIMER_ANNOUNCEMENTS: Readonly<Record<TimerAnnouncement, string>> = Object.freeze({
+  started: "Verified Timer event. Your timer is running. Confirm the start naturally in one short sentence.",
+  cancelled: "Verified Timer event. Your timer was cancelled. Confirm briefly.",
+  finished: "Verified Timer event. Your timer has finished. Tell the user and ask what else you can help with.",
+});
 
 /** Client delegations one session records. Full means the session fails; nothing is evicted. */
 export const DELEGATION_LEDGER_SIZE = 64;
@@ -101,7 +109,8 @@ type Phase = "connecting" | "active" | "closing" | "ended";
 /**
  * Wire-level state of one GPT-Live session. Owns identity checks, the delegation ledger,
  * error correlation, outbound gating and the close handshake. Everything it reports goes to
- * the engine as typed events; nothing here can start an action.
+ * the engine as typed events. Only an explicitly installed trusted host can review an action
+ * proposal; this adapter never executes modules or authorizes actions.
  *
  * - Before `session.started` the only event that advances the session is `session.started`
  *   naming the session the answer created; anything else ends the attempt.
@@ -148,6 +157,22 @@ export class LiveSession implements VoiceConnection {
   readonly #pendingCommands = new Set<string>();
   readonly #diagnostics: DiagnosticsSink | undefined;
   readonly #attempt: number;
+  readonly #actions: ClientActionSession | undefined;
+  readonly #noActionCommentary: string;
+  readonly #suppressAssistant: (() => boolean) | undefined;
+  readonly #localActionCandidate: ((text: string) => boolean) | undefined;
+  readonly #localActionEpoch: (() => number) | undefined;
+  readonly #recall: (() => string | undefined) | undefined;
+  #earlyActionGate = false;
+  #earlyCandidate = "";
+  #earlyEpoch = 0;
+  #lastUserTranscriptAt = Number.NEGATIVE_INFINITY;
+  readonly #timerStatusFor: NonNullable<LocalCapabilities["memory"]>["timerStatusFor"];
+  #waitingRecall: Timer | undefined;
+  /** Bounded user transcript fragments, for correlating one Timer-status lookup. */
+  #userFragments: string[] = [];
+  /** Exact recent wire transcript identities, to ignore duplicate provider final events. */
+  #recentTranscripts: { readonly key: string; readonly at: number }[] = [];
   #stage = 0;
   #outcome: AttemptOutcome | undefined;
   #httpStatus = 0;
@@ -172,12 +197,38 @@ export class LiveSession implements VoiceConnection {
     diagnostics: DiagnosticsSink | undefined,
     onFailure: () => void,
     attempt: number,
+    clientAction?: ClientActionHandler,
+    localCapabilities?: LocalCapabilities,
   ) {
     this.#request = request;
     this.#clock = clock;
     this.#diagnostics = diagnostics;
     this.#onFailure = onFailure;
+    this.#recall = localCapabilities?.memory?.takeRecall;
+    this.#timerStatusFor = localCapabilities?.memory?.timerStatusFor;
+    this.#suppressAssistant = localCapabilities?.suppressAssistant;
+    this.#localActionCandidate = localCapabilities?.localActionCandidate;
+    this.#localActionEpoch = localCapabilities?.localActionEpoch;
+    request.signal.addEventListener("abort", () => { this.#waitingRecall?.cancel(); }, { once: true });
+    localCapabilities?.timerVoice?.attach((event) => {
+      if (request.signal.aborted || this.#phase !== "active" || this.#halted || !this.#channelOpen ||
+          this.#peer === undefined || !Object.hasOwn(TIMER_ANNOUNCEMENTS, event) ||
+          this.#pendingCommands.size >= DELEGATION_LEDGER_SIZE) return false;
+      this.#send((eventId) => encodeCommentary(eventId, null, TIMER_ANNOUNCEMENTS[event]));
+      return true;
+    });
     this.#attempt = attempt;
+    this.#noActionCommentary = localCapabilities?.timer === true || localCapabilities?.coach === true ||
+      (localCapabilities?.tools ?? []).some((tool) => tool.available)
+      ? LOCAL_PROPOSAL_COMMENTARY : NO_ACTION_COMMENTARY;
+    this.#actions = clientAction === undefined ? undefined : new ClientActionSession({
+      handler: clientAction, clock, signal: request.signal, beginWork: request.beginWork,
+      report: (id, status) => {
+        if (this.#phase !== "active" || this.#halted || request.signal.aborted) return;
+        if (status !== "confirmed") this.counters.delegationsDeclined++;
+        this.#send((eventId) => encodeCommentary(eventId, id, CLIENT_ACTION_COMMENTARY[status]));
+      },
+    });
   }
 
   /** Record that startup reached `stage`. Stages only move forward. */
@@ -216,6 +267,7 @@ export class LiveSession implements VoiceConnection {
 
   /** `connect` gave up on this attempt: report it now, since the engine never closes it. */
   abandon(): void {
+    this.#actions?.stop();
     this.#report();
   }
 
@@ -258,6 +310,12 @@ export class LiveSession implements VoiceConnection {
       this.counters.inboundFramesEarlyOrLate++;
       return;
     }
+    if (this.#assistantSuppressed()) {
+      // Drop this frame before enqueue. Flushing the shared player here would also
+      // erase the local confirmation, even for an incoming frame of silence.
+      this.counters.playbackDropped++;
+      return;
+    }
     this.counters.inboundFrames++;
     if (this.#request.playback.enqueue({ samples })) {
       this.#assistantAudioQueued = true;
@@ -272,12 +330,18 @@ export class LiveSession implements VoiceConnection {
       return;
     }
     this.#halted = true;
+    this.#actions?.stop();
     this.#emit({ type: "failed", failure });
     this.#onFailure();
   }
 
   close(signal: AbortSignal): Promise<CloseOutcome> {
-    this.#closing ??= this.#close(signal);
+    if (this.#closing === undefined) {
+      let resolve: (outcome: CloseOutcome) => void = () => undefined;
+      let reject: (error: unknown) => void = () => undefined;
+      this.#closing = new Promise((fulfilled, rejected) => { resolve = fulfilled; reject = rejected; });
+      void this.#close(signal).then(resolve, reject);
+    }
     return this.#closing;
   }
 
@@ -307,6 +371,7 @@ export class LiveSession implements VoiceConnection {
         this.settle("start_provider_closed");
         this.#confirmClose();
         this.#halted = true;
+        this.#actions?.stop();
         this.#emit({ type: "closed" });
         this.#onFailure();
         return;
@@ -327,17 +392,41 @@ export class LiveSession implements VoiceConnection {
       case "started":
         this.fail("protocol");
         return;
-      case "transcript":
+      case "transcript": {
+        const now = this.#clock.now();
+        const key = `${event.speaker}\u0000${event.startMs === undefined ? "\u0001" : String(event.startMs)}\u0000${event.text}`;
+        if (this.#recentTranscripts.some((entry) => entry.key === key && now - entry.at < 1_000)) {
+          return;
+        }
+        this.#recentTranscripts.push({ key, at: now });
+        if (this.#recentTranscripts.length > 16) this.#recentTranscripts.shift();
         this.counters.transcriptFragments++;
+        if (event.speaker === "assistant") {
+          if (this.#assistantSuppressed()) {
+            // Never present an ungrounded model success/status in place of trusted local feedback.
+            this.#actions?.observe(event.speaker, event.text, event.startMs);
+            this.#trackSpeech(event.speaker, event.startMs);
+            return;
+          }
+          // A fresh assistant boundary ends the prior user turn for status correlation.
+          this.#userFragments = [];
+        } else if (event.text.length > 0) {
+          this.#observeEarlyCandidate(event.text);
+          this.#userFragments.push(event.text);
+          this.#userFragments = this.#userFragments.slice(-16);
+        }
+        this.#actions?.observe(event.speaker, event.text, event.startMs);
         this.#trackSpeech(event.speaker, event.startMs);
         this.#emit({ type: "transcript", speaker: event.speaker, text: event.text });
         return;
+      }
       case "delegation":
         this.#onDelegation(event.id, event.target);
         return;
       case "closed":
         this.#confirmClose();
         this.#halted = true;
+        this.#actions?.stop();
         this.#emit({ type: "closed" });
         return;
       case "fatal":
@@ -357,6 +446,45 @@ export class LiveSession implements VoiceConnection {
         this.counters.unknownEvents++;
         return;
     }
+  }
+
+  #actionEpoch(): number {
+    if (this.#localActionEpoch === undefined) return 0;
+    try { const value = this.#localActionEpoch(); return Number.isSafeInteger(value) ? value : 0; } catch { return 0; }
+  }
+
+  #observeEarlyCandidate(text: string): void {
+    const epoch = this.#actionEpoch();
+    const now = this.#clock.now();
+    if (epoch !== this.#earlyEpoch || now - this.#lastUserTranscriptAt > 1_300) {
+      this.#earlyCandidate = "";
+      this.#earlyActionGate = false;
+      this.#earlyEpoch = epoch;
+    }
+    this.#lastUserTranscriptAt = now;
+    if (this.#localActionCandidate === undefined) return;
+    this.#earlyCandidate = appendSpeechFragment(this.#earlyCandidate, text);
+    let candidate = false;
+    try { candidate = this.#localActionCandidate(this.#earlyCandidate); } catch { candidate = true; }
+    if (candidate) this.#earlyActionGate = true;
+  }
+
+  #assistantSuppressed(): boolean {
+    if (this.#suppressAssistant !== undefined) {
+      let host = false;
+      try { host = this.#suppressAssistant(); } catch { host = true; }
+      if (host) {
+        this.#earlyActionGate = false;
+        this.#earlyCandidate = "";
+        this.#earlyEpoch = this.#actionEpoch();
+        return true;
+      }
+    }
+    if (this.#earlyActionGate && this.#actionEpoch() !== this.#earlyEpoch) {
+      this.#earlyActionGate = false;
+      this.#earlyCandidate = "";
+    }
+    return this.#earlyActionGate;
   }
 
   #trackSpeech(speaker: "user" | "assistant", startMs: number | undefined): void {
@@ -403,9 +531,8 @@ export class LiveSession implements VoiceConnection {
   }
 
   /**
-   * Zero-module sessions have no capability to delegate to. Each new delegation is recorded
-   * once and answered with a spoken note that no action is available; a replayed ID is
-   * ignored. The transcript that led to it is never read as an instruction.
+   * Claim each identity before consulting the trusted host. No host keeps the original
+   * zero-module decline. A replay can never request a second proposal.
    */
   #onDelegation(id: string, target: string): void {
     if (target !== "client") {
@@ -421,8 +548,43 @@ export class LiveSession implements VoiceConnection {
       return;
     }
     this.#delegations.add(id);
+    if (this.#actions !== undefined && this.#sessionId !== undefined) {
+      this.#actions.propose(this.#sessionId, id);
+      return;
+    }
+    if ((this.#recall !== undefined || this.#timerStatusFor !== undefined) && this.#waitingRecall === undefined) {
+      const fragments = this.#userFragments;
+      this.#userFragments = [];
+      const answer = (): void => {
+        this.#waitingRecall = undefined;
+        if (this.#phase !== "active" || this.#halted || this.#request.signal.aborted) return;
+        let timerStatus: string | undefined;
+        if (this.#timerStatusFor !== undefined) {
+          // Try suffixes of the bounded recent user fragments so a status question split over
+          // deltas or following an earlier user turn still correlates; unrelated text never does.
+          for (let start = fragments.length - 1; start >= 0 && start >= fragments.length - 8; start--) {
+            const candidate = fragments.slice(start).reduce(appendSpeechFragment, "");
+            try {
+              const status = this.#timerStatusFor(candidate);
+              if (status !== undefined) {
+                timerStatus = "Current local Timer status only. No action was performed by this lookup. " + timerStatusText(status);
+                break;
+              }
+            } catch {
+              break;
+            }
+          }
+        }
+        const excerpt = this.#recall?.() ?? timerStatus;
+        const reply = excerpt !== undefined && Buffer.byteLength(excerpt) <= 1500 ? excerpt : this.#noActionCommentary;
+        if (reply === this.#noActionCommentary) this.counters.delegationsDeclined++;
+        this.#send((eventId) => encodeCommentary(eventId, id, reply));
+      };
+      this.#waitingRecall = this.#clock.setTimer(900, answer);
+      return;
+    }
     this.counters.delegationsDeclined++;
-    this.#send((eventId) => encodeCommentary(eventId, id, NO_ACTION_COMMENTARY));
+    this.#send((eventId) => encodeCommentary(eventId, id, this.#noActionCommentary));
   }
 
   #onError(clientEventId: string | undefined): void {
@@ -438,7 +600,7 @@ export class LiveSession implements VoiceConnection {
       return;
     }
     const eventId = `jarvis_${String(++this.#nextEventId)}`;
-    // Bounded by the ledger: one command per recorded delegation plus the close.
+    // Delegations and unsolicited Timer events each have a bounded allowance.
     this.#pendingCommands.add(eventId);
     this.#peer.sendText(encode(eventId));
   }
@@ -470,7 +632,9 @@ export class LiveSession implements VoiceConnection {
     const wasActive = this.#phase === "active";
     this.#phase = "closing";
     // Media first: nothing captured before this point may be sent once close begins.
-    const revoked = this.#peer === undefined ? "killed" : await this.#peer.revokeMedia(MEDIA_REVOKE_MS);
+    const revoking = this.#peer?.revokeMedia(MEDIA_REVOKE_MS);
+    this.#actions?.stop();
+    const revoked = revoking === undefined ? "killed" : await revoking;
     if (this.#peer !== undefined && revoked === "killed") {
       this.counters.mediaRevokeKills++;
       this.#noteCloseTermination("media_revoke_killed");

@@ -7,7 +7,7 @@ import { claimIndependentWriter, type IndependentWriterLease, type ProfileOwners
 import { attachTool, type IndependentToolHandle, type IndependentToolProposal } from "../../security/dist/independent-tool.js";
 import { type Checkpoint, IndependentJobError, loadCheckpoint, saveCheckpoint } from "./checkpoints.js";
 import {
-  CODE, digest, freezeIntent, freezeReport, INDEPENDENT_JOB_LIMITS, integer,
+  CODE, digest, fields, freezeIntent, freezeReport, INDEPENDENT_JOB_LIMITS, integer,
   type IndependentApproval, type IndependentIntent, type IndependentLocalAdapter,
   type IndependentRecord, type IndependentRequest, type IndependentSourceIdentity, type IndependentState,
   UUID,
@@ -25,15 +25,34 @@ import {
 
 const callbackScope = new AsyncLocalStorage<boolean>();
 
-interface IndependentRunnerCommon {
+interface IndependentStorageOptions {
   readonly ownership: ProfileOwnership;
   readonly profilePath: string;
-  readonly approval: IndependentApproval;
-  /** Optional trusted read-only status record for `adapter`. Absent: `reconcile` is unsupported. */
-  readonly evidence?: IndependentEvidenceSource;
   readonly clock?: MonotonicClock;
   /** Read-only sample. Explicit time/policy changes must first invalidate disclosure. */
   readonly wallNow?: () => number;
+}
+
+interface IndependentRunnerCommon extends IndependentStorageOptions {
+  readonly approval: IndependentApproval;
+  /** Process-local observation only. No inputs, output bytes, grants or replay. */
+  readonly onToolEvent?: (event: IndependentToolEvent) => void;
+  /** Optional trusted read-only status record for `adapter`. Absent: `reconcile` is unsupported. */
+  readonly evidence?: IndependentEvidenceSource;
+}
+
+export interface IndependentInboxOptions extends IndependentStorageOptions {
+  /** Current trusted unlocked, unrevoked, non-private policy. Only literal true permits access. */
+  readonly isAllowed: () => boolean;
+}
+
+/** An exclusive history view with no execution or notice authority, including at runtime. */
+export interface IndependentInbox {
+  lookup(query?: IndependentInboxQuery): Promise<IndependentInboxLookup>;
+  readResult(id: string): Promise<IndependentRetainedResult | null>;
+  delete(job: string): Promise<boolean>;
+  invalidateDisclosure(): void;
+  stop(reason: "locked" | "revoked" | "emergency_stop" | "shutdown"): Promise<void>;
 }
 
 /**
@@ -50,6 +69,14 @@ type Work =
   | { readonly kind: "adapter"; readonly run: IndependentLocalAdapter["run"] }
   | { readonly kind: "tool"; readonly handle: IndependentToolHandle };
 
+interface RunnerSource {
+  readonly onToolEvent: IndependentRunnerCommon["onToolEvent"];
+  readonly adapter: IndependentSourceIdentity;
+  readonly attach: () => Work;
+  readonly approve: IndependentApproval["approve"];
+  readonly observe: IndependentEvidenceSource["check"] | null;
+}
+
 /** One job's prepared operation: the tool path carries its one-use executor proposal. */
 type Prepared =
   | Extract<Work, { readonly kind: "adapter" }>
@@ -60,6 +87,16 @@ export interface IndependentStatus {
   readonly requestId: string;
   readonly state: IndependentState | "approving" | "denied";
 }
+
+export type IndependentToolEvent = Readonly<{
+  version: 1;
+  job: string;
+  requestId: string;
+  operationId: string;
+} & (
+  | { kind: "started"; total: number }
+  | { kind: "settled"; state: Exclude<IndependentState, "claimed"> | "denied"; resultAvailable: boolean }
+)>;
 
 export type IndependentStart =
   | { readonly ok: true; readonly job: IndependentStatus; readonly deduplicated: boolean }
@@ -79,6 +116,8 @@ interface LiveJob {
   readonly origin: symbol | null;
   state: IndependentStatus["state"];
   dispatched: boolean;
+  started?: boolean;
+  reported?: boolean;
   callbackPending: boolean;
   accepted: boolean;
   pending: TerminalTransition | null;
@@ -95,9 +134,11 @@ type TerminalTransition = Pick<IndependentRecord, "unresolved" | "text" | "pendi
 };
 
 export class IndependentJobRunner {
-  readonly #options: IndependentRunnerOptions;
-  readonly #adapter: IndependentSourceIdentity;
-  readonly #work: Work;
+  readonly #onToolEvent: IndependentRunnerCommon["onToolEvent"];
+  readonly #options: IndependentInboxOptions;
+  readonly #adapter: IndependentSourceIdentity | null;
+  readonly #work: Work | null;
+  readonly #approve: IndependentApproval["approve"] | null;
   readonly #evidence: IndependentEvidenceSource["check"] | null;
   readonly #lease: IndependentWriterLease;
   readonly #clock: MonotonicClock;
@@ -126,12 +167,14 @@ export class IndependentJobRunner {
   #maintenanceRequested = false;
   #inboxListener: (() => void) | null = null;
 
-  private constructor(options: IndependentRunnerOptions, adapter: IndependentSourceIdentity, work: Work,
-    evidence: IndependentEvidenceSource["check"] | null, lease: IndependentWriterLease, checkpoint: Checkpoint) {
+  private constructor(options: IndependentInboxOptions, source: RunnerSource | null, work: Work | null,
+    lease: IndependentWriterLease, checkpoint: Checkpoint) {
     this.#options = options;
-    this.#adapter = adapter;
+    this.#onToolEvent = source?.onToolEvent;
+    this.#adapter = source?.adapter ?? null;
     this.#work = work;
-    this.#evidence = evidence;
+    this.#approve = source?.approve ?? null;
+    this.#evidence = source?.observe ?? null;
     this.#lease = lease;
     this.#checkpoint = checkpoint;
     this.#clock = options.clock ?? systemClock;
@@ -143,9 +186,10 @@ export class IndependentJobRunner {
   }
 
   static async open(options: IndependentRunnerOptions): Promise<IndependentJobRunner> {
-    options = Object.freeze({ ...options, approval: Object.freeze({
+    const approval = Object.freeze({
       approve: options.approval.approve.bind(options.approval), isAllowed: options.approval.isAllowed.bind(options.approval),
-    }) });
+    });
+    options = Object.freeze({ ...options, approval });
     // This is a trusted host seam, not an adapter registry selected by a request.
     const tool = options.tool;
     const local = options.adapter;
@@ -156,6 +200,7 @@ export class IndependentJobRunner {
     const observe = typeof evidence?.check === "function" ? evidence.check.bind(evidence) : null;
     if (typeof source.id !== "string" || !CODE.test(source.id) || typeof source.version !== "string" || !CODE.test(source.version) ||
       !validInputFields(inputFields) || (evidence !== undefined && observe === null) ||
+      (options.onToolEvent !== undefined && typeof options.onToolEvent !== "function") ||
       (local !== undefined && typeof local.run !== "function") ||
       typeof options.approval.approve !== "function" || typeof options.approval.isAllowed !== "function") {
       throw new IndependentJobError("invalid");
@@ -163,41 +208,68 @@ export class IndependentJobRunner {
     const adapter: IndependentSourceIdentity = Object.freeze({
       id: source.id, version: source.version, inputFields: Object.freeze([...inputFields]),
     });
+    return this.#open({ ...options, isAllowed: approval.isAllowed }, {
+      adapter, approve: approval.approve, observe, onToolEvent: options.onToolEvent,
+      attach: () => {
+        if (local !== undefined) return Object.freeze({ kind: "adapter", run: local.run.bind(local) });
+        const handle = tool === undefined ? null : attachTool(tool.binding);
+        if (handle === null) throw new IndependentJobError("invalid");
+        return Object.freeze({ kind: "tool", handle });
+      },
+    });
+  }
+
+  /** Open retained history without supplying or attaching an executable source. */
+  static async openInbox(options: IndependentInboxOptions): Promise<IndependentInbox> {
+    const values = fields(options);
+    if (values === null || Object.keys(values).some((key) =>
+      !["ownership", "profilePath", "isAllowed", "clock", "wallNow"].includes(key)) ||
+      typeof options.isAllowed !== "function") throw new IndependentJobError("invalid");
+    const frozen = Object.freeze({ ...options, isAllowed: options.isAllowed.bind(options) });
+    const runner = await this.#open(frozen, null);
+    return Object.freeze({
+      lookup: runner.lookup.bind(runner), readResult: runner.readResult.bind(runner),
+      delete: runner.delete.bind(runner), invalidateDisclosure: runner.invalidateDisclosure.bind(runner),
+      stop: runner.stop.bind(runner),
+    });
+  }
+
+  static async #open(options: IndependentInboxOptions, source: RunnerSource | null): Promise<IndependentJobRunner> {
     const lease = claimIndependentWriter(options.ownership, options.profilePath);
     if (lease === null) throw new IndependentJobError("ownership");
-    let work: Work | undefined;
+    let work: Work | null = null;
     let initializing: IndependentJobRunner | null = null;
     try {
+      if (source === null && !policyAllowed(options.isAllowed)) throw new IndependentJobError("closed");
       const now = (options.wallNow ?? Date.now)();
       if (!integer(now, 0, Number.MAX_SAFE_INTEGER - INDEPENDENT_JOB_LIMITS.maxMetadataMs)) throw new IndependentJobError("invalid");
       const checkpoint = await loadCheckpoint(options.profilePath, digest(options.profilePath), now);
       if (now < checkpoint.highWaterMs) throw new IndependentJobError("invalid");
       if (lease.signal.aborted) throw new IndependentJobError("ownership");
-      if (local !== undefined) {
-        work = Object.freeze({ kind: "adapter", run: local.run.bind(local) });
-      } else {
-        const handle = tool === undefined ? null : attachTool(tool.binding);
-        if (handle === null) throw new IndependentJobError("invalid");
-        work = Object.freeze({ kind: "tool", handle });
-      }
-      const runner = new IndependentJobRunner(options, adapter, work, observe, lease, checkpoint);
+      work = source?.attach() ?? null;
+      const runner = new IndependentJobRunner(options, source, work, lease, checkpoint);
       initializing = runner;
       lease.signal.addEventListener("abort", runner.#onOwnershipLost, { once: true });
       if (!runner.#usable()) throw new IndependentJobError("ownership");
       // Recovery never invokes approval or work. Claimed operations become unknown once.
       await runner.#write(async () => {
+        if (source === null && !runner.#allowed()) throw new IndependentJobError("closed");
         const records = checkpoint.records.map((record): IndependentRecord => record.state === "claimed"
           ? Object.freeze({ ...record, state: "unknown", version: 2, unresolved: true }) : record.notice === "claimed"
             ? Object.freeze({ ...record, notice: "uncertain" }) : record);
-        if (records.some((record, index) => record !== checkpoint.records[index])) await runner.#commit(records);
+        if (records.some((record, index) => record !== checkpoint.records[index])) {
+          const saved = await runner.#commit(records, checkpoint.sealed, source === null ? () => runner.#allowed() : undefined);
+          if (!saved) throw new IndependentJobError("closed");
+        }
         await runner.#prune();
       });
       runner.#scheduleRetention();
       if (!runner.#usable()) throw new IndependentJobError("ownership");
+      if (source === null && !runner.#allowed()) throw new IndependentJobError("closed");
       return runner;
     } catch (error) {
       await initializing?.stop("shutdown").catch(() => undefined);
-      if (work !== undefined) releaseWork(work);
+      releaseWork(work);
       lease.release();
       throw error;
     }
@@ -211,6 +283,7 @@ export class IndependentJobRunner {
   start(request: IndependentRequest, origin?: symbol): IndependentStart {
     if (callbackScope.getStore() === true || this.#parsing) return { ok: false, reason: "reentrant" };
     if (!this.#usable()) return { ok: false, reason: "closed" };
+    if (this.#adapter === null || this.#work === null) return { ok: false, reason: "closed" };
     let intent: IndependentIntent | null;
     this.#parsing = true;
     try { intent = freezeIntent(request, this.#checkpoint.profile, this.#adapter, this.#now()); }
@@ -232,7 +305,7 @@ export class IndependentJobRunner {
     if (existing !== undefined) return existing.fingerprint === fingerprint
       ? { ok: true, job: status(existing), deduplicated: true } : { ok: false, reason: "conflict" };
     if (intent.expiresAt <= now) return { ok: false, reason: "denied" };
-    if (this.#checkpoint.sealed || this.#checkpoint.records.some((record) => record.unresolved && record.adapter === this.#adapter.id)) {
+    if (this.#checkpoint.sealed || this.#checkpoint.records.some((record) => record.unresolved && record.adapter === intent.adapter.id)) {
       return { ok: false, reason: "reconcile_required" };
     }
     if ([...this.#live.values()].some((job) => job.operationId === intent.operationId) ||
@@ -265,6 +338,7 @@ export class IndependentJobRunner {
     }
     queueMicrotask(() => {
       void this.#drive(live, intent, prepared).finally(() => {
+        if (live.state === "denied") this.#settled(live, "denied", false);
         live.callbackPending = false;
         this.#callbacks--;
         this.#scheduleRetention();
@@ -279,6 +353,7 @@ export class IndependentJobRunner {
    */
   #prepare(intent: IndependentIntent, job: string, signal: AbortSignal, remainingMs: number): Prepared | "invalid" | "denied" | "closed" {
     const work = this.#work;
+    if (work === null) return "closed";
     if (work.kind === "adapter") return work;
     this.#parsing = true;
     let proposed: ReturnType<IndependentToolHandle["propose"]>;
@@ -315,6 +390,7 @@ export class IndependentJobRunner {
       const entries: IndependentInboxEntry[] = records.map((record) => inboxEntry(record, now, this.#live.has(record.requestId)));
       const durable = new Set(records.map((record) => record.requestId));
       for (const live of this.#live.values()) {
+        if (this.#adapter === null) continue;
         if (durable.has(live.requestId) || now >= live.forgetAt) continue;
         entries.push(Object.freeze({ job: live.job, requestId: live.requestId, label: live.label, state: live.state,
           unresolved: live.dispatched, failure: null,
@@ -348,6 +424,30 @@ export class IndependentJobRunner {
       subscribed = false;
       if (this.#inboxListener === listener) this.#inboxListener = null;
     };
+  }
+
+  /** The trusted adapter forwards validated start progress for its exact invocation. */
+  toolStarted(requestId: string, progress: { readonly operationId: string; readonly total: number }): void {
+    const live = this.#live.get(requestId);
+    const { operationId, total } = progress;
+    if (typeof operationId !== "string" || live?.operationId !== operationId || !Number.isSafeInteger(total) || total < 1 ||
+        !live.dispatched || live.state !== "claimed" || live.started || live.accepted || !this.#authorized(live)) return;
+    live.started = true;
+    this.#publish({ version: 1, job: live.job, requestId, operationId, kind: "started", total });
+  }
+
+  #settled(live: LiveJob, state: Exclude<IndependentState, "claimed"> | "denied", resultAvailable: boolean): void {
+    if (live.reported) return;
+    live.reported = true;
+    this.#publish({ version: 1, job: live.job, requestId: live.requestId, operationId: live.operationId,
+      kind: "settled", state, resultAvailable });
+  }
+
+  #publish(event: IndependentToolEvent): void {
+    const listener = this.#onToolEvent;
+    if (listener === undefined || !this.#usable()) return;
+    try { callbackScope.run(true, () => { listener(Object.freeze(event)); }); }
+    catch { /* Observers cannot change a tool outcome. */ }
   }
 
   /** Durable one-time claim, followed by direct generic output outside the writer. */
@@ -452,15 +552,24 @@ export class IndependentJobRunner {
 
   /** Delete retained content and pending delivery, preserving bounded replay protection. */
   async delete(job: string): Promise<boolean> {
-    if (!this.#usable()) throw new IndependentJobError("closed");
+    const admission = this.#disclosureGuard();
+    if (!this.#allowed() || !this.#disclosureCurrent(admission)) throw new IndependentJobError("closed");
     this.#generation++;
+    let guard = this.#disclosureGuard();
     const live = [...this.#live.values()].find((entry) => entry.job === job);
-    if (live !== undefined && !live.abort.signal.aborted) await this.#end(live, "cancelled");
+    if (live !== undefined && !live.abort.signal.aborted) {
+      const ending = this.#end(live, "cancelled");
+      // Cancellation advances generation synchronously; keep the original disclosure revision.
+      guard = Object.freeze({ ...guard, generation: this.#generation });
+      await ending;
+    }
     if (!this.#usable()) throw new IndependentJobError("closed");
     return this.#write(async () => {
+      if (this.#disclosureCheck(guard) === null) throw new IndependentJobError("closed");
       const record = this.#checkpoint.records.find((entry) => entry.job === job);
       if (record === undefined) return false;
-      return this.#commit(this.#checkpoint.records.map((entry) => entry === record ? Object.freeze({ ...entry, text: null, pendingResult: null, notice: null }) : entry));
+      return this.#commit(this.#checkpoint.records.map((entry) => entry === record ? Object.freeze({ ...entry, text: null, pendingResult: null, notice: null }) : entry),
+        this.#checkpoint.sealed, () => this.#disclosureCheck(guard) !== null);
     });
   }
 
@@ -532,7 +641,7 @@ export class IndependentJobRunner {
     const live = this.#live.get(record.requestId);
     // A dispatch whose call or transition is still open is active, never probed.
     if (live !== undefined && (!live.abort.signal.aborted || live.callbackPending || live.pending !== null)) return "ineligible";
-    if (record.adapter !== this.#adapter.id || record.adapterVersion !== this.#adapter.version) return "unsupported";
+    if (this.#adapter === null || record.adapter !== this.#adapter.id || record.adapterVersion !== this.#adapter.version) return "unsupported";
     if (this.#observing.has(record.operationId) || this.#observing.size >= INDEPENDENT_JOB_LIMITS.maxActive ||
       this.#callbacks >= INDEPENDENT_JOB_LIMITS.maxCallbacks) return "busy";
     return record;
@@ -623,15 +732,17 @@ export class IndependentJobRunner {
 
   async #drive(live: LiveJob, intent: IndependentIntent, prepared: Prepared): Promise<void> {
     try {
+      const approve = this.#approve;
+      if (approve === null) return;
       if (!this.#authorized(live)) { await this.#end(live, "cancelled"); return; }
-      const approved: unknown = await callbackScope.run(true, async () => this.#options.approval.approve(intent, live.abort.signal));
+      const approved: unknown = await callbackScope.run(true, async () => approve(intent, live.abort.signal));
       if (!this.#authorized(live)) { await this.#end(live, "cancelled"); return; }
       if (approved !== true) { live.state = "denied"; live.timer?.cancel(); live.abort.abort(); return; }
       await this.#write(async () => {
         await this.#prune();
         const now = this.#now();
         if (!this.#authorized(live)) return;
-        if (this.#checkpoint.sealed || this.#checkpoint.records.some((record) => record.unresolved && record.adapter === this.#adapter.id)) {
+        if (this.#checkpoint.sealed || this.#checkpoint.records.some((record) => record.unresolved && record.adapter === intent.adapter.id)) {
           live.state = "denied"; live.timer?.cancel(); live.abort.abort(); return;
         }
         const record: IndependentRecord = Object.freeze({
@@ -719,8 +830,7 @@ export class IndependentJobRunner {
   #allowed(): boolean {
     if (!this.#usable() || this.#checking) return false;
     this.#checking = true;
-    try { return (this.#options.approval.isAllowed() as unknown) === true && this.#usable(); }
-    catch { return false; }
+    try { return policyAllowed(this.#options.isAllowed) && this.#usable(); }
     finally { this.#checking = false; }
   }
 
@@ -793,6 +903,7 @@ export class IndependentJobRunner {
     if (transitionOf(live) === null) {
       live.state = pending.state;
       live.timer?.cancel(); live.timer = null; live.abort.abort();
+      this.#settled(live, pending.state, current !== undefined && pending.pendingResult !== null && this.#lastNow < current.contentUntil);
     }
   }
 
@@ -888,8 +999,13 @@ function validInputFields(value: unknown): value is readonly string[] {
 }
 
 /** Detach an executor-backed source; a local adapter holds nothing to release. */
-function releaseWork(work: Work): void {
-  if (work.kind === "tool") work.handle.release();
+function releaseWork(work: Work | null): void {
+  if (work?.kind === "tool") work.handle.release();
+}
+
+function policyAllowed(sample: () => boolean): boolean {
+  try { return (sample() as unknown) === true; }
+  catch { return false; }
 }
 
 function terminal(state: "cancelled" | "expired" | "unknown", unresolved: boolean): TerminalTransition {

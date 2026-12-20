@@ -1,4 +1,4 @@
-import type { MonotonicClock, Timer } from "@jarvis/core";
+import { appendSpeechFragment, type MonotonicClock, type Timer } from "@jarvis/core";
 
 /**
  * Spoken controls that only reduce what Jarvis does. Neither one grants, runs or changes
@@ -14,6 +14,13 @@ export const PHRASE_LIMIT = 96;
 export const PHRASE_FRAGMENT_LIMIT = 32;
 /** Quiet after the latest user fragment, with local speech ended, that completes a phrase. */
 export const PHRASE_GAP_MS = 400;
+/**
+ * Quiet that completes a phrase whose text is demonstrably incomplete, so a short pause or a
+ * brief assistant backchannel before the final words does not split one request into two turns.
+ * Still bounded: the caller supplies the incomplete-text predicate, and this waits no longer
+ * than a normal turn's own gap allows for a ready continuation.
+ */
+export const PHRASE_CONTINUATION_MS = 1_200;
 
 /** Arabic yeh and kaf become their Persian forms; a zero-width non-joiner separates words. */
 const PERSIAN_LETTERS = /[يك‌]/gu;
@@ -41,24 +48,45 @@ export function normalizePhrase(text: string): string {
   return words.join(" ");
 }
 
-const CONTROL_PHRASES: ReadonlyMap<string, SpokenControl> = new Map(
-  (
-    [
-      ["sleep", "sleep"],
-      ["go to sleep", "sleep"],
-      ["بخواب", "sleep"],
-      ["برو بخواب", "sleep"],
-      ["برو به خواب", "sleep"],
-      ["برو به حالت خواب", "sleep"],
-      ["stop talking", "stop-talking"],
-      ["حرف نزن", "stop-talking"],
-      ["دیگه حرف نزن", "stop-talking"],
-      ["صحبت نکن", "stop-talking"],
-      ["دیگه صحبت نکن", "stop-talking"],
-      ["ساکت شو", "stop-talking"],
-    ] as const
-  ).map(([phrase, control]) => [normalizePhrase(phrase), control]),
-);
+type PhraseIntent = SpokenControl | "check-in-refusal";
+
+/** Control matching preserves marks that distinguish words in the speaker's script. */
+function normalizeControlPhrase(text: string): string {
+  const words = text.normalize("NFC").toLowerCase()
+    .replace(PERSIAN_LETTERS, (letter) => PERSIAN_REPLACEMENTS[letter] ?? letter)
+    .replace(/\p{P}/gu, " ").split(/\s+/u).filter((word) => word.length > 0);
+  while (EDGE_WORDS.has(words[0] ?? "")) words.shift();
+  while (EDGE_WORDS.has(words[words.length - 1] ?? "")) words.pop();
+  return words.join(" ");
+}
+
+const PHRASES: Readonly<Record<PhraseIntent, readonly string[]>> = {
+  sleep: [
+    "sleep", "go to sleep", "بخواب", "برو بخواب", "برو به خواب", "برو به حالت خواب",
+    "duerme", "va dormir", "geh schlafen", "vai a dormire", "vá dormir",
+    "اذهب للنوم", "सो जाओ", "寝て", "进入睡眠",
+  ],
+  "stop-talking": [
+    "stop talking", "حرف نزن", "دیگه حرف نزن", "صحبت نکن", "دیگه صحبت نکن", "ساکت شو",
+    "deja de hablar", "arrête de parler", "hör auf zu sprechen", "smetti di parlare", "pare de falar",
+    "توقف عن الكلام", "बोलना बंद करो", "話すのをやめて", "停止说话",
+  ],
+  "check-in-refusal": [
+    "no", "nope", "nah", "no thanks", "نه", "نه ممنون", "نه خیر", "نه متشکرم",
+    "no gracias", "non", "non merci", "nein", "nein danke", "no grazie", "não", "não obrigado",
+    "لا", "لا شكرا", "नहीं", "नहीं धन्यवाद", "いいえ", "不用了",
+  ],
+};
+
+const PHRASE_INTENTS = new Map<string, PhraseIntent>();
+for (const intent of Object.keys(PHRASES) as PhraseIntent[]) {
+  for (const phrase of PHRASES[intent]) PHRASE_INTENTS.set(normalizeControlPhrase(phrase), intent);
+}
+
+function matchPhrase(phrase: string): PhraseIntent | undefined {
+  if (phrase.length > PHRASE_LIMIT || /[\p{Cc}\p{Cf}]/u.test(phrase.replace(/‌/gu, ""))) return undefined;
+  return PHRASE_INTENTS.get(normalizeControlPhrase(phrase));
+}
 
 /**
  * The control a complete user phrase names, or `undefined`. The whole normalized phrase must be
@@ -66,16 +94,13 @@ const CONTROL_PHRASES: ReadonlyMap<string, SpokenControl> = new Map(
  * about tides", "stop") never matches.
  */
 export function matchControl(phrase: string): SpokenControl | undefined {
-  return phrase.length > PHRASE_LIMIT ? undefined : CONTROL_PHRASES.get(normalizePhrase(phrase));
+  const intent = matchPhrase(phrase);
+  return intent === "check-in-refusal" ? undefined : intent;
 }
-
-const CHECK_IN_REFUSALS: ReadonlySet<string> = new Set(
-  ["no", "nope", "nah", "no thanks", "نه", "نه ممنون", "نه خیر", "نه متشکرم"].map((phrase) => normalizePhrase(phrase)),
-);
 
 /** Only a complete, unnegated refusal in an active check-in asks to disconnect. */
 export function isCheckInRefusal(phrase: string): boolean {
-  return phrase.length <= PHRASE_LIMIT && CHECK_IN_REFUSALS.has(normalizePhrase(phrase));
+  return matchPhrase(phrase) === "check-in-refusal";
 }
 
 /** One bounded user turn, with its origin preserved until every outcome is known. */
@@ -95,11 +120,13 @@ export interface ControlCounters {
   stopTalking: number;
   /** Phrases that grew past the length or fragment bound and so could not be controls. */
   overLimit: number;
+  /** Repeated identical transcript events ignored before phrase assembly. */
+  duplicates: number;
 }
 
 /** Fresh zeroed counters, shared by every session's {@link PhraseControls}. */
 export function emptyControlCounters(): ControlCounters {
-  return { sleep: 0, stopTalking: 0, overLimit: 0 };
+  return { sleep: 0, stopTalking: 0, overLimit: 0, duplicates: 0 };
 }
 
 /**
@@ -131,33 +158,46 @@ export class PhraseControls {
   #speechStartedAt: number | undefined;
   #textBeforeSpeech = false;
   #userSpeaking = false;
+  #extended = false;
   #timer: Timer | undefined;
   #cleared = false;
+
+  readonly #incomplete: ((text: string) => boolean) | undefined;
 
   constructor(
     clock: MonotonicClock,
     counters: ControlCounters,
     onControl: (control: SpokenControl) => void,
     onComplete?: (turn: PhraseTurn) => void,
+    incomplete?: (text: string) => boolean,
   ) {
     this.#clock = clock;
     this.#counters = counters;
     this.#onControl = onControl;
     this.#onComplete = onComplete;
+    this.#incomplete = incomplete;
   }
 
   userText(text: string): void {
     if (this.#cleared || text.length === 0) {
       return;
     }
+    // Urgent controls stay usable while an unfinished phrase has its bounded continuation open.
+    if (this.#turnOpen && this.#extended && matchControl(text) !== undefined) {
+      this.#text = "";
+      this.#fragments = 0;
+      this.#overLimit = false;
+      this.#extended = false;
+    }
     this.#openTurn(false);
     this.#fragments++;
     if (!this.#overLimit) {
-      if (this.#fragments > PHRASE_FRAGMENT_LIMIT || this.#text.length + text.length > PHRASE_LIMIT) {
+      const next = appendSpeechFragment(this.#text, text);
+      if (this.#fragments > PHRASE_FRAGMENT_LIMIT || next.length > PHRASE_LIMIT) {
         this.#overLimit = true;
         this.#text = "";
       } else {
-        this.#text += text;
+        this.#text = next;
       }
     }
     this.#schedule();
@@ -210,7 +250,18 @@ export class PhraseControls {
     if (this.#userSpeaking) {
       return; // the end of this speech segment schedules completion
     }
-    this.#timer = this.#clock.setTimer(PHRASE_GAP_MS, () => {
+    let gap = PHRASE_GAP_MS;
+    if (!this.#overLimit && this.#incomplete !== undefined) {
+      try {
+        if (this.#incomplete(this.#text)) {
+          gap = PHRASE_CONTINUATION_MS;
+        }
+      } catch {
+        // An observation callback cannot keep a phrase open or delay completion.
+      }
+    }
+    this.#extended = gap === PHRASE_CONTINUATION_MS;
+    this.#timer = this.#clock.setTimer(gap, () => {
       this.#timer = undefined;
       this.#complete();
     });
@@ -247,6 +298,7 @@ export class PhraseControls {
     this.#startedAt = 0;
     this.#speechStartedAt = undefined;
     this.#textBeforeSpeech = false;
+    this.#extended = false;
   }
 
   #cancelTimer(): void {

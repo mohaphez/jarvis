@@ -1,16 +1,68 @@
 # Reviewed memory
 
-**M4, P1.3 · library implemented, synthetic evidence only · checked December 16, 2026 on the
-`76eb766` base.** A trusted local caller can save a short summary after the owner approves its
+**M4, P1.3 · library and private terminal visit implemented, synthetic evidence only · checked
+December 17, 2026.** A trusted local caller can save a short summary after the owner approves its
 exact text and source. The owner can then find it by topic or by the local day of its source,
 inspect where it came from, correct it and forget it. Private sessions neither read nor write
 memory. [`@jarvis/memory`](../../packages/memory/README.md) is a library with a runnable offline
-example. No `jarvis` command, conversation host, provider context or spoken recall uses it, and
-opt-in is not yet stored in the profile. Export, sharing with a provider and memory of tutoring
-lessons are not implemented.
+example. `jarvis memory`, Home > Memory and Settings > Access and permissions > Memory open an
+English terminal visit. Access starts off every time. Opt-in is for that visit only and is
+not stored in the profile. Conversation hosts, provider context and spoken recall do not use
+the vault. Export remains unavailable.
+
+## Conversation archive
+
+M4, checked 18 December 2026 on Linux with Node 22.22.3. The separate
+[Conversations menu and voice listener](../../apps/cli/src/memory/conversations.ts)
+use [ConversationArchive](../../packages/memory/src/conversations.ts) under exclusive
+profile ownership. Both saving and spoken recall start off. See the [CLI guide](../typescript-cli.md#conversation-memory)
+for English recall phrases, scope and deletion, and [retention rules](../security/privacy-and-retention.md)
+for disclosure. No old transcripts are imported. Titles come from user text and categories
+from local keyword rules. Search uses word prefixes, not semantic similarity.
+
+The SQLite transaction saves each dated session, its turns and FTS5 entry. A local event
+can append to the originating turn after voice closes. A matching spoken search associates
+the new session with the earlier thread. Voice lookup uses only the approved route.
+The provider receives at most 2,500 bytes of previous context at connection. A client
+delegation can consume a fresh local search result once, within five seconds, up to 1,500 bytes
+including its label. No tool authority flows from saved text. A missed delegation can leave
+an older lookup visible only in the terminal until the next wake.
+
+On 19 December 2026 topic retrieval gained a small fixed local synonym map (for example
+countdown/timer, lesson/learning/coach, reminder/schedule/planning, project/software/development,
+preference/setting). Each search runs one grouped FTS5 `MATCH` with one fixed semantic for
+every offset and page size: a single term requires its alias group (AND), while a multi-term
+query matches any alias group (OR) ranked by relevance. There is no page-dependent switch
+between AND and OR, so pagination cannot duplicate or introduce unrelated fallback entries.
+No embedding, model or network call is involved. Search by date plus topic, thread
+continuation, route isolation, local outcome provenance, deletion and pagination were verified
+in a disposable profile: 12 matching rows plus 3 unrelated rows returned pages
+`[5,5,2]` with 12 unique records and 0 unrelated records, and prepared-statement counts were
+`1` at both 5 and 50 rows for single-term and multi-term queries. The reviewed vault remains
+separate and still owns explicit correction/forget.
+
+The optional `shareTimerStatus` preference adds [hands-free Timer status](voice-actions.md#hands-free-timer-status)
+for the same approved destination. Turning off saving or spoken recall clears this choice.
+It does not scan archived requests to estimate a running countdown.
+
+Offline verification used a disposable profile. Save a synthetic software conversation
+seven days ago, record a Timer session, close and reopen, then ask for the last request
+and continue the project from one week ago. The restart supplied the Timer request and
+its local result. A simulated provider received one matching reply despite duplicate
+delegation. The continuation shared the project thread and retained its own title.
+A different model received no context. Terminal search, reading turns, browsing the thread,
+deleting a conversation and disabling sharing succeeded. Deletion removed turns and
+search hits. Node emitted its experimental SQLite warning. Live model selection of
+delegation, recognition accuracy and physical voice are NOT VERIFIED. Extend recall
+phrases in the CLI and ranking in the archive independently.
 
 ## Entry points and ownership
 
+- The [terminal menu](../../apps/cli/src/memory/menu.ts) owns navigation and typed local
+  summaries. [MemoryVisit](../../apps/cli/src/memory/visit.ts) holds exclusive profile ownership
+  through the shared profile helper, verifies desktop access through the existing DesktopJobs
+  policy, and drains the vault and observer before releasing ownership. The [terminal
+  reviewer](../../apps/cli/src/memory/review.ts) displays the vault's exact frozen review.
 - [`MemoryVault`](../../packages/memory/src/vault.ts) owns the state machine: `open`, `save`,
   `correct`, `forget`, `recall`, `inspect`, `confirm`, `close` and `snapshot`.
 - The [record format](../../packages/memory/src/summary.ts) owns every bound (`MEMORY_LIMITS`),
@@ -41,7 +93,27 @@ Policy comes from [memory architecture](../architecture/memory.md),
 
 - **Off unless opted in.** `open` refuses unless the trusted caller passes `optedIn: true`.
   Nothing creates a directory before the first approved save. Unrelated features never load
-  the package.
+  a vault or SQLite. First-party definitions are statically imported; only a nonempty topic
+  lookup resolves the fixed Node built-in `node:sqlite`. Missing SQLite or FTS5 reports
+  `unavailable`; recent records, day lookup and inspection still work.
+- **One private terminal visit.** Choosing Memory grants nothing. Back is offered first,
+  then an explicit enable choice. The visit validates the profile and owns its existing
+  exclusive lock once. It subscribes to desktop observation before sampling; only the same
+  current, literal unlocked sample permits opening the vault. Unknown, unsupported and
+  unverified samples cannot disclose records. Lock, observation failure, unsafe output,
+  cancellation, EOF and interruption end access; unlocking cannot resume it.
+- **Typed provenance and bounded disclosure.** A typed summary uses kind `session`, a new
+  opaque local memory-visit source and the actual visit timestamp. It is not labelled as a
+  voice recording or lesson. Recent and topic/day results show at most five IDs and UTC source
+  timestamps, with explicit ambiguity, more-results and unreadable counts. Exact ID selection
+  re-reads the current record; older known IDs can be inspected directly.
+- **Private entry and review.** All summaries, topics, days, IDs and review answers use the
+  existing strict hidden terminal input. Public output drains before a fresh input boundary
+  and direct private display. No private text enters the output queue. Frozen action, ID,
+  source, expiry and exact previous/proposed text appear as delimited JSON quoted data, with
+  whitespace and directional controls escaped. A separate fresh hidden `SAVE`, `CORRECT` or
+  `FORGET` approves once; Enter declines. Partial or refused output ends access. Questions
+  are bounded to five minutes and vault review expiry still governs settlement.
 - **Explicit review of exact text.** The vault copies the caller's fields once, then shows a
   frozen view to the reviewer: action, ID, text, replaced text and provenance. Only literal
   `true` approves. Denial, a thrown error or any other value declines. The review expires after
@@ -90,18 +162,43 @@ records. **PASS** means observed in those journeys.
 | The reviewer ends the session and rejects the review in the same call. | PASS. The vault returned `withdrawn` and handled the rejection even under Node's strict rejection policy. Rejection alone returned `declined`, and cancellation alone returned `withdrawn`. None wrote a record. |
 | Teardown during an in-flight write, then prior ownership rules and inbox day filters. | PASS. The write finished, then the vault closed, then the profile was released; a second owner was `contended` until then. Independent writer claims are unchanged. 2,304 inbox day lookups match the previous implementation. |
 
+### Terminal visit verification
+
+December 17, 2026 software checks used real Linux PTYs, Node 22.22.3, the built CLI and
+disposable owner-only profiles. `CliPorts.desktopLock` supplied synthetic trusted observations;
+no real bus, provider, keyring, microphone or speaker was opened. To reproduce, construct
+`CliPorts` with PTY-backed `TerminalInput` and `TerminalOutput`, a synthetic observer that
+notifies subscribers before returning the same current sample, and ports that refuse live
+operations. Call `runCli(["memory"], ports)`, enable explicitly, publish a verified unlocked
+sample, then choose Check again. The production command has no synthetic-observer flag.
+
+| Scenario | Observed |
+| --- | --- |
+| Home, Settings > Access and standalone visit; English and non-English locales; 40 and 100 columns. Decline, save mixed Unicode, reopen with fresh opt-in, topic/day search, exact selection, correction, decline and confirm forgetting. | PASS in disposable PTYs. Explicit reviews alone changed Markdown; the next recall reflected the change. Existing menu keys stayed stable. |
+| Extra arguments, pipe, unsafe output, invalid profile, occupied profile, absent observer, uncorroborated/nonliteral desktop state, stale observation and failed observer subscription. | PASS. No unauthorized vault or SQLite initialization; observer cleanup and exclusive ownership reuse were checked. |
+| Lock or observer failure during hidden entry and review; Ctrl-C/D, prompt timeout, marked paste, controls, multiline paste and buffered approval; partial or blocked output. | PASS. No unapproved write or later private disclosure. Unlock did not revive access. Private text never entered the public output queue. |
+| External edit during review, fresh inspection and correction, then corrupt or remove the record; six results and older-ID lookup. | PASS. Conflict preserved the edit. Unreadable/removed text did not reappear; recent results stayed bounded and reported more results. |
+| Nonempty topic lookup with `--no-experimental-sqlite`; ordinary Node with FTS5. | PASS. Disabled SQLite returned `unavailable` without changing Markdown, while listing/inspection still worked. Ordinary search retained Node's experimental warning. |
+| Read-only vault during settlement and a subsequent explicit save attempt. | PASS. Storage uncertainty was reported without retry; the poisoned vault admitted no second review or write. |
+| Help, doctor, declined visits, unconfigured run/start, cancelled setup and the module menu. Built CLI declined access in a non-English locale. | PASS. No memory observation, vault or SQLite initialization. No provider or device call. |
+
+Scoped Memory/CLI check and typecheck, the CLI build and the existing Memory README example
+passed serially. The example returned a current topic/day match and no match after forgetting.
+No repository test cases were added. Independent review, the integrated test phase and full
+release gate remain required. These software checks do not establish physical desktop support,
+cross-session tutoring, export, provider sharing or all M4 acceptance criteria.
+
 NOT VERIFIED: a crash between rename and directory sync, a full disk, concurrent edits by an
 external editor between the digest check and the rename (no editor lock exists), non-Linux
 platforms, SQLite builds without FTS5 (recall reports `unavailable`), and any real profile,
-provider or terminal composition. Node 22 prints an experimental warning when the package loads
-`node:sqlite`.
+provider or physical terminal/desktop compatibility. Node 22 prints an experimental warning
+when a nonempty topic search first loads `node:sqlite`.
 
 ## Extension point
 
-Terminal composition comes next. The owner process already holds the profile lease. It would
-store opt-in with the profile, open one vault, map `MemoryScope` onto the conversation's
-session-end and private-mode events, and implement `MemoryReviewer` with the owner's terminal
-question slot. Check the job owner commands in [background work](background-work.md) so memory
+The terminal visit composes the existing `MemoryScope` and `MemoryReviewer`; the vault remains
+the only writer of reviewed Markdown. The conversation archive has separate consent and storage. Check the job owner commands in
+[background work](background-work.md) so memory
 and jobs keep separate commands and slots. Sharing excerpts with a provider needs a separate
 destination consent and a `confirm` immediately before sending. Replacing per-lookup indexing
 with a persistent index, adding encryption or importing files would each need a new design

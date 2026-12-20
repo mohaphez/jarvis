@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { hasControlCharacters, utf8ByteLength } from "@jarvis/sdk";
+import { hasControlCharacters, MODULE_LIMIT_CEILINGS, utf8ByteLength } from "@jarvis/sdk";
 import type { IndependentToolView } from "@jarvis/security";
 
 import { JOB_LIMITS } from "./jobs.js";
@@ -9,11 +9,11 @@ export const INDEPENDENT_JOB_LIMITS = Object.freeze({
   maxActive: JOB_LIMITS.maxActive,
   maxCallbacks: JOB_LIMITS.maxCallbacks,
   maxRecords: JOB_LIMITS.maxRetained,
-  maxTimeoutMs: JOB_LIMITS.maxTimeoutMs,
+  maxTimeoutMs: MODULE_LIMIT_CEILINGS.callTimeoutSeconds * 1000,
   maxInputBytes: 4096,
   maxFields: 16,
   maxResultBytes: JOB_LIMITS.maxTextBytes,
-  maxContentMs: 24 * 60 * 60 * 1000,
+  maxContentMs: MODULE_LIMIT_CEILINGS.callTimeoutSeconds * 1000,
   maxMetadataMs: 7 * 24 * 60 * 60 * 1000,
   maxWrites: 64,
 });

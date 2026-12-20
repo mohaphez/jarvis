@@ -33,6 +33,7 @@ export {
   parsePermissionsJson,
   PERMISSIONS_MAX_BYTES,
   PERMISSIONS_VERSION,
+  voiceDestination,
   withConnection,
   type MicrophoneUse,
   type PermissionDuration,

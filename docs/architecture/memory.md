@@ -1,8 +1,21 @@
 # Memory
 
+## Conversation archive
+
+The [optional conversation archive](../typescript-cli.md#conversation-memory) uses SQLite
+as its source of truth. Each session has a title, local calendar day, route and thread ID.
+The CLI joins transcript fragments and saves speaker turns at session end. Timer callbacks
+reference the originating user turn even after disconnect. A transaction updates turns and
+FTS5 together. Search ranks title, category and body matches, with optional day filters.
+Explicit continuation reuses the matched thread ID without merging transcripts.
+The host restricts voice retrieval to the approved route and passes quotations only.
+The [retention policy](../security/privacy-and-retention.md) covers these separate choices.
+
+## Reviewed notes
+
 Memory starts disabled. A user can opt in to profile-local memory and review a proposed summary before saving it. The vault stores one Markdown file per memory with a stable ID, provenance, timestamps, and summary text. Provenance identifies the local source session or imported file and its date. It carries enough context to inspect or delete the memory without retaining raw audio or full transcripts.
 
-A private lesson disables memory retrieval, memory drafts, and memory writes for its entire session, including callbacks after interruption or disconnect. A spoken recap can use the current lesson attempts during the session. The application drops any save proposal whose source session is private or whose save eligibility has expired. The local runtime discards audio and transcripts when the session ends.
+A private lesson disables memory retrieval, memory drafts, and memory writes for its entire session, including callbacks after interruption or disconnect. A spoken recap can use the current lesson attempts during the session. The application drops any save proposal whose source session is private or whose save eligibility has expired. The vault retains no audio or transcripts.
 
 ## Index and retrieval
 

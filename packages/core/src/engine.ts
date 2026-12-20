@@ -99,10 +99,10 @@ export type SessionListener = (event: SessionEvent) => void;
  * Typed boundaries of local activity, emitted once per transition, never per frame:
  * - `user-speech-started` / `user-speech-ended`: a confirmed local speech segment began or
  *   ended. Only adapters that report `speech-ended` produce the end boundary.
- * - `assistant-audible` / `assistant-drained`: audible playback began, or every audible sample
- *   played or was discarded.
+ * - `assistant-audible` / `assistant-interrupted` / `assistant-drained`: audible playback began,
+ *   local speech interrupted audible playback, or every audible sample played or was discarded.
  */
-export type SessionActivity = "user-speech-started" | "user-speech-ended" | "assistant-audible" | "assistant-drained";
+export type SessionActivity = "user-speech-started" | "user-speech-ended" | "assistant-audible" | "assistant-interrupted" | "assistant-drained";
 
 /** Numeric state only; no text, identifiers or destinations beyond the configured route. */
 export interface EngineSnapshot {
@@ -649,6 +649,9 @@ export class SessionEngine {
           live.playbackPending = true;
           boundary = "assistant-audible";
         }
+        break;
+      case "playback-interrupted":
+        boundary = "assistant-interrupted";
         break;
       case "playback-drained":
         // Only the end of audible playback is activity.

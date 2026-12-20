@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
+
 import type { ModuleProcess, ProcessExit } from "@jarvis/security";
 
 import { encodeFrame, LineDecoder } from "./framing.js";
-import { type Inbound, METHOD_NOT_FOUND, parseInbound } from "./protocol.js";
+import { type Inbound, METHOD_NOT_FOUND, parseInbound, parseStartProgress } from "./protocol.js";
 
 /** Requests the client may have open at once: one listing plus the largest call limit. */
 const MAX_PENDING = 8;
@@ -44,6 +46,8 @@ export type RequestOutcome =
 
 interface Pending {
   readonly resolve: (outcome: RequestOutcome) => void;
+  readonly signal: AbortSignal;
+  readonly start?: { readonly token: string; readonly notify: (total: number) => void | Promise<void>; seen: boolean };
 }
 
 /**
@@ -63,10 +67,12 @@ export class McpConnection {
   #unsolicited = 0;
   #ended: EndReason | null = null;
   #pipeTimer: ReturnType<typeof setTimeout> | undefined;
+  readonly #onLocalActionsEvent: ((params: unknown) => boolean) | undefined;
 
-  constructor(process: ModuleProcess, onEnd: (reason: EndReason) => void) {
+  constructor(process: ModuleProcess, onEnd: (reason: EndReason) => void, options: { readonly onLocalActionsEvent?: (params: unknown) => boolean } = {}) {
     this.#process = process;
     this.#onEnd = onEnd;
+    this.#onLocalActionsEvent = options.onLocalActionsEvent;
     this.#exited = process.exited;
     process.stdout.on("data", (chunk: Buffer) => {
       this.#receive(chunk);
@@ -94,12 +100,16 @@ export class McpConnection {
    * Send one request and wait for its response, abort or the end of the connection. An
    * aborted request is announced with `notifications/cancelled` and never sent again.
    */
-  request(method: string, params: object, signal: AbortSignal): Promise<RequestOutcome> {
+  request(method: string, params: object, signal: AbortSignal, onStarted?: (total: number) => void | Promise<void>): Promise<RequestOutcome> {
     if (this.#ended !== null || signal.aborted || this.#pending.size >= MAX_PENDING) {
       return Promise.resolve({ kind: "unsent" });
     }
     const id = this.#nextId++;
-    if (!this.#write({ jsonrpc: "2.0", id, method, params })) {
+    const start = method === "tools/call" && onStarted !== undefined ? { token: randomUUID(), notify: onStarted, seen: false } : undefined;
+    if (!this.#write({
+      jsonrpc: "2.0", id, method,
+      params: start === undefined ? params : { ...params, _meta: { progressToken: start.token } },
+    })) {
       return Promise.resolve({ kind: "unsent" });
     }
     return new Promise((resolve) => {
@@ -107,6 +117,8 @@ export class McpConnection {
         this.#abandon(id);
       };
       this.#pending.set(id, {
+        signal,
+        ...(start === undefined ? {} : { start }),
         resolve: (outcome) => {
           signal.removeEventListener("abort", onAbort);
           resolve(outcome);
@@ -226,8 +238,36 @@ export class McpConnection {
         }
         if (message.method === "notifications/tools/list_changed") {
           this.#end("tools_changed");
+        } else if (message.method === "notifications/progress") {
+          this.#started(message.params);
+        } else if (message.method === "notifications/jarvis.local-actions/1.event") {
+          let valid = false;
+          try {
+            valid = this.#onLocalActionsEvent?.(message.params) === true;
+          } catch {
+            valid = false;
+          }
+          if (!valid) {
+            this.#end("protocol_violation");
+          }
         }
         return;
+    }
+  }
+
+  #started(params: unknown): void {
+    const progress = parseStartProgress(params);
+    if (progress === null) return;
+    for (const pending of this.#pending.values()) {
+      const start = pending.start;
+      if (start === undefined || start.seen || pending.signal.aborted || start.token !== progress.token) continue;
+      start.seen = true;
+      try {
+        void Promise.resolve(start.notify(progress.total)).catch(() => undefined);
+      } catch {
+        // A host observer cannot change protocol settlement or cleanup.
+      }
+      return;
     }
   }
 

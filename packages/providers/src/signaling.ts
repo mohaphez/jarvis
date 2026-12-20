@@ -55,11 +55,16 @@ export async function createSession(
   secret: string,
   signal: AbortSignal,
   onResponse: (status: number) => void,
+  opening?: "timer-finished",
 ): Promise<SignalingResult> {
   const body = JSON.stringify({
     session: {
       model: resolved.model,
       instructions,
+      ...(opening === "timer-finished" ? { input: [{
+        type: "message", role: "developer",
+        content: [{ type: "input_text", text: "Verified Timer event. A timer just finished. Speak first now in English. Tell the user their timer is up and ask what else you can help with. Then pause and listen. No introduction or new action." }],
+      }] } : {}),
       // Jarvis handles any delegation itself; no provider-side reasoning model runs.
       delegation: { type: "client" },
       client: {

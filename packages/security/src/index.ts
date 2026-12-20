@@ -9,6 +9,12 @@ export {
 } from "./credentials.js";
 export { privateRuntimeDirectory, type LocalPathError, type PathResult } from "./local-paths.js";
 export {
+  observeDesktopLock,
+  type DesktopLockObserver,
+  type DesktopLockSample,
+  type DesktopLockReason,
+} from "./desktop-lock.js";
+export {
   acquireProfileOwnership,
   claimIndependentWriter,
   claimMemoryWriter,
@@ -68,3 +74,19 @@ export {
   type ModuleProcess,
   type ProcessExit,
 } from "./sandbox.js";
+export {
+  createX11DesktopSurface,
+  CURATED_DESKTOP_APPS,
+  curatedDesktopApp,
+  isCuratedDesktopApp,
+  DesktopSurfaceError,
+  type AllowedDesktopApp,
+  type DesktopActionOutcome,
+  type DesktopSurface,
+  type DesktopSurfaceAction,
+  type DesktopSurfaceErrorReason,
+  type DesktopSurfaceReason,
+  type DesktopSurfaceStatus,
+  type DesktopWindowInfo,
+  type DesktopWindowTarget,
+} from "./desktop-surface.js";

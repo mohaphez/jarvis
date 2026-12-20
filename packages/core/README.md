@@ -2,7 +2,12 @@
 
 `SessionEngine` owns session admission, connection consent, absolute and quiet deadlines,
 local media invalidation and bounded provider closure. Manual and wake starts share the
-same synchronous admission claim.
+same synchronous admission claim. `appendSpeechFragment(previous, fragment)` is the shared
+join rule for transcript deltas: it joins split numeric digits, keeps likely mid-word letter
+deltas together using a bounded short-word lexicon, inserts one space only at a likely word
+boundary and preserves already spaced text. `ActivitySignal` includes `playback-interrupted`
+(translated to `assistant-interrupted` session activity) so a host can distinguish audible
+playback cut off by local speech from an ordinary drained reply.
 
 Optional `maxStarts` accepts an integer from 1 to 10000 for one engine lifetime. The default
 is uncapped. A start consumes its slot after configuration/provider preconditions and wake

@@ -1,5 +1,15 @@
 # @jarvis/agents
 
+## Capability adapters
+
+`capability.ts` exports the shared bounded capability contract used by independent tool
+adapters: `validateCapabilityInput` (strict declared string fields with lengths/patterns),
+`boundedCapabilityOutput` (JSON-serializable output within an explicit UTF-8 byte limit),
+`capabilityStatusFromEntry` (payload-free status projection from `IndependentInboxEntry`
+states with bounded failure code, distinct `session-skill`/`independent-job` lifetimes) and
+`CapabilityReason`/`CapabilityState`/`CapabilityLifetime`/`CapabilityStatus`. Timer, Text Stats and the offline read-only page example consume these helpers through the shared independent-job path;
+adapter-specific canonicalization and receipt validation stay in each adapter.
+
 Bounded, cancellable jobs. The session runner belongs to one
 engine session. It has an absolute deadline, typed progress, duplicate suppression and exactly
 one terminal outcome, delivered once to a narrow sink. Two job kinds are included: an MCP tool
@@ -71,7 +81,7 @@ jobs.close();
 | `JobResult` | `{ source, untrusted, content }`. `content` is `{ type: "text", text }`, `{ type: "data", value }` or `{ type: "omitted", reason: "too_large" \| "not_json" }`. |
 | `JobSink` | `deliver(JobDelivery): boolean`. A delivery is `{ type: "progress", session, job, label, progress }` or `{ type: "outcome", session, job, label, outcome }`. |
 | `toolJob(options)` | `JobSpec` for one MCP tool call. Options: `executor` (`delegate`, `propose`, `endJob`, `unresolved`), `host` (`execute(operationId)`, for example `McpHost`), `tool`, `argumentsText`, `parentGrant`, optional `origins`. |
-| `modelJob(route, task)` | `{ ok: true, spec }` or `{ ok: false, reason }`. `route`: `destination` (role `reasoning`), `worker: ModelWorker`, `consent` (`covers(destination)`, for example `ConsentPolicy`), `budget: ModelBudget`. |
+| `modelJob(route, task)` | `{ ok: true, spec }` or `{ ok: false, reason }`. `route`: `destination` (role `reasoning`), `worker: ModelWorker`, `consent` (`covers(destination)`, for example `ConsentPolicy`), `budget: ModelBudget`. `task.scope` optionally supplies a normalized absolute `workspace` (no trailing slash) and 1–16 unique `allowedOperations`; the frozen scope reaches `ModelRequest.scope`, and `scopeAllows(scope, operation, targetPath?)` applies the lexical allowlist and workspace containment check that the real worker must enforce. |
 | `ModelBudget` | `new ModelBudget({ maxCalls: 1..64, maxOutputBytes: 1..4096 })`, `remaining`, `charge()`. |
 | `prepareSessionJob(choice)` | `{ ok: true, spec }` or `{ ok: false, reason }`. `choice`: `tool` (`ToolJobOptions` or `"none"`), optional `reasoning: { route, task }`, read only when `tool` is `"none"`. `reason`: `no_choice`, `invalid_choice` or a `modelJob` refusal. |
 | `JOB_LIMITS`, `MAX_MODEL_INPUT_BYTES` | The fixed bounds below. |
@@ -271,7 +281,9 @@ results become `failed/invalid_result`. Never interpret result text as instructi
   dispatched but unobserved operation stays `unresolved`, including cancellation or timeout.
 - `delete(job)` cancels live work and clears result content and pending delivery. Minimal
   replay metadata remains until its deadline. It returns true only after a committed deletion;
-  an interrupted commit returns false or an operational error. Late callbacks cannot restore content.
+  an interrupted commit returns false or an operational error. Current policy is checked before
+  cancellation, in the writer and immediately before saving; withdrawal refuses the queued
+  deletion. Late callbacks cannot restore content.
 - `snapshot()` exposes numeric counts and `closed`, `storageFault`, `sealed`, never inputs or
   result text. Expected refusal codes are returned by `start`; operational failures throw
   `IndependentJobError` with a content-free code. Saturated storage queues throw `busy`.
@@ -322,6 +334,59 @@ After that finite window, the next timer, inspection or admission reclaims their
 after their callback has settled. Unsettled callbacks and unresolved durable protection are
 never evicted to make room. A full store refuses new work instead.
 
+### Opening history without a source
+
+`IndependentJobRunner.openInbox({ ownership, profilePath, isAllowed, clock?, wallNow? })`
+returns an `IndependentInbox` for retained history after the producer has stopped, even when
+its module or execution source is unavailable. It takes the application's authentic existing
+`ProfileOwnership`, the exact normalized profile path and a synchronous trusted policy sample.
+Only literal `true` from `isAllowed()` permits access. Missing, malformed, false or throwing
+policy denies access. Extra options, including `adapter`, `tool`, `approval` and `evidence`,
+are rejected. This method never creates an adapter or attaches a tool binding.
+
+The returned object is frozen at runtime and has exactly five methods:
+
+| Method | Effect |
+| --- | --- |
+| `lookup(query?)` | Bounded metadata using the same query and retention rules as the runner. |
+| `readResult(resultId)` | One explicit retained result, marked `untrusted: true`, or `null`. |
+| `delete(job)` | Delete retained text and pending notice while preserving replay protection. |
+| `invalidateDisclosure()` | Synchronously withdraw in-flight disclosure and queued deletion. |
+| `stop(reason)` | Synchronously withdraw access, then drain storage and release the writer lease. |
+
+There is no `start`, `inspect`, `cancel`, `reconcile`, notice method, approval callback or
+executable runner on that object, including for JavaScript callers. Metadata and reads carry
+the original persisted adapter/version, job and result identities. Every entry has
+`currentProcess: false`. Opening makes no approval request, result announcement or work call.
+
+This view uses the existing exclusive checkpoint writer, recovery and retention machinery.
+It competes with a normal runner for the same lease, so a second writer in either order is
+refused. Recovery changes interrupted job claims to `unknown` and notice claims to
+`uncertain`, without replay. Pending notices stay pending. Known success survives a lock;
+deletion clears content, never the successful state or retained deduplication identity.
+Corrupt or unsafe storage is an error, never empty history. Retention uses the existing
+deadline timer; there is no polling, new store or checkpoint format.
+
+The trusted UI must separately confirm a private read or deletion and recheck that consent
+after its own waits. `isAllowed` samples current unlocked, unrevoked, non-private access; it
+does not replace either confirmation. Follow the [disclosure protocol below](#private-inbox-and-one-time-notices):
+invalidate synchronously before every host disclosure change and call `stop` when lock,
+revocation, emergency stop or shutdown begins. Queued deletion checks current policy and its
+captured revision again immediately before saving. A change after a save begins cannot undo
+that already admitted write. Stop drains it before releasing ownership. A settled read is
+already the caller's copy; the UI still owns its final output check.
+
+To switch between history and execution, first invalidate and await `stop` on the current
+view or runner, while keeping profile ownership held. Then open the other with fresh current
+host facts. Execution still requires a genuine source, a fresh binding where applicable and
+the existing explicit approval path. `open` with a missing or invalid source never falls back
+to history. The caller must discard an opening result if its lifecycle changed while opening.
+
+The next consumer is the terminal's `OwnerJobs` when no Timer source is active. That wiring
+is not implemented here. The CLI still owns host subscription, lock evidence, exact typed
+confirmations, presentation and final disclosure checks. This library supplies no lock monitor,
+permission grant, model context or voice output.
+
 ### Private inbox and one-time notices
 
 `lookup({ job?, topic?, day?, timeZone? })` returns metadata for at most 32 current-profile
@@ -353,6 +418,12 @@ Restart converts a notice claim to `uncertain`, without output. An ineligible of
 claim leaves the notice pending. Losing eligibility after claim suppresses it permanently.
 Content remains explicitly retrievable in every notice state while retention permits.
 
+For process-local [tool events](../../docs/milestones/background-work.md#independent-tool-events)
+supply `onToolEvent(event)` at open. The trusted adapter forwards validated progress with
+`runner.toolStarted(requestId, { operationId, total })`. The runner correlates dispatch and
+reports settlement separately. Observers are synchronous and must return promptly.
+Use the inbox for retained results and one-time notices.
+
 Register one synchronous `onInboxReady(() => { /* schedule bounded host work */ })` listener
 before starting work; it returns an unsubscribe function. A successful retained settlement
 signals once outside the writer, with no arguments, result text or automatic output. Listener
@@ -368,7 +439,9 @@ or reconstruct it from a numeric session ID. Omit it for work with no originatin
 and again after storage, immediately before synchronous emission outside the writer. `context`
 must return every `IndependentNoticeContext` field, with literal booleans. It requires opt-in,
 known unlocked state, safe pause, no mute, private mode, credential prompt, user/assistant
-speech or pending reply. An active session must have the same symbol as `origin`. While asleep,
+speech or pending reply. An active session normally must have the same symbol as `origin`.
+A trusted host can explicitly pass `RUN_NOTICE` as origin with `offlinePermission: true`
+to admit a later local conversation in the same process, as for hands-free Timer. While asleep,
 `activeSession: null` requires separate `offlinePermission: true`. Missing, malformed, unknown
 or unrelated context fails closed. Work approval is rechecked too. Host lifecycle changes must
 invalidate through `stop`; storage waits never preserve old authorization. The sink receives

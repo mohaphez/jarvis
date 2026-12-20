@@ -139,6 +139,9 @@ export async function setup(ports: CliPorts): Promise<number> {
         "Nothing is recorded on this computer.",
     );
     out.line();
+    if (!(await input.fresh())) {
+      return refused("Voice model saved. Key entry cancelled. Add one with: jarvis key set");
+    }
     out.write(`Store an API key for ${option.provider} / ${option.environment} in the system keyring now? [y/N] `);
     const answer = await input.next(AbortSignal.timeout(PROMPT_MS));
     if (answer.kind !== "line") {
@@ -153,14 +156,14 @@ export async function setup(ports: CliPorts): Promise<number> {
       return refused("Voice model saved, but no key was stored. Try again with: jarvis key set");
     }
     out.line();
-    out.line("Next: run `jarvis run`, then press Enter to talk.");
+    out.line("Next: run `jarvis run` for manual use. With wake files installed, `jarvis run --hands-free` lets anyone nearby start Timers and English Coach by voice.");
     return 0;
   });
 }
 
 function modelLines(profile: Profile): string[] {
   const selected = profile.voice;
-  const lines = ["Voice models (conversation only: no tools, browsing or account access):"];
+  const lines = ["Voice models (local modules are managed separately):"];
   voiceRouteOptions().forEach((option, index) => {
     const mark = selected !== null && routeId(selected) === routeId(option) ? "  (selected)" : "";
     lines.push(`  ${String(index + 1)}. ${routeLabel(option)}: ${EVIDENCE_TEXT[option.capabilities.conversation]}${mark}`);
@@ -181,6 +184,7 @@ async function chooseModel(ports: CliPorts, input: TerminalInput, profile: Profi
   const options = voiceRouteOptions();
   const current = profile.voice === null ? undefined : optionFor(routeId(profile.voice));
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    if (!(await input.fresh())) return undefined;
     ports.stdout.write(
       `Choose a voice model [1-${String(options.length)}]${current === undefined ? "" : " (Enter keeps the selected one)"}: `,
     );
@@ -215,6 +219,10 @@ async function saveVoice(
 
 /** Ask for the key without echo and store it. Never checks it with the provider. */
 async function storeKey(ports: CliPorts, input: TerminalInput, destination: ProviderDestination): Promise<boolean> {
+  if (!(await input.fresh())) {
+    ports.stdout.line("Cancelled. No key was stored.");
+    return false;
+  }
   // Hidden entry starts before the prompt is written: the prompt reaches the terminal on
   // another thread, so asking first would let keys typed right after it echo.
   const pending = input.secret(AbortSignal.timeout(PROMPT_MS), MAX_SECRET_BYTES);

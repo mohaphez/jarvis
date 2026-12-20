@@ -112,6 +112,11 @@ export class PermissionStore {
       : { allowed: true, saved: answer === "always", newOnce: answer === "once" };
   }
 
+  /** A background start must never ask for or reuse a one-time microphone grant. */
+  reusable(use: MicrophoneUse): boolean {
+    return this.#saved[use] || this.#process.has(use);
+  }
+
   /** End a one-use grant. Returns true only when this call removed that grant. */
   finish(use: MicrophoneUse): boolean {
     return this.#once.delete(use);

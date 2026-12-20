@@ -5,6 +5,9 @@ import { CODE, fields, type IndependentNoticeState, type IndependentRecord, type
 /** Fixed local notice. No identifiers, labels, result bytes or provenance reach the sink. */
 export const INDEPENDENT_RESULT_NOTICE = "A job result is ready.";
 
+/** Trusted owner opt-in for a local alert across conversations in this process only. */
+export const RUN_NOTICE = Symbol("run-notice");
+
 export interface IndependentNoticeContext {
   readonly optedIn: boolean;
   readonly unlocked: boolean;
@@ -79,11 +82,14 @@ const CONTEXT_KEYS = ["optedIn", "unlocked", "muted", "privateMode", "credential
 export function noticeContextAllowed(value: unknown, origin: symbol | null): boolean {
   const context = fields(value, CONTEXT_KEYS);
   if (context === null || CONTEXT_KEYS.some((key) => key !== "activeSession" && typeof context[key] !== "boolean")) return false;
-  return context["optedIn"] === true && context["unlocked"] === true && context["safePause"] === true &&
+  const session = context["activeSession"];
+  const matches = session === null ? context["offlinePermission"] === true :
+    origin === RUN_NOTICE ? context["offlinePermission"] === true && typeof session === "symbol" &&
+      session !== RUN_NOTICE && Symbol.keyFor(session) === undefined :
+      origin !== null && session === origin;
+  return matches && context["optedIn"] === true && context["unlocked"] === true && context["safePause"] === true &&
     context["muted"] === false && context["privateMode"] === false && context["credentialPrompt"] === false &&
-    context["userSpeaking"] === false && context["assistantAudible"] === false && context["waitingForReply"] === false &&
-    (context["activeSession"] === null ? context["offlinePermission"] === true :
-      origin !== null && context["activeSession"] === origin);
+    context["userSpeaking"] === false && context["assistantAudible"] === false && context["waitingForReply"] === false;
 }
 
 export function inboxEntry(record: IndependentRecord, now: number, currentProcess: boolean): IndependentInboxEntry {

@@ -1,5 +1,7 @@
 import { StringDecoder } from "node:string_decoder";
 
+import { hasControlCharacters } from "@jarvis/sdk";
+
 /** Standard input as Node provides it; a terminal also has `isTTY` and `setRawMode`. */
 export interface InputStream extends NodeJS.ReadableStream {
   readonly isTTY?: boolean;
@@ -22,6 +24,8 @@ export type SecretEntry =
 
 export type LineReceiver = (event: LineEvent) => void;
 
+export type MenuKey = "up" | "down" | "enter" | "back" | "quit" | "help" | "invalid" | "end" | number;
+
 /** Longest accepted line, in UTF-8 bytes. Commands and answers are short. */
 const MAX_LINE_BYTES = 512;
 const FRESH_QUIET_MS = 20;
@@ -33,11 +37,13 @@ const ESCAPE = "\u001b";
 const BACKSPACE = new Set(["\u007f", "\b"]);
 
 interface SecretState {
+  readonly mode: "key" | "strict";
   readonly maxBytes: number;
   readonly finish: (entry: SecretEntry) => void;
   characters: string[];
   bytes: number;
   tooLong: boolean;
+  rejected: boolean;
   /** Inside a terminal escape sequence (arrow keys and similar), which is skipped. */
   escape: "none" | "start" | "sequence";
 }
@@ -57,6 +63,7 @@ export class TerminalInput {
   readonly #decoder = new StringDecoder("utf8");
   #receiver: LineReceiver | undefined;
   #secret: SecretState | undefined;
+  #menu: { readonly receive: (text: string) => void; readonly finish: (key: MenuKey) => void } | undefined;
   #buffer = "";
   #overlong = false;
   #inputActivity = 0;
@@ -71,6 +78,10 @@ export class TerminalInput {
     this.interactive = stream.isTTY === true && typeof stream.setRawMode === "function";
   }
 
+  get closed(): boolean {
+    return this.#closed;
+  }
+
   /**
    * Start a fresh trusted-question boundary. Clear older partial input and wait for a short
    * quiet period before installing the answer receiver, so already-queued canonical terminal
@@ -78,6 +89,7 @@ export class TerminalInput {
    * commands keep their normal priority while the barrier drains.
    */
   async fresh(): Promise<boolean> {
+    this.#attach();
     this.#buffer = "";
     this.#overlong = false;
     this.#rawCancelled = false;
@@ -89,6 +101,11 @@ export class TerminalInput {
         this.#rawDraining = true;
         setRawMode(true);
       } catch {
+        try {
+          setRawMode(false);
+        } catch {
+          // A lost terminal may refuse both mode changes.
+        }
         this.#rawDraining = false;
         return false;
       }
@@ -121,6 +138,84 @@ export class TerminalInput {
     return quiet && !this.#isRawCancelled();
   }
 
+  /** One fresh navigation key, with no echo or line receiver active. */
+  async menuKey(signal: AbortSignal, showPrompt?: () => boolean): Promise<MenuKey> {
+    if (!this.interactive || this.#closed || this.#ended || signal.aborted || this.#secret !== undefined || this.#receiver !== undefined) {
+      return "end";
+    }
+    if (!(await this.fresh()) || this.#menuEnded(signal)) {
+      return "end";
+    }
+    const setRawMode = this.#stream.setRawMode?.bind(this.#stream);
+    if (setRawMode === undefined) return "end";
+    return new Promise((resolve) => {
+      let sequence = "";
+      let pasting = false;
+      let pasteTail = "";
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (key: MenuKey): void => {
+        if (this.#menu !== state) return;
+        this.#menu = undefined;
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        try {
+          setRawMode(false);
+        } catch {
+          key = "end";
+        }
+        resolve(key);
+      };
+      const onAbort = (): void => { finish("end"); };
+      const receive = (text: string): void => {
+        if (pasting) {
+          if (text === CTRL_C || text === CTRL_D) { finish("end"); return; }
+          pasteTail = (pasteTail + text).slice(-16);
+          if (pasteTail.includes(`${ESCAPE}[201~`)) finish("invalid");
+          return;
+        }
+        sequence += text;
+        clearTimeout(timer);
+        if (sequence.startsWith(`${ESCAPE}[200~`)) {
+          pasting = true;
+          pasteTail = sequence.slice(-16);
+          if (sequence.includes(`${ESCAPE}[201~`)) finish("invalid");
+          return;
+        }
+        if (sequence === ESCAPE || sequence === `${ESCAPE}[` || sequence === `${ESCAPE}O` || `${ESCAPE}[200~`.startsWith(sequence)) {
+          timer = setTimeout(() => { finish(sequence === ESCAPE ? "back" : "invalid"); }, 80);
+          return;
+        }
+        switch (sequence) {
+          case `${ESCAPE}[A`:
+          case `${ESCAPE}OA`: finish("up"); return;
+          case `${ESCAPE}[B`:
+          case `${ESCAPE}OB`: finish("down"); return;
+          case "\r":
+          case "\n": finish("enter"); return;
+          case "b": finish("back"); return;
+          case "q": finish("quit"); return;
+          case "?": finish("help"); return;
+          case CTRL_C:
+          case CTRL_D: finish("end"); return;
+          default:
+            if (/^[1-9]$/.test(sequence)) finish(Number(sequence));
+            else finish("invalid");
+        }
+      };
+      const state = { receive, finish };
+      this.#menu = state;
+      signal.addEventListener("abort", onAbort, { once: true });
+      try {
+        setRawMode(true);
+        // Show a confirmation only after the input drain and receiver setup. A fresh
+        // key typed immediately after seeing the prompt must reach this receiver.
+        if (showPrompt !== undefined && !showPrompt()) finish("invalid");
+      } catch {
+        finish("end");
+      }
+    });
+  }
+
   /** Deliver every line to `receiver` until the returned function is called. */
   listen(receiver: LineReceiver): () => void {
     this.#attach();
@@ -144,23 +239,22 @@ export class TerminalInput {
       const onAbort = (): void => {
         done({ kind: "end" });
       };
-      const stop = this.listen((event) => {
-        done(event);
-      });
       const done = (event: LineEvent): void => {
-        stop();
+        if (this.#receiver === done) this.#receiver = undefined;
         signal.removeEventListener("abort", onAbort);
         resolve(event);
       };
       signal.addEventListener("abort", onAbort, { once: true });
+      this.listen(done);
     });
   }
 
   /**
    * Read one line without echo, for a key. Enter finishes, Ctrl-C or Ctrl-D cancels, Backspace
    * deletes. Nothing typed is ever echoed or stored outside the returned value.
+   * Strict entry cancels on controls, escapes or multiline chunks instead of discarding them.
    */
-  secret(signal: AbortSignal, maxBytes: number): Promise<SecretEntry> {
+  secret(signal: AbortSignal, maxBytes: number, mode: "key" | "strict" = "key"): Promise<SecretEntry> {
     const setRawMode = this.#stream.setRawMode?.bind(this.#stream);
     if (!this.interactive || setRawMode === undefined) {
       return Promise.resolve({ kind: "unavailable" });
@@ -188,7 +282,7 @@ export class TerminalInput {
         }
         resolve(entry);
       };
-      const state: SecretState = { maxBytes, finish, characters: [], bytes: 0, tooLong: false, escape: "none" };
+      const state: SecretState = { mode, maxBytes, finish, characters: [], bytes: 0, tooLong: false, rejected: false, escape: "none" };
       this.#buffer = "";
       this.#overlong = false;
       this.#secret = state;
@@ -207,8 +301,19 @@ export class TerminalInput {
       return;
     }
     this.#closed = true;
+    this.#ended = true;
+    this.#menu?.finish("end");
     this.#secret?.finish({ kind: "cancelled" });
+    this.#receiver?.({ kind: "end" });
     this.#receiver = undefined;
+    if (this.#rawDraining) {
+      this.#rawCancelled = true;
+      try {
+        this.#stream.setRawMode?.(false);
+      } catch {
+        // The terminal is no longer available.
+      }
+    }
     if (this.#attached) {
       this.#stream.removeListener("data", this.#onData);
       this.#stream.removeListener("end", this.#onEnd);
@@ -229,6 +334,13 @@ export class TerminalInput {
   readonly #onData = (chunk: Buffer | string): void => {
     this.#inputActivity++;
     const text = typeof chunk === "string" ? chunk : this.#decoder.write(chunk);
+    if (this.#menu !== undefined) {
+      this.#menu.receive(text);
+      return;
+    }
+    if (this.#secret?.mode === "strict" && /[\r\n]./s.test(text)) {
+      this.#secret.rejected = true;
+    }
     for (const character of text) {
       if (this.#secret === undefined) {
         this.#lineCharacter(character);
@@ -240,12 +352,17 @@ export class TerminalInput {
 
   readonly #onEnd = (): void => {
     this.#ended = true;
+    this.#menu?.finish("end");
     this.#secret?.finish({ kind: "cancelled" });
     this.#receiver?.({ kind: "end" });
   };
 
   #isRawCancelled(): boolean {
     return this.#rawCancelled;
+  }
+
+  #menuEnded(signal: AbortSignal): boolean {
+    return this.#closed || this.#ended || signal.aborted;
   }
 
   #lineCharacter(character: string): void {
@@ -276,6 +393,20 @@ export class TerminalInput {
   }
 
   #secretCharacter(state: SecretState, character: string): void {
+    if (state.mode === "strict") {
+      if (ENTER.has(character)) {
+        state.finish(state.rejected ? { kind: "cancelled" } : state.tooLong ? { kind: "too_long" } : { kind: "secret", value: state.characters.join("") });
+        return;
+      }
+      if (character === CTRL_C || character === CTRL_D) {
+        state.finish({ kind: "cancelled" });
+        return;
+      }
+      if (!BACKSPACE.has(character) && hasControlCharacters(character)) {
+        state.rejected = true;
+        return;
+      }
+    }
     if (state.escape === "start") {
       state.escape = character === "[" ? "sequence" : "none";
       return;
