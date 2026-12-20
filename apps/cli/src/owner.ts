@@ -8,14 +8,14 @@ import {
   type ProviderSelection,
   SESSION_LIMITS,
 } from "@jarvis/configuration";
-import { ConversationHost, type ConversationStatus, type LocalProposalHandler } from "@jarvis/conversation";
-import type { CoachSession, LocalCapabilities } from "@jarvis/providers";
+import { ConversationHost, type ConversationEvent, type ConversationStatus, type LocalProposalHandler } from "@jarvis/conversation";
+import type { CoachSession, LocalCapabilities, TimerAnnouncement } from "@jarvis/providers";
 import { ModuleStore } from "@jarvis/modules";
 import { effectiveVoiceLimits, type EndReason, validateVoiceUsageOptions, type VoiceUsageOptions } from "@jarvis/core";
 import { REVIEWED_COACH, voiceCapabilitiesFor } from "@jarvis/providers";
 import { acquireProfileOwnership, type ConnectionConsent, type ConsentPrompt, serveControl } from "@jarvis/security";
 import { loadInputPreferences } from "@jarvis/configuration/files";
-import { VoiceError, WAKE_THRESHOLD, type InputVolumeErrorCode, type InputVolumeStatus, type WakeOption } from "@jarvis/voice";
+import { VoiceError, WAKE_THRESHOLD, type TimerCue, type InputVolumeErrorCode, type InputVolumeStatus, type WakeOption } from "@jarvis/voice";
 
 import {
   commandNamed,
@@ -62,6 +62,7 @@ import { parseTimerIntent } from "./timer/intent.js";
 
 export interface RunOptions extends VoiceUsageOptions {
   readonly handsFree?: boolean;
+  readonly timerReconnect?: boolean;
   /** Arm local wake detection at start. Needs `wakeModels`. */
   readonly standby: boolean;
   /** Absolute directory with the approved "Hey Jarvis" model files. */
@@ -210,6 +211,7 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
       memory,
       voice: profile.voice,
       wakeAvailable: wake.mode !== "manual",
+      timerReconnect: options.timerReconnect === true,
       handsFree: options.handsFree === true && options.standby && desktop !== undefined,
       permissions,
       checkInCue,
@@ -268,6 +270,7 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
             const timerStatus = capabilities.handsFree && capabilities.timer ? () => owner.timerStatus() : undefined;
             return {
               ...memory?.context(timerStatus, timerStatus === undefined ? undefined : (text) => isSpokenTimerStatus(text) ? owner.timerStatus() : undefined),
+              ...owner.timerVoice(),
               timer: capabilities.timer && desktop?.allowsVoice("timer") === true,
               coach: capabilities.coach && desktop?.allowsVoice("coach") === true,
               suppressAssistant: () => owner.suppressAssistantOutput(),
@@ -287,6 +290,7 @@ export async function run(ports: CliPorts, options: RunOptions): Promise<number>
       });
       host.subscribe((event) => {
         memory?.receive(event);
+        owner.timerVoiceEvent(event);
         if (event.type === "control") owner.voiceControl();
         if (event.type === "activity" && event.activity === "user-speech-started") owner.userSpeechStarted();
         if (event.type !== "state") {
@@ -374,6 +378,12 @@ class Owner {
   readonly #voice: ProviderSelection;
   readonly #wakeAvailable: boolean;
   readonly #handsFree: boolean;
+  readonly #timerReconnect: boolean;
+  #timerOpening = false;
+  #timerConnecting = false;
+  #timerSend: ((event: TimerAnnouncement) => boolean) | undefined;
+  #timerFallback: ReturnType<typeof setTimeout> | undefined;
+  #timerSession: { session: number; authority: AbortSignal } | undefined;
   readonly #memory: ConversationMemory | undefined;
   readonly #permissions: PermissionStore;
   readonly #jobs: OwnerJobs;
@@ -427,6 +437,7 @@ class Owner {
     options: {
       readonly voice: ProviderSelection;
       readonly wakeAvailable: boolean;
+      readonly timerReconnect: boolean;
       readonly handsFree: boolean;
       readonly memory: ConversationMemory | undefined;
       readonly permissions: PermissionStore;
@@ -439,6 +450,7 @@ class Owner {
     this.#voice = options.voice;
     this.#wakeAvailable = options.wakeAvailable;
     this.#handsFree = options.handsFree;
+    this.#timerReconnect = options.handsFree && options.timerReconnect;
     this.#memory = options.memory;
     this.#permissions = options.permissions;
     this.#protectedJobs = options.jobs.desktop !== undefined && options.jobs.host === undefined;
@@ -454,6 +466,7 @@ class Owner {
       drained: (ms) => this.#screen.drained(ms),
       showPrivate: (texts) => this.#screen.showPrivate(texts),
       pause: () => this.#host?.pause(),
+      announceVoiceTimer: (authority, cue) => this.#announceTimer(authority, cue),
       timerAlert: (authority, cue, localFallback) => this.#host?.timerAlert(authority, cue, localFallback) ?? false,
     });
     this.#stopped = new Promise((resolve) => {
@@ -462,6 +475,7 @@ class Owner {
         if (!requested) {
           requested = true;
           this.#stopping = true;
+          this.#clearTimerFallback();
           this.#clearTimerClarification();
           this.#abortTimerFeedback();
           this.#retireCoach();
@@ -548,6 +562,10 @@ class Owner {
       ? "Wait for the ready tone, then say “Hey Jarvis”. Wait for the connected sound before speaking."
       : "Press Enter to talk. For wake listening and sounds, restart with jarvis run --standby.");
     this.#screen.line("Type help for commands, or quit to stop. Spoken: “sleep”, “stop talking”.");
+    if (this.#timerReconnect) {
+      this.#screen.line("Timer voice for this run shares start, cancellation and finish events with " + routeLabel(this.#voice) +
+        ". A finish in standby can reopen your microphone and start a billable conversation without a wake word. Choose process or always for wake, conversation and connection to allow automatic starts. Say sleep to end the call.");
+    }
     this.#jobs.announceGuidance();
     this.#moduleGuidance();
     if (standby) {
@@ -625,6 +643,119 @@ class Owner {
     if (this.#wakeOnceSession === session) {
       void this.#host?.leaveStandby();
     }
+  }
+
+  /** A closed vocabulary of committed events, never titles, ids or module-provided text. */
+  timerVoice(): Pick<LocalCapabilities, "timerVoice"> {
+    if (!this.#timerReconnect || this.#coach !== undefined || !this.#capabilities.timer ||
+        this.#desktop?.authority.allowsVoice("timer") !== true) return {};
+    return { timerVoice: {
+      greeting: this.#timerOpening,
+      attach: (send) => { this.#timerSend = send; },
+    } };
+  }
+
+  timerVoiceEvent(event: ConversationEvent): void {
+    if (event.type === "state" && event.state === "connecting") {
+      this.#actionGate = false;
+      this.#actionEpoch++;
+    }
+    if (event.type === "state" && event.state === "active" && this.#host !== undefined &&
+        this.#timerSession !== undefined && this.#timerSession.session === event.session) {
+      this.#awaitAnnouncement(this.#host, event.session, this.#timerSession.authority, "timer-elapsed");
+    }
+    if (event.type === "state" && event.state === "revoking") {
+      this.#timerSend = undefined;
+      this.#timerSession = undefined;
+      this.#clearTimerFallback();
+    }
+    if (event.type === "control" || (event.type === "activity" &&
+        (event.activity === "assistant-audible" || event.activity === "user-speech-started"))) this.#clearTimerFallback();
+  }
+
+  #clearTimerFallback(): void {
+    clearTimeout(this.#timerFallback);
+    this.#timerFallback = undefined;
+  }
+
+  #awaitAnnouncement(host: ConversationHost, session: number, authority: AbortSignal, cue: TimerCue): void {
+    this.#clearTimerFallback();
+    this.#timerFallback = setTimeout(() => {
+      this.#timerFallback = undefined;
+      if (host.status().session !== session || authority.aborted || !this.#jobsDisclosable() ||
+          this.#desktop?.authority.allowsVoice("timer") !== true) return;
+      if (host.timerAlert(authority, cue, true)) {
+        // A late paraphrase must not repeat the fallback. Fresh speech releases the gate.
+        this.#beginTrustedActionTurn();
+      } else this.#screen.line("Timer update is shown in the terminal. Voice playback is unconfirmed.");
+    }, 3_500);
+    this.#timerFallback.unref();
+  }
+
+  #announceTimer(authority: AbortSignal, cue: TimerCue): boolean {
+    const host = this.#host;
+    if (!this.#timerReconnect || host === undefined || authority.aborted || this.#coach !== undefined ||
+        !this.#jobsDisclosable() || this.#desktop?.authority.allowsVoice("timer") !== true) return false;
+    const event = cue === "timer-started" ? "started" : cue === "timer-cancelled" ? "cancelled" :
+      cue === "timer-complete" ? "finished" : undefined;
+    if (event === undefined) return false;
+    const status = host.status();
+    if (status.state === "active" && status.session !== null) {
+      if (this.#timerFallback !== undefined && event !== "finished") return false;
+      if (event === "finished") this.#clearTimerFallback();
+      try {
+        if (!this.#timerSend?.(event)) return false;
+      } catch { return false; }
+      // Only an accepted event from the module can release the action-turn playback gate.
+      this.#actionGate = false;
+      this.#actionEpoch++;
+      this.#awaitAnnouncement(host, status.session, authority, cue);
+      return true;
+    }
+    if (event !== "finished" || this.#timerConnecting || !this.#canReconnect(host, authority)) return false;
+    // Keep an independent audible alarm even when the provider never starts.
+    if (!host.timerAlert(authority, "timer-expired", true)) return false;
+    this.#timerConnecting = true;
+    void this.#reconnectTimer(host, authority).catch(() => {
+      if (!authority.aborted) this.#screen.line("Timer finished. Voice reconnect was unavailable.");
+    }).finally(() => { this.#timerConnecting = false; });
+    return true;
+  }
+
+  #canReconnect(host: ConversationHost, authority: AbortSignal): boolean {
+    return !authority.aborted && this.#jobsDisclosable() && this.#coach === undefined &&
+      restingIn(host.status(), "standby") && !host.startsExhausted && this.#capabilities.timer &&
+      this.#desktop?.authority.allowsVoice("timer") === true &&
+      this.#permissions.reusable("conversation") && this.#permissions.reusable("wake") &&
+      host.consent.covers({ role: "voice", ...this.#voice });
+  }
+
+  async #reconnectTimer(host: ConversationHost, authority: AbortSignal): Promise<void> {
+    const generation = this.#standbyGeneration;
+    const expires = performance.now() + 5_000;
+    await host.outsideCueDone();
+    if (generation !== this.#standbyGeneration || !this.#canReconnect(host, authority)) return;
+    await this.localCapabilities();
+    if (generation !== this.#standbyGeneration || performance.now() >= expires || !this.#canReconnect(host, authority)) return;
+    this.#screen.line("Reopening the microphone for your Timer conversation…");
+    // The provider resolver samples this synchronously for exactly one start.
+    this.#timerOpening = true;
+    try {
+      const result = host.start();
+      if (!result.accepted) return;
+      if (host.status().session !== result.session) return;
+      this.#timerSession = { session: result.session, authority };
+      const stop = (): void => {
+        if (this.#timerSession?.session === result.session && host.status().session === result.session) void host.stop();
+      };
+      authority.addEventListener("abort", stop, { once: true });
+      const detach = host.onSessionEnd((id) => {
+        if (id !== result.session) return;
+        authority.removeEventListener("abort", stop);
+        detach();
+      });
+      if (authority.aborted) stop();
+    } finally { this.#timerOpening = false; }
   }
 
   /** Engine-initiated wake start crosses the same local rule as manual and control start. */
@@ -807,7 +938,9 @@ class Owner {
       if (this.#handsFree) {
         this.#screen.line("Hands-free until quit. Anyone nearby can request enabled voice actions. A detected lock stops them.");
         if (timerAvailable) {
-          this.#screen.line("Listen for the local start and finish cues. Ask “How much time is left?” Keep Jarvis running.");
+          this.#screen.line(this.#timerReconnect
+            ? "Jarvis can announce Timer events by voice. Keep Jarvis running and ask “How much time is left?”"
+            : "Listen for the local start and finish cues. Ask “How much time is left?” Keep Jarvis running.");
           if (this.#memory?.sharingTimer) this.#screen.line("Live Timer status shared with your approved voice model.");
         }
         if (coachAvailableNow) this.#screen.line(`Coach sends lesson instructions to ${routeLabel(this.#voice)} for one new conversation. Charges may apply.`);
@@ -1656,7 +1789,7 @@ class Owner {
 
   async #askLocalNow(use: MicrophoneUse, signal: AbortSignal): Promise<ConnectionConsent> {
     if (use === "wake") {
-      this.#screen.line("Jarvis wants to listen on this computer for “Hey Jarvis”. Nothing is sent before a wake.");
+      this.#screen.line("Jarvis wants to listen on this computer for “Hey Jarvis”. Standby audio stays on this computer.");
       this.#screen.line("This choice is only for wake standby. It never permits a conversation or a hosted connection.");
       this.#screen.line("Once (yes means once) ends when this listener is released, including a wake, mute, standby off or a wake fault.");
       this.#screen.line("Process allows local listening again after conversations until this Jarvis run exits.");

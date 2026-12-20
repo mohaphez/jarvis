@@ -127,11 +127,17 @@ are not presented as an outcome, so a model's premature success/status guess can
 the trusted local receipt, cue or error. Status is read from the module after sleep/reconnect;
 the provider status sharing path sends only current state/remaining time (including a bounded
 multiple-timer count) to the already opted-in exact route and never titles, IDs, transcripts
-or module text. Start/finish/error feedback is one local cue at a safe pause (with bounded
+or module text. Default start/finish/error feedback is one local cue at a safe pause (with bounded
 600 ms fallback for in-conversation replies); a refused cue produces an explicit terminal
 line and no retry-as-success. Mute defers completion delivery until a safe unmuted pause or
 expiry; alarm failure is reported honestly. Verification policy remains separate and defaults
 off only for the reviewed hands-free Timer action.
+
+With [Timer voice announcements](voice-actions.md#timer-voice-announcements) enabled,
+the owner may share the verified event type with the current call or open one call
+after a standby alarm. This changes presentation only. The module cannot open the
+microphone, contact a voice provider or supply a prompt. A 60-second packaged run on
+20 December verified one start and one completion across two simulated calls.
 
 ### Upgrade, rollback and data
 

@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-M11 local candidate packaging, checked 19 December 2026. A Linux x64 user can build a versioned archive from the terminal client source, install without system Node or pnpm, update from a verified local bundle, roll back and uninstall while preserving the profile. No remote updater, public release, GUI, installer menu, module host or physical voice verification is provided here. Unresolved dependency notices block redistribution clearance.
+M11 local candidate packaging, checked 19 December 2026. A Linux x64 user can build a versioned archive from the terminal client source, install without system Node or pnpm, update from a verified local bundle, roll back and uninstall while preserving the profile. The installer includes the CLI module host. Module packages, wake models and voices are separate. No remote updater or public release is available. Unresolved dependency notices block redistribution clearance.
 
 ## Entry points and ownership
 
@@ -19,6 +19,14 @@ Install and uninstall reject unmanaged launchers, unsafe path components and une
 The distribution inventory flags missing primary license files for `werift`, `onnxruntime-web`, `onnxruntime-common` and `guid-typescript`, plus MPL review for `mediabunny`. Werift's libwebrtc notices and Node's combined license are included. Obtain the missing texts and resolve source obligations before distribution. Model weights and host OS dependencies are separate.
 
 ## Verification
+
+On 20 December 2026 the [installation guide](../linux-installation.md) was exercised
+with a disposable default prefix. The prior candidate installed, updated, rolled
+back and switched forward again. The installed CLI packed and inspected all three
+module sources byte-for-byte against the reviewed artifacts. Uninstall preserved
+a profile marker and the separate packages. The current build has 43 production
+packages and five unresolved notice reviews. Clean-target compatibility remains
+unverified. See [release notes](../release-notes.md).
 
 Reproduce the journey in an ordinary disposable Linux x64 home with spaces, using the [documented commands](../linux-installation.md). Build the actual CLI, verify and extract the archive, install, run `jarvis help` from outside the checkout with a minimal PATH, reinstall, update to a distinct disposable bundle, roll back and uninstall. Keep an unrelated file and profile marker throughout. Check that corrupt bundles, unmanaged launchers, symlink targets and concurrent maintenance are refused without changing the active version. Import the packaged peer child without starting a connection, and load packaged wake runtime assets with synthetic invalid model data without a device.
 

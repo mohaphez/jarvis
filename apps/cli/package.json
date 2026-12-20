@@ -2,7 +2,7 @@
   "name": "@jarvis/cli",
   "version": "0.1.0",
   "private": true,
-  "description": "Jarvis for the Linux terminal: first-use setup, voice model selection, keyring key storage and module-free voice conversation with same-user local control.",
+  "description": "Hands-free voice assistant for Linux with local wake detection, optional conversation memory and installable modules.",
   "license": "Apache-2.0",
   "type": "module",
   "engines": {

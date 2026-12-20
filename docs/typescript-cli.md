@@ -36,15 +36,15 @@ with Jarvis while Timer is off.
 - By default a spoken Timer works even when Jarvis cannot verify your desktop.
   A detected lock stops it. You can require verification in Modules.
   English Coach requires verification by default. Text Stats needs its own approval.
-- Listen for two rising notes or “Timer started” after the module reports a start. A model
-  reply alone cannot confirm it; Jarvis asks the model not to announce a start or a
-  confirmation sound itself. If local audio is unavailable, the terminal reports it.
+- By default Jarvis plays two rising notes or a local confirmation after the module
+  reports a start. Look for “Timer started for 60 seconds” in the terminal.
+  A model reply alone cannot confirm a start.
 - Ask “How much time is left?” or “What’s our timer status?” during this conversation
   or a later wake. The local answer uses whole seconds up to a minute and rounds longer
   estimates to minutes or hours. An estimate reaching zero cannot confirm completion.
-- Listen for the three-note alarm or “Timer finished” when the module reports completion.
+- Listen for the local alarm when the module reports completion.
   Leave Jarvis running and unlocked. The alert can play at a quiet pause, even after sleep
-  or during a later wake. It never reconnects to a model. Without [local speech](milestones/voice-cues.md#revocable-timer-pattern)
+  or during a later wake. By default it stays offline. Without [local speech](milestones/voice-cues.md#revocable-timer-pattern)
   Jarvis falls back to tones and reports details in the terminal.
 - “Start English Coach” switches to one new conversation with the reviewed lesson instructions
   on your selected route. Normal voice permissions, charges and the 120-second limit apply.
@@ -59,6 +59,36 @@ receive the current state and estimated seconds left at connection and on read-o
 lookups for a recognized Timer status question. Unrelated lookups receive no Timer state.
 Turn sharing off in the same menu. Local status questions work independently. This status
 covers only the current run's hands-free Timer. Typed jobs and previous runs stay outside it.
+
+### Timer voice announcements
+
+```sh
+jarvis run --hands-free --timer-reconnect
+```
+
+This separate opt-in lasts until you quit. **Anyone nearby who starts a voice timer
+can cause a new billable conversation and reopen the microphone without another wake word.**
+Use `process` for wake listening, conversation capture and the selected hosted connection
+to allow repeat use until exit. A saved `always` grant also works. A single-use grant
+cannot authorize another start. Limit accepted starts with `--max-starts 2` for a first
+call and at most one more start, including manual or wake starts.
+
+- While talking, Jarvis can ask the voice model to announce a confirmed start,
+  cancellation or finish on the current connection. “Cancel the tea timer” stops that timer.
+- Say “sleep” to end the conversation and leave Jarvis in standby. When a fresh
+  hands-free timer finishes, Jarvis plays a local alarm first. If permissions and
+  limits still allow it, Jarvis opens one new call and asks the model to speak first.
+  You can answer once connected. A failed connection gets no automatic retry.
+- A quiet model can trigger local speech or tones after 3.5 seconds. New speech or
+  an interruption cancels that fallback. Muted notices stay local after unmuting.
+  A detected lock stops Jarvis-owned timers. Typed and standalone timers cannot call back.
+- Only a fixed event description goes through this option. It includes no title,
+  timer ID or module text. Connected microphone audio can contain spoken names.
+  Saving, spoken recall and live status sharing remain separate choices. Ask “Did
+  my timer finish?” for a local status check. Ask “How did you know?” to discuss
+  the module event. The hosted voice may phrase the explanation differently.
+
+To return to local alarms, quit and restart with just `jarvis run --hands-free`.
 
 ### Change desktop verification
 
@@ -141,7 +171,7 @@ memory](milestones/reviewed-memory.md) for verified scope and remaining M4 relea
 ## Requirements
 
 - Linux on a little-endian computer, in a normal login session (`XDG_RUNTIME_DIR` set, owner-only).
-- Node.js 22.13 or newer and pnpm 12.28.
+- For a source checkout, Node.js 22.13 or newer and pnpm 12.28.0. The [Linux bundle builder](linux-installation.md) requires Node 22.22.3. An installed bundle includes Node.
 - PipeWire's `pw-cat` at `/usr/bin/pw-cat` for the microphone and speaker. Jarvis uses the desktop's default devices. Saving or applying input levels also needs WirePlumber's `wpctl` at `/usr/bin/wpctl`; ordinary conversation without automatic volume does not.
 - A Secret Service keyring (GNOME Keyring, KWallet or compatible) and libsecret's `secret-tool` at `/usr/bin/secret-tool`, in a session with `DBUS_SESSION_BUS_ADDRESS`. Without them Jarvis cannot store or read a key. There is no plaintext fallback.
 - An API key for the provider you select: OpenCode for the `opencode / hosted` routes, or OpenAI for the `openai / direct` routes. Conversations may be billed by that provider. Jarvis shows no confirmed cost. Optional start and duration limits are local controls, not a monetary budget.
@@ -240,6 +270,8 @@ Answering anything but `y` or `yes` skips the key, and setup still succeeds. If 
 Without a terminal, select a model with `jarvis select` and add the key later from a terminal with `jarvis key set`. Keys are never accepted as arguments, files or environment variables.
 
 ## External modules
+
+To build the matching Timer, English Coach and Text Stats packages from source and stage them for guided setup, follow the [modules installation guide](https://github.com/mohaphez/jarvis-modules#install-in-jarvis).
 
 Open Modules from Home, from Settings, or with `jarvis modules`. Browse one explicit local
 catalog path, search its id/name/summary, inspect an exact release and choose installation.
@@ -422,7 +454,7 @@ Press Enter to talk. First Jarvis asks for local conversation microphone permiss
 - Say "sleep" to end the conversation. These are exact local controls, separate from model conversation.
 - By default the CLI disconnects after 20 seconds of quiet. `jarvis run --idle-seconds 10` changes the idle limit for this run only. Choose a whole number from 10 to 60. A shorter profile limit always wins. The maximum session length is 15 minutes or the shorter limit in your profile.
 
-Specify each `run` or `wake` option only once. Speaking and audible playback keep the conversation open. Silent media, status checks and pending work do not. When local speech timing is unavailable, complete user phrases count instead. Closing cancels session work. Jarvis never reconnects on a timer.
+Specify each `run` or `wake` option only once. Speaking and audible playback keep the conversation open. Silent media, status checks and pending work do not. When local speech timing is unavailable, complete user phrases count instead. Closing cancels session work. Only the [explicit Timer option](#timer-voice-announcements) allows a completion to start a new conversation.
 
 `jarvis run --check-in` asks “Do you want to keep talking?” once per session, five seconds before idle expiry (after 15 seconds of quiet by default). The terminal shows the question. Linux hands-free mode plays a local prompt or tones instead of the terminal bell. The first fresh answer can continue the conversation with “yes” or a new request, or end it with a complete supported “no” phrase. Only the local control matcher defines accepted phrases; multilingual model support alone does not extend them. The question makes no model request, grants no permission and adds no time. Say nothing and Jarvis disconnects at the deadline.
 
@@ -602,10 +634,10 @@ quoted speech, negation, multiple actions and genuinely overlapping
 assistant audio do not launch; overlap gets a clear non-executing retry. Incomplete duration
 or unit asks one bounded clarification; two or more active timers make a no-target status/
 cancel ask “Which timer?” and only a fresh, unique target answer acts (stale answers expire
-and do nothing). A start receipt produces “Timer started for N seconds.” and one local cue;
-completion produces one truthful “Timer finished.” line and cue when the timer's alarm is on.
+and do nothing). The terminal reports the start and completion. Local alerts are the default.
+[Timer voice announcements](#timer-voice-announcements) can use the hosted voice instead.
 Mute defers completion delivery until a safe unmuted pause (or expiry); a refused cue reports
-that local audio was unavailable instead of claiming delivery. The provider receives only
+that local audio was unavailable instead of claiming delivery. The separate status lookup supplies only
 current status/remaining time (or a bounded multiple-timer count) on the already opted-in
 exact status-sharing route, never titles, IDs or module text. During a recognized local
 action turn the host drops incoming provider audio and suppresses assistant

@@ -77,7 +77,15 @@ export interface LocalCapabilityTool {
   readonly reason?: string;
 }
 
+export type TimerAnnouncement = "started" | "cancelled" | "finished";
+export interface TimerVoice {
+  readonly greeting: boolean;
+  readonly attach: (send: (event: TimerAnnouncement) => boolean) => void;
+}
+
 export interface LocalCapabilities {
+  /** Explicit run-scoped permission for verified, title-free Timer event speech. */
+  readonly timerVoice?: TimerVoice;
   readonly timer: boolean;
   readonly coach: boolean;
   readonly handsFree?: boolean;
@@ -149,7 +157,7 @@ export function localConversationInstructions(capabilities: unknown): string {
     capabilities.timer
       ? "Timer was available at connection. The local app recognizes whole spoken Timer requests from 1 second to 24 hours, including natural English with fillers, article-free or duration-first forms, and may ask one short follow-up for a missing duration or unit. Do not tell the speaker to repeat a whole request because they paused."
       : "Timer was unavailable at connection. Do not offer to start one or tell the speaker to listen for a start sound.",
-    "A request, an earlier assistant reply and elapsed time prove nothing about execution. Never guess a start, finish, missed sound or remaining time. Never suggest a duplicate. Never confirm that a Timer started, never say it is running or set, and never tell the speaker to listen for a confirmation sound; the local app speaks verified outcomes itself. Without live status, say briefly that you cannot check.",
+    "Timer is a local module. It reports events directly to Jarvis, even while voice sleeps. If asked how you know, explain that Jarvis received the module result, never that you heard a sound. Only an explicit verified event, a Timer snapshot at connection or a fresh lookup is evidence. A reported finish is confirmed for that timer. Do not contradict it or claim you cannot verify it. Never guess from elapsed time, memory, a request or previous speech. Never suggest a duplicate. A snapshot cannot confirm a later request.",
     capabilities.coach
       ? "English Coach is installed. If asked whether you have that skill, say yes and suggest saying ‘Start English Coach’. Ordinary English practice alone does not select the module."
       : "English Coach was unavailable at connection. Ordinary language questions remain normal conversation.",
@@ -157,7 +165,7 @@ export function localConversationInstructions(capabilities: unknown): string {
     !capabilities.timer && !capabilities.coach && extraTools.length === 0
       ? "Local actions were unavailable at connection. For a Timer or Coach request, say briefly that the action is unavailable and nothing was queued. Never suggest a phone, counting aloud or another workaround."
       : handsFree
-        ? "Hands-free mode is on for available modules only. Never ask for approval. For a Timer request, do not announce or confirm it and do not tell the speaker to hear a confirmation; the local app asks a short follow-up when needed and speaks the verified outcome itself. Keep any reply very short or stay silent so the local cue is not talked over. For a supported Coach switch, wait for the new conversation."
+        ? "Hands-free mode is on for available modules only. Never ask for approval. Stay silent on Timer requests while Jarvis checks the module. Speak only when supplied an explicit verified event for announcement. Never promise a confirmation. For a supported Coach switch, wait for the new conversation."
         : "A spoken request only proposes an action. The owner must approve it in the terminal with the displayed code. If no prompt appeared, there is nothing to approve.",
     "You cannot see the desktop or any prompt. Never ask the speaker to lock or unlock the screen, claim you are checking it, invent a review screen or claim you forwarded a request. Spoken agreement cannot grant permission. Never claim success or a selected lesson without the corresponding trusted host outcome.",
   ].filter((entry): entry is string => entry !== undefined).join(" ");

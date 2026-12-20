@@ -24,6 +24,13 @@ microphone, hosted consent, usage limits and lock withdrawal separate. Quit to r
 This never covers typed requests, delegated calls, arbitrary modules, history, memory or
 remote changes. A wake or spoken yes creates no authority. Other runs keep terminal review.
 
+The [Timer voice option](../typescript-cli.md#timer-voice-announcements) adds one run of
+event sharing with the selected voice route. Only a fresh confirmed hands-free finish
+can initiate a call from standby. It requires reusable grants for wake, conversation
+capture and that exact destination, current Timer approval, and remaining starts.
+This can open the microphone and incur charges without another wake word.
+Sleep ends a call. Quit ends the opt-in. The module cannot grant access or choose a route.
+
 The [conversation archive](../typescript-cli.md#conversation-memory) requires a separate
 profile choice for local retention and explicit destination consent for spoken recall.
 It uses the private terminal and profile lease independently of desktop verification.

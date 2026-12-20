@@ -1,8 +1,8 @@
 /** Generated audio and live synthesis use the same closed vocabulary. */
 export const timerPhrases = new Map<string, string>([
-  ["timer-started", "Timer started."],
-  ["timer-complete", "Timer finished."],
-  ["timer-elapsed", "The timer finished."],
+  ["timer-started", "Your timer's set."],
+  ["timer-complete", "Your timer's up."],
+  ["timer-elapsed", "Yes, your timer finished."],
   ["timer-idle", "No active timer."],
   ["timer-pending", "Timer pending."],
   ["timer-unknown", "Timer not confirmed."],
@@ -11,7 +11,7 @@ export const timerPhrases = new Map<string, string>([
   ["timer-ask-unit", "Which time unit?"],
   ["timer-ask-target", "Which timer?"],
   ["timer-status", "Here is the timer status."],
-  ["timer-cancelled", "Timer cancelled."],
+  ["timer-cancelled", "I've stopped your timer."],
 ]);
 for (const [unit, maximum] of [["second", 60], ["minute", 60], ["hour", 24]] as const) {
   for (let count = 1; count <= maximum; count++) {

@@ -75,6 +75,13 @@ waiting, interruption/drop counts or first-audible timing. A local cue also leav
 speech-end timestamp for the real reply. Lifecycle changes invalidate pending synthesis before
 awaiting cleanup; cue output failures are contained.
 
+### Timer voice handoff
+
+The [optional hosted follow-up](../../docs/typescript-cli.md#timer-voice-announcements)
+waits for the local alarm and reflection guard via `outsideCueDone()`. This wait belongs
+to the Timer path only. Normal wake, mute and shutdown keep priority. The voice adapter
+plays the alarm and cannot authorize a connection.
+
 ### Trusted local Timer alert
 
 The production Linux adapter also implements the optional

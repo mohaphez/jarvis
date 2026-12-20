@@ -20,6 +20,13 @@ while running, estimated seconds remaining at connection and during read-only lo
 This requires the matching spoken recall destination. Turning off saving or recall clears
 the choice. No job IDs, tool results or history records are included in this status.
 
+The independent `--hands-free --timer-reconnect` opt-in sends fixed start, cancellation
+and completion messages to the selected voice model even when saving is off. These
+messages contain no timer title, ID or module output. Completion can start a billed
+session with fresh microphone capture. The wake buffer stays local. Normal conversation
+and archive settings apply to the new call, including any names spoken aloud.
+The option expires at exit and writes no saved permission.
+
 Private mode bypasses persistent memory reads and writes, including pending summary jobs. It does not make cloud conversation offline. Show the provider and relevant data policy before consent. Changing providers requires a fresh decision; do not copy previous history automatically.
 
 Restrict local directories and files to their owner. Explain that readable Markdown is not encrypted by the application. Warn about synced folders, backups and external editors. Local deletion cannot promise erasure from independent backups or third-party systems. Diagnostics and telemetry stay off by default. Use synthetic evidence for public reports.

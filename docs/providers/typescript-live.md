@@ -2,6 +2,21 @@
 
 **This decision comes from desk research, not a release pass.** It decides the voice transport for the first engine, which runs with zero modules. It uses public documentation, public OpenCode source and offline synthetic replay. It made no inference request, used no credential, opened no audio device and had no account access. The only live evidence is the earlier Python trial, recorded in `docs/providers/voice-feasibility.md` of the modular prototype at `2adb57c`. That repository is not public. This document does not repeat the trial as new proof.
 
+## Timer announcements
+
+The current [CLI option](../typescript-cli.md#timer-voice-announcements) adds a narrowly
+scoped exception to ordinary user-initiated conversation. During an active call,
+[LiveSession](../../packages/providers/src/live-session.ts) sends fixed
+`session.commentary.append` text with `delegation_id: null` for a verified event.
+For an approved finish in standby, [signaling](../../packages/providers/src/signaling.ts)
+adds a single developer message in `session.input` asking the model to speak first.
+No prior audio is replayed. The host chooses the route, checks grants and supplies no
+module prose, IDs or names in these messages. A new call incurs normal provider costs.
+See [session input](https://developers.openai.com/api/docs/guides/live-conversations/)
+and [commentary](https://developers.openai.com/api/docs/guides/live-delegation/).
+A synthetic peer exercised both paths. Actual model timing and wording remain unverified.
+The original transport decision below describes the initial investigation.
+
 ## Decision
 
 1. **Use WebRTC to the OpenCode-hosted GPT-Live route with client delegation, and run plain dialog with no tools.** This is the only combination with live evidence. In the Python trial, `gpt-live-1.1` returned HTTP 201 with client delegation and produced audio and transcripts.

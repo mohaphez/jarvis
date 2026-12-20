@@ -4,14 +4,17 @@ This installs the current terminal client and its Node runtime for one user. Lin
 
 ## Build a candidate
 
-Use the approved local Node 22.22.3 distribution, including its original `LICENSE` alongside its `bin` directory. From a checkout with the locked dependencies, including the TypeScript compiler:
+Use Node **22.22.3** with its original `LICENSE` alongside the `bin` directory, pnpm **12.28.0**, Git, GNU tar and sha256sum. The builder checks the exact Node version. For a first installation, start with a clean checkout.
 
 ```sh
-pnpm install --offline --frozen-lockfile --ignore-scripts --package-import-method=copy
-node packaging/linux/build.mjs /absolute/private/output
+git clone https://github.com/mohaphez/jarvis.git
+cd jarvis
+pnpm install --frozen-lockfile --ignore-scripts --package-import-method=copy
+bundle=$(mktemp -d)
+node packaging/linux/build.mjs "$bundle"
 ```
 
-The build command downloads nothing and adds no dependencies. The preceding offline install requires a populated package store. Build as an ordinary user, using copied dependencies rather than store hardlinks. The builder reads the current CLI version and entry from `apps/cli/package.json`, follows the installed dependencies, optional dependencies and peers, and retains each resolved version separately. Later CLI workspace dependencies enter the same graph automatically. The builder recompiles the CLI and its workspace dependencies on every run. Only files emitted into workspace build directories by this compilation are eligible for packaging.
+The build command downloads nothing and adds no dependencies. The first pnpm install needs network access unless the package store is populated. With a complete store, add `--offline` to the pnpm command. Build as an ordinary user, using copied dependencies rather than store hardlinks. The builder reads the current CLI version and entry from `apps/cli/package.json`, follows the installed dependencies, optional dependencies and peers, and retains each resolved version separately. Later CLI workspace dependencies enter the same graph automatically. The builder recompiles the CLI and its workspace dependencies on every run. Only files emitted into workspace build directories by this compilation are eligible for packaging.
 
 The output is `jarvis-VERSION-CONTENTID-linux-x64.tar.gz` and its `.sha256` file. The archive has one `jarvis` directory containing the real compiled CLI, production package graph, JavaScript child entries, WASM assets, Node executable, project license, combined Node license, package notice inventory, installer and content manifest. It retains workspace-relative layout because some existing compiled imports refer to sibling packages. It excludes workspace source, source maps, development dependencies, tests, examples, profiles and checkout links. Third-party JavaScript source required at runtime, such as `protobufjs/src`, remains included. Upstream production dependencies that contain only type metadata still have their package metadata and licenses recorded. Archive files use owner-only modes so extraction under a private umask preserves their manifest permissions.
 
@@ -23,12 +26,10 @@ Read `THIRD_PARTY_NOTICES.json` before distributing an artifact. `distributionRe
 
 Obtain the archive and checksum through a trusted channel. A matching checksum detects corruption, not an attacker replacing both files. This path does not implement signatures or remote updates. Do not execute an untrusted installer, even to verify it.
 
-In an empty directory you own, with the supplied filenames:
+Use the fresh output directory from the build. If you already have a trusted bundle, set `bundle` to the absolute path of a private directory containing just the archive and checksum.
 
 ```sh
-sha256sum -c jarvis-VERSION-CONTENTID-linux-x64.tar.gz.sha256
-tar -xzf jarvis-VERSION-CONTENTID-linux-x64.tar.gz
-sh jarvis/install.sh
+(cd "$bundle" && sha256sum -c *.tar.gz.sha256 && tar -xzf *.tar.gz && sh jarvis/install.sh)
 "$HOME/.local/bin/jarvis" help
 "$HOME/.local/bin/jarvis-install" status
 ```
@@ -44,14 +45,34 @@ jarvis help
 
 `jarvis` forwards every argument to the real CLI using the bundled runtime. All installation commands belong to the separate `jarvis-install` command. Neither command needs system Node or pnpm. The existing CLI continues to use its normal HOME/XDG profile locations. Installing does not select a provider or grant microphone, network or module permissions.
 
+## First conversation
+
+Run `jarvis setup` to select a voice model. Enter a key when prompted or later with `jarvis key set`. Run `jarvis run` and press Enter to talk. Wait for **Connected**. See [hands-free setup](../README.md#go-hands-free) for wake models and optional modules. The [release notes](release-notes.md) list current limitations.
+
 ## Update and roll back
 
-Stop Jarvis first. Verify and extract a trusted new local bundle into a separate directory, then run:
+### Update
+
+Let any timers finish and type `quit`. From your clean source checkout on `main`, build a new bundle. If you have a trusted new archive already, start at the checksum step with `bundle` set to its fresh directory.
 
 ```sh
-jarvis-install update /absolute/path/to/new/jarvis
+git pull --ff-only
+pnpm install --frozen-lockfile --ignore-scripts --package-import-method=copy
+bundle=$(mktemp -d)
+node packaging/linux/build.mjs "$bundle"
+(cd "$bundle" && sha256sum -c *.tar.gz.sha256 && tar -xzf *.tar.gz) &&
+  jarvis-install update "$bundle/jarvis"
 jarvis-install status
 jarvis help
+```
+
+Check the active content ID against the builder output. Run `jarvis run` again to use it. The installer leaves module packages and permissions alone. See [module setup and version changes](https://github.com/mohaphez/jarvis-modules#updates-and-rollback).
+
+### Roll back
+
+If the new build causes trouble, quit Jarvis. Check that `jarvis-install status` shows a previous version before switching.
+
+```sh
 jarvis-install rollback
 jarvis-install status
 ```

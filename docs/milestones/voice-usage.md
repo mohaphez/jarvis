@@ -5,6 +5,11 @@ voice starts and shorten each session's absolute deadline. Both choices last for
 Usage shows local observations only. Provider billing, physical capture and live service
 behavior remain NOT VERIFIED.
 
+A [Timer completion start](voice-actions.md#timer-voice-announcements) uses the same
+host allowance as a manual or wake start. With `--max-starts 1` a synthetic first
+call exhausted the allowance and the alarm stayed local. Active-session commentary
+does not consume another start. No monetary ceiling is implied.
+
 ## Entry points and ownership
 
 The [CLI](../../apps/cli/src/cli.ts) accepts `run --max-starts 1..10000` and

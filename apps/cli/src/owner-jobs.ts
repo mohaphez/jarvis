@@ -196,6 +196,7 @@ export interface JobsTerminal {
   /** The conversation host's in-process turn observation, once the host exists. */
   pause(): ConversationPause | undefined;
   timerAlert?(authority: AbortSignal, cue?: TimerCue, localFallback?: boolean): boolean;
+  announceVoiceTimer?(authority: AbortSignal, cue: TimerCue): boolean;
 }
 
 export interface OwnerJobsOptions {

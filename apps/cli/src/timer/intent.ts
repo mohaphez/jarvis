@@ -8,7 +8,7 @@ import {
   timerIsReported,
   timerLooseText,
 } from "./proposal.js";
-import { isTimerStatusRequest } from "./status.js";
+import { isTimerStatusRequest, TIMER_COMPLETION } from "./status.js";
 
 export type TimerIntent =
   | { readonly kind: "start"; readonly seconds: string; readonly title?: string }
@@ -289,6 +289,7 @@ function parseStatus(canonical: string, raw: string): TimerIntent | null {
   if (timerIsNegative(raw) && !/^(?:is|has|did|what|how|status)/u.test(raw)) return { kind: "refused", reason: "negated" };
   if (/\btimers\b/u.test(raw)) return { kind: "refused", reason: "unsupported" };
   const stripped = stripLead(raw);
+  if (TIMER_COMPLETION.test(stripped)) return { kind: "status" };
   const withoutCue = stripped
     .replace(/^(?:how (?:much|long)(?: time)?(?: is|'s| was)?|what(?:'s| is)?|status of|status for|status|check|tell me|what time|when)\b/u, "")
     .replace(/\b(?:is|are|was|were|left|remaining|still|running|done|finished|finish|expired|go|off|started|set|have|has|had|do|does|did|we|i|much|long|time)\b/gu, " ")
@@ -304,6 +305,12 @@ export function parseTimerIntent(input: unknown): TimerIntent {
   if (canonical === null) return { kind: "none" };
   const raw = timerLooseText(canonical);
   if (raw === null) return { kind: "none" };
+  // Questions about how Jarvis learned an outcome are conversation. Words such
+  // as "know" and "application" must never be treated as target names.
+  if (/\btimer\b/u.test(raw) &&
+      /\b(?:how (?:do|did|can|would) you (?:know|tell|find out)|(?:did|can|could) you (?:hear|receive)|timer (?:app(?:lication)? |module )?(?:did )?(?:tell|call|notify|inform|alert|contact|send|told|called|notified) (?:you|jarvis))\b/u.test(raw)) {
+    return { kind: "none" };
+  }
   const cancel = parseCancel(canonical, raw);
   if (cancel !== null) return cancel;
   const list = parseList(canonical, raw);

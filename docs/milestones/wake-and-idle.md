@@ -29,7 +29,7 @@ The ready and connected prompts describe [local cues](voice-cues.md), not proof 
 
 ## Decisions and limits
 
-Keep one engine policy for manual, wake and control starts. Providers and modules do not own separate idle watchdogs. The 20-second preset belongs to the CLI, not the stored profile or library default. The cue never feeds wake detection, counts as user speech or extends the deadline. Session-bound work still dies with the session; independently authorized background work is not implemented.
+Keep one engine policy for manual, wake and control starts. Providers and modules do not own separate idle watchdogs. The 20-second preset belongs to the CLI, not the stored profile or library default. The cue never feeds wake detection, counts as user speech or extends the deadline. Session-bound work still dies with the session; an approved Timer continues in the module. Only the [explicit Timer option](voice-actions.md#timer-voice-announcements) allows a finish to start a new session. The packaged replay verified fresh capture after the local alarm and no extra wake command.
 
 Wake-lifetime copy comes from typed permission and session state, never transcript matching. Initial standby and an explicit `standby` command report warming until the current arm's first valid score; only that readiness callback says the detector is ready. Guidance never grants, saves, reconnects or rearms by itself.
 

@@ -183,7 +183,7 @@ export class LiveVoiceProvider implements VoiceProvider {
       let instructions = guidance === undefined ? original : coachInstructions(original, guidance);
       if (memory?.timerStatus !== undefined) {
         instructions += "\nTimer snapshot at connection only: " + timerStatusText(memory.timerStatus()) +
-          " For a Timer status question request one read-only client delegation and answer briefly from the fresh observation. Never use a snapshot or lookup to confirm a new start. The local app handles start requests and announces the result independently.";
+          " This is trusted module state at connection. If a timer finished, say so plainly when asked. For a current status question request one read-only client delegation. Never use the snapshot to confirm a new start.";
       }
       check();
       // Fetch and the bounded body read both observe the attempt signal.
@@ -197,6 +197,7 @@ export class LiveVoiceProvider implements VoiceProvider {
         (status) => {
           session.signaled(status, null);
         },
+        coach === undefined && this.#settings.localCapabilities?.timerVoice?.greeting === true ? "timer-finished" : undefined,
       ), attempt.signal);
       check();
       session.signaled(result.httpStatus, result.candidates);

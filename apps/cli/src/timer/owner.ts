@@ -50,6 +50,7 @@ interface PendingCue {
   readonly expiresAt: number;
   readonly eventId?: string;
   shownText?: boolean;
+  deferred?: boolean;
 }
 
 interface TargetClarification {
@@ -226,7 +227,7 @@ export class TimerOwner {
         return true;
       }
       if (!terminal.disclosable()) {
-        if (completion) { this.#scheduleNoticeTimer(250); return false; }
+        if (completion) { item.deferred = true; this.#scheduleNoticeTimer(250); return false; }
         return true;
       }
       const ready = pause?.safe === true || (item.localFallback && this.#localPause(pause, item.dueAt));
@@ -244,7 +245,11 @@ export class TimerOwner {
       if (!this.#timerAllowed(item.mode) || !terminal.disclosable() || performance.now() >= item.expiresAt) return true;
       this.#diag.deliveryAttempts++;
       this.#diag.lastStage = 7;
-      const accepted = terminal.timerAlert?.(this.#lifecycleAbort.signal, item.cue, item.localFallback) === true;
+      const authority = this.#lifecycleAbort.signal;
+      // Only a fresh hands-free receipt may trigger hosted speech. A deferred alarm stays local.
+      const announced = item.mode === "hands-free" && !item.deferred && now - item.dueAt < 3_000 &&
+        terminal.announceVoiceTimer?.(authority, item.cue) === true;
+      const accepted = announced || terminal.timerAlert?.(authority, item.cue, item.localFallback) === true;
       if (!accepted) {
         this.#diag.deliveryRefused++;
         this.#diag.lastRefusal = 7;

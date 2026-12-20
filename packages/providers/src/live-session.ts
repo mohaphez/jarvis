@@ -19,11 +19,17 @@ import {
   type AttemptStage,
 } from "./attempt.js";
 import { type ClientActionHandler, ClientActionSession } from "./client-action.js";
-import { CLIENT_ACTION_COMMENTARY, type LocalCapabilities, LOCAL_PROPOSAL_COMMENTARY, NO_ACTION_COMMENTARY, timerStatusText } from "./instructions.js";
+import { CLIENT_ACTION_COMMENTARY, type LocalCapabilities, type TimerAnnouncement, LOCAL_PROPOSAL_COMMENTARY, NO_ACTION_COMMENTARY, timerStatusText } from "./instructions.js";
 import { ReplyInterruption } from "./interruption.js";
 import type { PeerProcess } from "./peer-process.js";
 import type { CandidateCounts } from "./sdp.js";
 import { decodeServerEvent, encodeClose, encodeCommentary, type ServerEvent } from "./wire.js";
+
+const TIMER_ANNOUNCEMENTS: Readonly<Record<TimerAnnouncement, string>> = Object.freeze({
+  started: "Verified Timer event. Your timer is running. Confirm the start naturally in one short sentence.",
+  cancelled: "Verified Timer event. Your timer was cancelled. Confirm briefly.",
+  finished: "Verified Timer event. Your timer has finished. Tell the user and ask what else you can help with.",
+});
 
 /** Client delegations one session records. Full means the session fails; nothing is evicted. */
 export const DELEGATION_LEDGER_SIZE = 64;
@@ -204,6 +210,13 @@ export class LiveSession implements VoiceConnection {
     this.#localActionCandidate = localCapabilities?.localActionCandidate;
     this.#localActionEpoch = localCapabilities?.localActionEpoch;
     request.signal.addEventListener("abort", () => { this.#waitingRecall?.cancel(); }, { once: true });
+    localCapabilities?.timerVoice?.attach((event) => {
+      if (request.signal.aborted || this.#phase !== "active" || this.#halted || !this.#channelOpen ||
+          this.#peer === undefined || !Object.hasOwn(TIMER_ANNOUNCEMENTS, event) ||
+          this.#pendingCommands.size >= DELEGATION_LEDGER_SIZE) return false;
+      this.#send((eventId) => encodeCommentary(eventId, null, TIMER_ANNOUNCEMENTS[event]));
+      return true;
+    });
     this.#attempt = attempt;
     this.#noActionCommentary = localCapabilities?.timer === true || localCapabilities?.coach === true ||
       (localCapabilities?.tools ?? []).some((tool) => tool.available)
@@ -587,7 +600,7 @@ export class LiveSession implements VoiceConnection {
       return;
     }
     const eventId = `jarvis_${String(++this.#nextEventId)}`;
-    // Bounded by the ledger: one command per recorded delegation plus the close.
+    // Delegations and unsolicited Timer events each have a bounded allowance.
     this.#pendingCommands.add(eventId);
     this.#peer.sendText(encode(eventId));
   }

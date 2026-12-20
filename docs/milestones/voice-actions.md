@@ -1,10 +1,35 @@
 # Local voice action proposals
 
+## Timer voice announcements
+
+Checked 20 December 2026 on Linux x64. The [owner](../../apps/cli/src/owner.ts) receives
+a closed cue from [TimerOwner](../../apps/cli/src/timer/owner.ts) after verified
+hands-free dispatch or settlement. The [run option](../typescript-cli.md#timer-voice-announcements)
+allows a fresh receipt to reach the active model. The action gate drops premature
+speech until that point. A silent model permits a local fallback after 3.5 seconds.
+Controls, fresh speech, session replacement or revocation retire pending feedback.
+
+For a fresh finish in standby the host plays the alarm first. After playback it
+rechecks the standby generation, current Timer installation, authority, capture and
+connection grants and usage limits before one normal start. Only that start gets
+the [developer greeting](../providers/typescript-live.md#timer-announcements).
+No retry runs after failure. Manual timers, late or muted notices and Coach sessions
+are ineligible. A direct completion question reads the module. Questions about
+how the assistant learned the result stay conversational.
+
+Reproduce with a sandboxed tea timer for 60 seconds, say “sleep”, wait for the alarm,
+then ask “Did my timer finish?” without a wake word. The packaged synthetic run
+recorded one start, two acknowledged module events, two total connections, one
+status query and no premature model audio. The default run stayed local. An active
+call used the existing connection. Cancellation, single-use consent, a one-start cap,
+a refused reconnect and silent speech were exercised separately. No live provider,
+microphone, billing or physical audio verification.
+
 ## Status and scope
 
 M3/M5, checked 19 December 2026 on Linux with Node 22.22.3. The CLI handles fresh local
 speech directly, without provider delegation. [Hands-free mode](../typescript-cli.md#hands-free-voice-actions)
-preauthorizes only the two pinned voice actions. Verification follows the
+preauthorizes eligible reviewed voice actions for one run. Verification follows the
 [per-action settings](module-management.md#hands-free-verification). With the default Timer
 setting and a missing login session, a synthetic command ran the actual one-minute Timer
 and delivered an alarm to an offline sink after simulated sleep. With verification required, a

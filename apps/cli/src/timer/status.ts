@@ -1,6 +1,10 @@
 import { withoutJarvisAddress } from "../spoken-prefix.js";
 
+/** Read-only completion questions, including informal speech transcription. */
+export const TIMER_COMPLETION = /^(?:(?:is|has|did) )?(?:(?:our|my|the|this|that) )?timer (?:(?:is|has) )?(?:finish(?:ed)?|done|expired|go off|gone off)(?: (?:it|yet|already|now))?$/u;
+
 const TIMER_QUESTIONS = [
+  TIMER_COMPLETION,
   /^(?:what(?:['’]s| is)? )?(?:timer(?:['’]s)? status|status (?:of|for) timer|timer status)(?: is)?$/u,
   /^how (?:much(?: time)?|long)(?: is|['’]s)? (?:left|remaining)(?: (?:on|for|of|in))?(?: (?:the |my |our |that |this )?(?:[a-z0-9' -]{1,60} )?)?timer(?: [a-z0-9' -]{1,60})?$/u,
   /^how (?:much(?: time)?|long)(?: is|['’]s)? (?:left|remaining)$/u,

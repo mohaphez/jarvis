@@ -14,9 +14,10 @@ them strictly and emits one generic paragraph from that data, so another reviewe
 no new hard-coded prompt branch; malformed entries fail closed. Labels are trusted host UI
 strings, never raw module text or summaries.
 These flags install no tools, create no proposal callback and grant no permission.
-They describe availability at connection time, not live status. The model receives no
-Timer receipts and is told not to announce or confirm a Timer, not to promise a confirmation
-sound and not to ask the speaker to repeat a complete request because they paused. The
+These flags describe availability at connection. The model waits for a verified Timer
+outcome before confirming anything. The optional trusted host `timerVoice` callback accepts
+only started, cancelled and finished events. An opted-in completion start can carry a
+single developer greeting request. See [Timer announcements](../../docs/providers/typescript-live.md#timer-announcements). The
 conversation host owns the completed-turn `localProposal` callback. Existing hosts that omit
 the flags retain their plain or delegated instruction selection.
 

@@ -8,7 +8,7 @@ export {
   type AttemptStage,
   type CloseTermination,
 } from "./attempt.js";
-export { CONVERSATION_INSTRUCTIONS, timerStatusText, type LocalCapabilityTool, type LocalCapabilities, type TimerStatus } from "./instructions.js";
+export { CONVERSATION_INSTRUCTIONS, timerStatusText, type TimerAnnouncement, type TimerVoice, type LocalCapabilityTool, type LocalCapabilities, type TimerStatus } from "./instructions.js";
 export { CoachSession, REVIEWED_COACH, type CoachConnection, type CoachSessionOptions } from "./coach.js";
 export {
   CLIENT_ACTION_LIMITS,

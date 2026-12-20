@@ -30,8 +30,8 @@ The Linux source selects wake sounds independently of the optional conversation 
 
 In [hands-free mode](voice-actions.md) the host also accepts `timer-started` for the
 original active conversation only after correlated start progress. Two rising notes
-introduce “Timer started”. After a saved result, `timer-complete` uses the alarm followed by
-“Timer finished”. A later status question can play `timer-elapsed` without the alarm.
+introduce “Your timer’s set.”. After a saved result, `timer-complete` uses the alarm followed by
+“Your timer’s up.”. A later status question can play `timer-elapsed` without the alarm.
 Remaining time, idle, pending, refusal, clarification questions and unconfirmed status use
 the [closed vocabulary](../../packages/voice/src/timer-phrases.ts); the local clarification
 speech phrase for the unit question is the shorter “Which time unit?” that fits the pinned
@@ -47,7 +47,17 @@ in a still-open conversation the owner allows one bounded local fallback after 6
 no hosted reply has started. If that attempt is refused the terminal reports the fixed
 status or question and an actionable audio-unavailable line instead of claiming delivery.
 Status and start cues require an active session. Completion can also play during standby
-with the one-time safe-pause claim; completion does not open a provider connection.
+with the one-time safe-pause claim. The default stays local.
+
+The current 157-clip pack also says “Yes, your timer finished” and “I’ve stopped
+your timer”. Its manifest SHA-256 is
+`dde21cbc7aed22bb7e89e8d49344f96c2dfb02bf1f4aa1183b6336ef6c52beab`.
+Place this pack in a directory named by that digest under the normal speech folder
+to preserve a running older version. The decoder tries it first and accepts the
+earlier flat packs. In the [opted-in flow](voice-actions.md#timer-voice-announcements)
+a standby completion plays the alarm before connecting. On 20 December a packaged
+software sink received 22 alarm frames followed by a distinct 22-frame synthetic
+greeting and a later local status clip. Physical output remains unverified.
 
 For offline speech, build the voice package and run
 `node packaging/linux/timer-speech.mjs OUTPUT_DIRECTORY` with Flite 2.2 and the slt voice.
@@ -148,7 +158,7 @@ Change cue meanings only at the host transition mapping and [cue pattern table](
 
 ## Module event cues (19 December 2026)
 
-Timer 0.3.0 cues now follow authoritative module events rather than host-elapsed job notices. The closed Timer vocabulary adds `timer-ask-target` (“Which timer?”), `timer-cancelled` (“Timer cancelled.”) and `timer-status` (“Here is the timer status.”); when the pinned speech pack lacks a clip, the existing bounded eSpeak/tone fallback is used. Start, status, cancel, clarification and completion each have one local cue attempt at a safe pause with explicit failure output; completion is permitted while resting and deferred across mute until a safe unmuted pause or expiry. No title, ID or module text enters synthesis. Synthetic 60-second PTY evidence and cue-refusal/mute behavior are in [local module service](local-module-service.md); physical audibility remains unverified.
+Timer 0.3.0 cues now follow authoritative module events rather than host-elapsed job notices. The closed Timer vocabulary adds `timer-ask-target` (“Which timer?”), `timer-cancelled` (“I’ve stopped your timer.”) and `timer-status` (“Here is the timer status.”); when the pinned speech pack lacks a clip, the existing bounded eSpeak/tone fallback is used. Start, status, cancel, clarification and completion each have one local cue attempt at a safe pause with explicit failure output; completion is permitted while resting and deferred across mute until a safe unmuted pause or expiry. No title, ID or module text enters synthesis. Synthetic 60-second PTY evidence and cue-refusal/mute behavior are in [local module service](local-module-service.md); physical audibility remains unverified.
 
 On a recognized action turn, suppressed model frames never enter the shared audio player. This preserves a local cue already playing. A synthetic overlapping reply produced no model frames at the sink and the start cue remained audible in the PCM trace.
 

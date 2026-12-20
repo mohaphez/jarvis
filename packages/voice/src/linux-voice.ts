@@ -95,6 +95,7 @@ export interface LinuxVoice extends LocalVoice {
    * The trusted caller owns permission, expiry and the one-time claim, and aborts on revocation.
    */
   timerAlert?(authority: AbortSignal, cue?: TimerCue): boolean;
+  outsideCueDone?(): Promise<void>;
   /** Invalidate pending synthesis and local cue playback before a lifecycle transition. */
   cancelCue(): void;
   /**
@@ -452,6 +453,10 @@ class LinuxVoiceAdapter implements LinuxVoice {
     if (!this.#closed) {
       this.#startCue(cue, this.#session ?? this);
     }
+  }
+
+  outsideCueDone(): Promise<void> {
+    return this.#outsideCueDone ?? Promise.resolve();
   }
 
   timerAlert(authority: AbortSignal, cue: TimerCue = "timer-expired"): boolean {

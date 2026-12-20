@@ -37,7 +37,7 @@ const EXIT_USAGE = 2;
 const EXIT_UNSAFE_TERMINAL = 4;
 /** Commands that show trusted prompts or run Jarvis: they need every terminal output writable without blocking. */
 const INTERACTIVE = new Set(["settings", "setup", "key set", "run", "wake test", "wake calibrate", "audio check", "audio save-current", "audio calibrate"]);
-const RUN_OPTIONS = new Set(["hands-free", "standby", "wake-models", "wake-threshold", "idle-seconds", "check-in", "max-starts", "max-session-seconds"]);
+const RUN_OPTIONS = new Set(["hands-free", "timer-reconnect", "standby", "wake-models", "wake-threshold", "idle-seconds", "check-in", "max-starts", "max-session-seconds"]);
 
 const HELP = [
   "Jarvis: a voice assistant for the Linux terminal. Conversation languages depend on the selected model.",
@@ -74,6 +74,7 @@ const HELP = [
   "                            Return microphone-check, conversation, wake, connections or all to ask.",
   "",
   "Run:",
+  "  run --hands-free --timer-reconnect  Share verified Timer events and reopen the mic and paid voice on finish for this run",
   "  run --hands-free          Start standby and allow nearby speakers to start installed Timers with alerts",
   "                            and English Coach sessions on your voice route without codes until quit. Charges may apply.",
   "  run [--standby] [--wake-models <directory>] [--wake-threshold <decimal>] [--idle-seconds <10..60>] [--check-in]",
@@ -137,6 +138,7 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
         help: { type: "boolean", short: "h" },
         standby: { type: "boolean" },
         "hands-free": { type: "boolean" },
+        "timer-reconnect": { type: "boolean" },
         "wake-models": { type: "string" },
         "wake-threshold": { type: "string" },
         "idle-seconds": { type: "string" },
@@ -166,11 +168,14 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
     }
     return 0;
   }
+  if (values["timer-reconnect"] === true && values["hands-free"] !== true) {
+    return usage(ports, "--timer-reconnect requires run --hands-free.");
+  }
   const standby = values.standby === true || values["hands-free"] === true;
   const runOnly = standby || values["idle-seconds"] !== undefined || values["check-in"] === true ||
     values["max-starts"] !== undefined || values["max-session-seconds"] !== undefined;
   if (runOnly && command !== "run") {
-    return usage(ports, "--hands-free, --standby, --idle-seconds, --check-in, --max-starts and --max-session-seconds apply to jarvis run only.");
+    return usage(ports, "--hands-free, --timer-reconnect, --standby, --idle-seconds, --check-in, --max-starts and --max-session-seconds apply to jarvis run only.");
   }
   if (values["wake-models"] !== undefined && command !== "run" && command !== "wake") {
     return usage(ports, "--wake-models applies to jarvis run and jarvis wake check/test/calibrate only.");
@@ -253,6 +258,7 @@ export async function runCli(args: readonly string[], ports: CliPorts): Promise<
       const options = {
         standby,
         handsFree: values["hands-free"] === true,
+        timerReconnect: values["timer-reconnect"] === true,
         wakeModels,
         ...(wakeThreshold === undefined ? {} : { wakeThreshold }),
         ...(idleSeconds === undefined ? {} : { idleSeconds }),

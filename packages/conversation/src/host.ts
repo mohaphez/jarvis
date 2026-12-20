@@ -587,6 +587,11 @@ export class ConversationHost {
     return accepted;
   }
 
+  /** A new capture would cancel the alarm. Wait for the bounded outside player first. */
+  outsideCueDone(): Promise<void> {
+    return this.#localVoice?.outsideCueDone?.() ?? Promise.resolve();
+  }
+
   /** Numeric diagnostics, or `null` while the profile has diagnostics off. */
   diagnostics(): ConversationDiagnostics | null {
     if (!this.#diagnosticsEnabled) {
